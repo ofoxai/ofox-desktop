@@ -50,6 +50,16 @@ const CORE_INSTALL_COMMANDS: Partial<
     "curl -fsSL https://claude.ai/install.sh | bash",
     "irm https://claude.ai/install.ps1 | iex",
   ),
+  mcode: { command: "npm install -g @minimax-ai/code", dependency: "node" },
+  kimi: nativeInstaller(
+    "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+    "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+  ),
+  copilot: { command: "npm install -g @github/copilot", dependency: "node22" },
+  omp: {
+    command: "bun install -g @oh-my-pi/pi-coding-agent",
+    dependency: "bun",
+  },
   codex: { command: "npm install -g @openai/codex@latest", dependency: "node" },
   opencode: { command: "npm install -g opencode-ai", dependency: "node" },
   openclaw: nativeInstaller(
@@ -96,13 +106,10 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     platformVerified: true,
   })),
   {
-    toolId: "copilot",
-    label: "GitHub Copilot CLI",
-    officialUrl:
-      "https://docs.github.com/en/copilot/get-started/cli-quickstart",
-    command: "npm install -g @github/copilot",
-    platformVerified: true,
-    dependency: "node22",
+    toolId: "agy",
+    label: "Antigravity CLI",
+    officialUrl: "https://antigravity.google/docs/install?tab=cli",
+    platformVerified: false,
   },
   {
     toolId: "cline",
@@ -119,14 +126,6 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     command: "npm install -g @charmland/crush",
     platformVerified: true,
     dependency: "node",
-  },
-  {
-    toolId: "omp",
-    label: "oh-my-pi (omp)",
-    officialUrl: "https://github.com/can1357/oh-my-pi",
-    command: "bun install -g @oh-my-pi/pi-coding-agent",
-    platformVerified: true,
-    dependency: "bun",
   },
   {
     toolId: "codebuddy",

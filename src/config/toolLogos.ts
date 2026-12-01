@@ -1,3 +1,6 @@
+import grok from "@/icons/extracted/grok.svg?url";
+import mcode from "@/icons/extracted/minimax.svg?url";
+import kimi from "@/icons/extracted/kimi.svg?url";
 import claude from "@/assets/agent-logos/claudecode-color.svg?url";
 import codex from "@/assets/agent-logos/codex-color.svg?url";
 import gemini from "@/assets/agent-logos/geminicli-color.svg?url";
@@ -30,6 +33,9 @@ interface ToolLogo {
 /** Bundled product marks; provenance is recorded in docs/brand-assets.md. */
 export const TOOL_LOGOS: Record<string, ToolLogo> = {
   "ofox-assistant": { src: ofox, label: "Ofox" },
+  grok: { src: grok, label: "Grok Build", darkTreatment: "white" },
+  mcode: { src: mcode, label: "MiniMax Code" },
+  kimi: { src: kimi, label: "Kimi Code" },
   claude: { src: claude, label: "Claude Code" },
   codex: { src: codex, label: "Codex" },
   chatgpt: { src: chatgpt, label: "ChatGPT", darkTreatment: "white" },

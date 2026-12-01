@@ -265,9 +265,12 @@ pub async fn set_active_ofox_model(
             token.as_deref(),
         )
         .await?;
-        let catalog =
-            crate::services::model_fetch::fetch_ofox_catalog("openai", token.as_deref(), false)
-                .await?;
+        let catalog = crate::services::model_fetch::fetch_ofox_catalog(
+            crate::native_tools::catalog_protocol(tool),
+            token.as_deref(),
+            false,
+        )
+        .await?;
         let selected = catalog
             .models
             .iter()

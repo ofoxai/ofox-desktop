@@ -2335,3 +2335,9 @@ credential slots. With `CC_SWITCH_TEST_HOME` set, OFox's OS-backed credentials
 use a separate service derived from the test profile path. Use the same
 absolute path when checking credential persistence across restarts. The Tauri
 app-config directory override is configured separately from the test home.
+
+## Additional Desktop binding preview
+
+- Grok Build, MiniMax Code, Kimi Code, Oh My Pi, Copilot CLI, Claude Desktop 3P and Antigravity CLI await user acceptance on native macOS and Windows. This change adds configuration and launch support. It does not add session or usage readers for these tools.
+- Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
+- Claude Desktop initially exposes compatible Claude models in 3P mode. Antigravity is scoped to `agy` started from the OFox tool catalog. Antigravity App and IDE are outside this preview.

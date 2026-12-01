@@ -2,6 +2,8 @@
 //! Patch/scope algorithms adapted from Magpie (MIT; see MAGPIE_LICENSE).
 mod common;
 mod dsh;
+mod extra;
+mod extra_format;
 mod patch_yaml;
 mod pi;
 #[cfg(test)]
@@ -41,7 +43,7 @@ pub(crate) fn config_dir(tool: BindableTool) -> Result<PathBuf, String> {
     let (variable, default) = match tool {
         BindableTool::Pi => ("PI_CODING_AGENT_DIR", ".pi/agent"),
         BindableTool::Dsh => ("DSH_HOME", ".dsh"),
-        _ => return Err("不是原生工具".into()),
+        _ => return extra::directory(tool),
     };
     let home = crate::config::get_home_dir();
     let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) else {
@@ -65,16 +67,43 @@ pub(crate) fn config_dir(tool: BindableTool) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn primary_path(tool: BindableTool) -> Result<PathBuf, String> {
-    Ok(config_dir(tool)?.join(if tool == BindableTool::Pi {
-        "settings.json"
-    } else {
-        "cordis.patch.yml"
-    }))
+    let directory = config_dir(tool)?;
+    match tool {
+        BindableTool::Pi => Ok(directory.join("settings.json")),
+        BindableTool::Dsh => Ok(directory.join("cordis.patch.yml")),
+        _ => extra::primary_path(tool, &directory),
+    }
+}
+
+pub(crate) fn catalog_protocol(tool: BindableTool) -> &'static str {
+    extra::catalog_protocol(tool)
+}
+
+fn key_field(path: &[String]) -> bool {
+    path.last().is_some_and(|p| {
+        matches!(
+            p.as_str(),
+            "apiKey" | "api_key" | "inferenceGatewayApiKey" | "OFOX_DSH_API_KEY"
+        )
+    })
+}
+
+fn endpoint_field(path: &[String]) -> bool {
+    path.last().is_some_and(|p| {
+        matches!(
+            p.as_str(),
+            "baseUrl" | "baseURL" | "base_url" | "inferenceGatewayBaseUrl"
+        )
+    })
 }
 
 /// Protocol selection is based on advertised endpoints, never a vendor-name guess.
 pub(crate) fn model_api(tool: BindableTool, model: &FetchedModel) -> Result<&'static str, String> {
-    match crate::model_compat::native_protocol_for_save(tool, model)? {
+    if extra::is_extended(tool.as_str()) && !extra::model_allowed(tool, model) {
+        return Err("The model does not support this agent".into());
+    }
+    let protocol = crate::model_compat::native_protocol_for_save(tool, model)?;
+    match protocol {
         "anthropic" => Ok("anthropic-messages"),
         "responses" => Ok("openai-responses"),
         "chatCompletions" => Ok("openai-completions"),
@@ -118,11 +147,7 @@ fn require_current_key(record: &Record, key: &str) -> Result<(), String> {
         .files
         .iter()
         .flat_map(|f| &f.owned)
-        .filter(|o| {
-            o.path
-                .last()
-                .is_some_and(|p| matches!(p.as_str(), "apiKey" | "OFOX_DSH_API_KEY"))
-        })
+        .filter(|o| key_field(&o.path))
         .any(|o| o.written.as_ref().and_then(Value::as_str) != Some(key))
     {
         return Err("绑定密钥已改变，请刷新后重试".into());
@@ -136,7 +161,7 @@ fn health(record: &Record, tool: BindableTool) -> Result<ToolBindingStatus, Stri
         let selected = match tool {
             BindableTool::Pi => pi::scopes(record),
             BindableTool::Dsh => dsh::scopes(record),
-            _ => Err("不是原生工具".into()),
+            _ => extra::scopes(record, tool),
         };
         if let Err(message) = selected {
             status = ToolBindingStatus::modified(vec!["current-provider".into()]);
@@ -165,10 +190,10 @@ pub(crate) fn revision_material(db: &Database, tool: BindableTool) -> Result<Val
     };
     let serialized = serde_json::to_vec(&record).map_err(|_| "绑定记录损坏".to_string())?;
     use sha2::{Digest, Sha256};
-    let extra = if tool == BindableTool::Pi {
-        vec![record.directory.join("auth.json")]
-    } else {
-        vec![record.directory.join("cordis.patch.yml")]
+    let extra = match tool {
+        BindableTool::Pi => vec![record.directory.join("auth.json")],
+        BindableTool::Dsh => vec![record.directory.join("cordis.patch.yml")],
+        _ => Vec::new(),
     };
     let overlays=extra.into_iter().map(|path|Ok(json!({"path":path,"digest":format!("{:x}",Sha256::digest(common::read(&path)?.unwrap_or_default().as_bytes()))}))).collect::<Result<Vec<_>,String>>()?;
     Ok(
@@ -181,7 +206,7 @@ fn snapshot_unlocked(db: &Database, tool: BindableTool) -> Result<NativeSnapshot
     let scope_models = match tool {
         BindableTool::Pi => pi::scopes(&record)?,
         BindableTool::Dsh => dsh::scopes(&record)?,
-        _ => return Err("不是原生工具".into()),
+        _ => extra::scopes(&record, tool)?,
     };
     let mut model_ids = Vec::new();
     for scope in &scope_models {
@@ -258,7 +283,7 @@ pub(crate) fn validate_bind(
         BindableTool::Dsh => {
             dsh::plan(&directory, "__ofox_validation_only__", model, catalog, None)
         }
-        _ => return Err("不是原生工具".into()),
+        _ => extra::make_plan(tool, &directory, "__ofox_validation_only__", model, None),
     }
     .map(|_| ())
 }
@@ -281,7 +306,7 @@ pub(crate) async fn bind_with_catalog(
     let record = match tool {
         BindableTool::Pi => pi::plan(&directory, key, model, catalog, previous.as_ref())?,
         BindableTool::Dsh => dsh::plan(&directory, key, model, catalog, previous.as_ref())?,
-        _ => return Err("不是原生工具".into()),
+        _ => extra::make_plan(tool, &directory, key, model, previous.as_ref())?,
     };
     common::commit(db, tool.as_str(), &record)
 }
@@ -304,7 +329,7 @@ pub(crate) async fn set_model(
         BindableTool::Dsh => {
             dsh::set_models(&record, key, &[], std::slice::from_ref(model), Some(model))?
         }
-        _ => return Err("不是原生工具".into()),
+        _ => extra::make_plan(tool, &record.directory, key, model, Some(&record))?,
     };
     common::commit(db, tool.as_str(), &next)?;
     snapshot_unlocked(db, tool)
@@ -327,7 +352,7 @@ pub(crate) async fn restore_scope_models(
     let current = match tool {
         BindableTool::Pi => pi::scopes(&record)?,
         BindableTool::Dsh => dsh::scopes(&record)?,
-        _ => return Err("不是原生工具".into()),
+        _ => extra::scopes(&record, tool)?,
     };
     if current.len() != scope_models.len()
         || current
@@ -346,7 +371,13 @@ pub(crate) async fn restore_scope_models(
             pi::set_model(&record, key, model)?
         }
         BindableTool::Dsh => dsh::set_models(&record, key, scope_models, catalog, None)?,
-        _ => return Err("不是原生工具".into()),
+        _ => {
+            let model = catalog
+                .iter()
+                .find(|model| model.id == scope_models[0].model_id)
+                .ok_or_else(|| "The previous model is unavailable".to_string())?;
+            extra::make_plan(tool, &record.directory, key, model, Some(&record))?
+        }
     };
     common::commit(db, tool.as_str(), &next)?;
     snapshot_unlocked(db, tool)
@@ -384,11 +415,7 @@ pub(crate) async fn restore_missing(
     for file in &mut record.files {
         let mut changes = Vec::new();
         for owned in &file.owned {
-            if !owned
-                .path
-                .last()
-                .is_some_and(|p| matches!(p.as_str(), "baseUrl" | "baseURL"))
-            {
+            if !endpoint_field(&owned.path) {
                 continue;
             }
             let Some(old) = owned.written.as_ref().and_then(Value::as_str) else {
@@ -418,12 +445,7 @@ fn replace_record_key(record: &mut Record, key: &str, pending: bool) -> Result<(
         let changes = file
             .owned
             .iter()
-            .filter(|owned| {
-                owned
-                    .path
-                    .last()
-                    .is_some_and(|p| matches!(p.as_str(), "apiKey" | "OFOX_DSH_API_KEY"))
-            })
+            .filter(|owned| key_field(&owned.path))
             .map(|owned| (owned.path.clone(), Some(Value::String(key.into())), true))
             .collect::<Vec<_>>();
         if !changes.is_empty() {
@@ -459,11 +481,7 @@ pub(crate) async fn replace_key(
         .files
         .iter()
         .flat_map(|f| &f.owned)
-        .filter(|o| {
-            o.path
-                .last()
-                .is_some_and(|p| matches!(p.as_str(), "apiKey" | "OFOX_DSH_API_KEY"))
-        })
+        .filter(|o| key_field(&o.path))
         .any(|o| o.written.as_ref().and_then(Value::as_str) != Some(old))
     {
         return Err("接入密钥与已保存的密钥不一致".into());
@@ -490,11 +508,7 @@ pub(crate) async fn replace_key_with_metadata(
         .files
         .iter()
         .flat_map(|f| &f.owned)
-        .filter(|o| {
-            o.path
-                .last()
-                .is_some_and(|p| matches!(p.as_str(), "apiKey" | "OFOX_DSH_API_KEY"))
-        })
+        .filter(|o| key_field(&o.path))
         .any(|o| o.written.as_ref().and_then(Value::as_str) != Some(old))
     {
         return Err("接入密钥与已保存的密钥不一致".into());
@@ -514,11 +528,7 @@ pub(crate) async fn replace_key_with_metadata(
                 .files
                 .iter()
                 .flat_map(|f| &f.owned)
-                .filter(|o| {
-                    o.path
-                        .last()
-                        .is_some_and(|p| matches!(p.as_str(), "apiKey" | "OFOX_DSH_API_KEY"))
-                })
+                .filter(|o| key_field(&o.path))
                 .any(|o| o.written.as_ref().and_then(Value::as_str) != Some(key))
             {
                 return Err("接入密钥已被其他操作更换".to_string());
@@ -548,10 +558,10 @@ pub(crate) async fn unbind(
     let _guard = BIND_LOCK.lock().await;
     match common::load(db, tool.as_str())? {
         Some(record) => {
-            let record = if tool == BindableTool::Pi {
-                pi::unbind_record(&record)?
-            } else {
-                record
+            let record = match tool {
+                BindableTool::Pi => pi::unbind_record(&record)?,
+                BindableTool::ClaudeDesktop => extra::claude_unbind_record(record)?,
+                _ => record,
             };
             common::unbind(db, tool.as_str(), &record, dry_run)
         }
@@ -563,7 +573,10 @@ pub(crate) async fn reconcile_endpoints(db: &Database) -> Result<bool, String> {
     let _guard = BIND_LOCK.lock().await;
     let mut changed = false;
     let mut failed = Vec::new();
-    for tool in [BindableTool::Pi, BindableTool::Dsh] {
+    for tool in [BindableTool::Pi, BindableTool::Dsh]
+        .into_iter()
+        .chain(extra::TOOLS)
+    {
         match reconcile_one(db, tool) {
             Ok(tool_changed) => changed |= tool_changed,
             Err(_) => failed.push(tool.as_str()),
@@ -597,11 +610,7 @@ fn reconcile_one(db: &Database, tool: BindableTool) -> Result<bool, String> {
     for file in &mut record.files {
         let mut changes = Vec::new();
         for owned in &file.owned {
-            if !owned
-                .path
-                .last()
-                .is_some_and(|p| matches!(p.as_str(), "baseUrl" | "baseURL"))
-            {
+            if !endpoint_field(&owned.path) {
                 continue;
             }
             let Some(old) = owned.written.as_ref().and_then(Value::as_str) else {

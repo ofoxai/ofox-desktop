@@ -122,6 +122,7 @@
     "otherVendor": "Other"
   },
   "modelCompatibility": {
+    "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",
     "checkingModel": "Checking that this model works…",
@@ -3308,6 +3309,8 @@
     "open": "Open console →"
   },
   "toolCatalog": {
+    "agyLaunch": "Open with OFox",
+    "agySessionOnly": "Uses OFox in this terminal session",
     "title": "Tool installation",
     "installedFold": "Other installed tools",
     "installFold": "Install other tools",

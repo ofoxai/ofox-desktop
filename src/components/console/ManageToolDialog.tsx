@@ -158,6 +158,7 @@ const CONFIGURATION_NOTES: Record<string, string[]> = {
     "modelCompatibility.chatgptDefaultHint",
   ],
   claude: ["modelCompatibility.claudeRememberHint"],
+  "claude-desktop": ["modelCompatibility.claudeDesktopRelaunch"],
   codex: ["modelCompatibility.codexRememberHint"],
   gemini: ["modelCompatibility.geminiRememberHint"],
   opencode: ["modelCompatibility.openCodeProtocol"],
@@ -370,9 +371,9 @@ export default function ManageToolDialog({
   // 模型之间切换）。OpenCode 的协议由后端按每个模型分别检测，界面不单独检测。
   const multiModel = tool?.id === "workbuddy" || tool?.id === "opencode";
   const requiredEndpoint =
-    tool?.id === "codex" || tool?.id === "chatgpt"
+    tool && ["codex", "chatgpt", "grok"].includes(tool.id)
       ? "/v1/responses"
-      : tool?.id === "openclaw" || tool?.id === "hermes"
+      : tool && ["openclaw", "hermes", "kimi", "copilot"].includes(tool.id)
         ? "/v1/chat/completions"
         : undefined;
   const fetchModels = useCallback(
@@ -393,7 +394,17 @@ export default function ManageToolDialog({
               ? filterModelsForNativeTool(all)
               : multiModel
                 ? filterOfoxModelsForOpenCode(all)
-                : filterOfoxModelsByProtocol(all, protocol, requiredEndpoint),
+                : filterOfoxModelsByProtocol(
+                    all,
+                    protocol,
+                    requiredEndpoint,
+                  ).filter(
+                    (model) =>
+                      tool?.id !== "claude-desktop" ||
+                      /^(anthropic\/)?claude-(sonnet|opus|haiku)-/.test(
+                        model.id,
+                      ),
+                  ),
         );
       } catch (e) {
         console.error("[ManageToolDialog] fetchOfoxModels failed", e);

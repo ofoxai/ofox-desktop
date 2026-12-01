@@ -36,6 +36,28 @@ use snapshot::{Refresh, Snapshot};
 /// Variable name to value; only non-empty values are kept.
 pub type EnvMap = BTreeMap<String, String>;
 
+const EXTRA_PATH_VARS: &[&str] = &[
+    "GROK_HOME",
+    "MINIMAX_DATA_DIR",
+    "MAVIS_DATA_DIR",
+    "KIMI_CODE_HOME",
+    "KIMI_SHARE_DIR",
+    "PI_CODING_AGENT_DIR",
+    "COPILOT_HOME",
+    "COPILOT_PROVIDERS_CONFIG",
+];
+
+pub(crate) fn path_env(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            EXTRA_PATH_VARS
+                .contains(&name)
+                .then(|| SNAPSHOT.get()?.get(name).map(std::ffi::OsString::from))
+                .flatten()
+        })
+}
+
 /// Prefix of the lines the login-shell probe prints, so rc-file noise is ignored.
 #[cfg(any(not(windows), test))]
 const MARKER: &str = "__OFOX_ENV__";
@@ -149,6 +171,11 @@ pub fn parse_snapshot(output: &str) -> Option<EnvMap> {
             env.insert(tool.env_var().to_string(), value.to_string());
         }
     }
+    for &name in EXTRA_PATH_VARS {
+        if let Some(value) = printed.get(name).filter(|value| !value.trim().is_empty()) {
+            env.insert(name.into(), (*value).into());
+        }
+    }
     Some(env)
 }
 
@@ -244,7 +271,9 @@ thread_local! {
 fn probe_script() -> String {
     let args: Vec<String> = AgentTool::ALL
         .iter()
-        .map(|tool| format!("{var} \"${var}\"", var = tool.env_var()))
+        .map(|tool| tool.env_var())
+        .chain(EXTRA_PATH_VARS.iter().copied())
+        .map(|var| format!("{var} \"${var}\""))
         .collect();
     format!("printf \"\\n{MARKER}%s=%s\" {}", args.join(" "))
 }
@@ -323,8 +352,9 @@ fn registry_snapshot(
 ) -> EnvMap {
     AgentTool::ALL
         .iter()
-        .filter_map(|tool| {
-            let name = tool.env_var();
+        .map(|tool| tool.env_var())
+        .chain(EXTRA_PATH_VARS.iter().copied())
+        .filter_map(|name| {
             [user(name), machine(name)]
                 .into_iter()
                 .flatten()

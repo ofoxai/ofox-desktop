@@ -45,7 +45,7 @@ pub(crate) async fn read_one(state: &AppState, id: &str) -> Result<ToolModelSnap
     let tool = BindableTool::from_str(&target).map_err(|_| "未知的工具。".to_string())?;
     let mut snapshot = if target == "workbuddy" {
         crate::workbuddy_config::model_snapshot(&state.db).await?
-    } else if matches!(target.as_str(), "pi" | "dsh") {
+    } else if BindableTool::native(&target).is_some() {
         let (binding, native, revision) =
             crate::native_tools::model_snapshot(&state.db, tool).await?;
         let model = if native.model_ids.len() == 1 {

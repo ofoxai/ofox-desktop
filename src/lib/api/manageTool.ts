@@ -28,6 +28,12 @@ export const TOOL_PROTOCOL: Readonly<Record<string, ToolProtocol>> = {
   workbuddy: "openai",
   dsh: "openai",
   pi: "openai",
+  grok: "openai",
+  mcode: "openai",
+  kimi: "openai",
+  omp: "openai",
+  copilot: "openai",
+  "claude-desktop": "anthropic",
 };
 
 /** Route the desktop app's Codex view to the CLI's single shared config. */

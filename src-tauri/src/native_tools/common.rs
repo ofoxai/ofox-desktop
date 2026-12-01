@@ -13,6 +13,9 @@ use crate::services::ofox_bind::{json_file, report::UnbindReport, status::ToolBi
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Format {
     Json,
+    ClaudeMeta,
+    CopilotRegistry,
+    Toml,
     YamlMap,
     Patch,
     Env,
@@ -126,6 +129,10 @@ pub(super) fn parse(text: Option<&str>, format: Format) -> Result<Value, String>
     match format {
         Format::Json => json_file::parse_object(Some(text), "原生工具")
             .map_err(|_| "原生工具配置不是有效的 JSON 对象".to_string()),
+        Format::ClaudeMeta | Format::CopilotRegistry => {
+            super::extra_format::parse_registry(text, format)
+        }
+        Format::Toml => super::extra_format::parse_toml(text),
         Format::YamlMap => serde_yaml::from_str::<Value>(text)
             .map_err(|_| "凭据不是有效的 YAML".to_string())
             .and_then(|value| {
@@ -341,6 +348,10 @@ pub(super) fn render(
     }
     match format {
         Format::Json => json_file::render_changed(text, KeyStyle::Json, before, after),
+        Format::ClaudeMeta | Format::CopilotRegistry => {
+            super::extra_format::render_registry(text, format, after)
+        }
+        Format::Toml => super::extra_format::render_toml(text, before, after),
         Format::YamlMap => yaml_map_render(text, before, after, 0),
         Format::Env => {
             let mut output = String::new();
@@ -645,6 +656,7 @@ pub(super) fn unbind(
     record: &Record,
     dry_run: bool,
 ) -> Result<UnbindReport, String> {
+    let _io = crate::config_io::lock();
     let mut report = UnbindReport::new(tool, dry_run);
     let mut txn = FileTxn::new();
     let result = (|| {
@@ -658,7 +670,19 @@ pub(super) fn unbind(
             };
             let before = parse(Some(&text), file.format)?;
             let mut after = before.clone();
+            let mut kept_owned_field = false;
             for owned in &file.owned {
+                if super::extra::is_extended(tool)
+                    && get(&before, &owned.path) != owned.written.as_ref()
+                {
+                    kept_owned_field = true;
+                    report.kept_keys.push(format!(
+                        "{} · {}",
+                        file.path.display(),
+                        owned.path.join(".")
+                    ));
+                    continue;
+                }
                 put(&mut after, &owned.path, owned.original.clone());
                 if owned.original.is_some() {
                     report.restored_keys.push(format!(
@@ -674,7 +698,8 @@ pub(super) fn unbind(
                     ));
                 }
             }
-            let exact = parse(file.original.as_deref(), file.format)? == after;
+            let exact = parse(file.original.as_deref(), file.format)? == after
+                || super::extra::is_extended(tool) && !kept_owned_field && text == file.last_text;
             let content = if exact {
                 file.original.clone()
             } else if after.as_object().is_some_and(|v| v.is_empty()) && file.original.is_none() {

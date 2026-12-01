@@ -122,6 +122,7 @@
     "otherVendor": "その他"
   },
   "modelCompatibility": {
+    "claudeDesktopRelaunch": "Claude Desktop を完全に終了してから開き直すと、サードパーティ接続が有効になります。",
     "title": "ストリーミング互換性",
     "checking": "ストリーミング互換性を確認中…",
     "checkingModel": "このモデルが使えるか確認しています…",
@@ -3308,6 +3309,8 @@
     "open": "コンソールを開く →"
   },
   "toolCatalog": {
+    "agyLaunch": "OFox で起動",
+    "agySessionOnly": "OFox 接続はこのターミナルセッションに適用されます",
     "title": "ツールのインストール",
     "installedFold": "その他のインストール済みツール",
     "installFold": "その他のツールをインストール",

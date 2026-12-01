@@ -363,7 +363,12 @@ export function ToolsPanel({
           </div>
         )}
 
-        <OptionalToolsCatalog boundTools={boundTools} ref={catalog} />
+        <OptionalToolsCatalog
+          boundTools={boundTools}
+          ref={catalog}
+          onLaunchAgy={() => void launchTool("agy")}
+          launchingAgy={launchingTools.has("agy")}
+        />
         <AddToolsDialog
           open={addDialogOpen}
           onOpenChange={setAddDialogOpen}

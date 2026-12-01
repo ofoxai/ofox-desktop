@@ -160,20 +160,28 @@ fn protocols_for(
             .unwrap_or(true)
     };
     let protocols = match tool {
-        BindableTool::Dsh | BindableTool::Pi => [ANTHROPIC, RESPONSES, CHAT]
-            .into_iter()
-            .filter(|p| advertised(p))
-            .collect(),
+        BindableTool::Dsh | BindableTool::Pi | BindableTool::Mcode | BindableTool::Omp => {
+            [ANTHROPIC, RESPONSES, CHAT]
+                .into_iter()
+                .filter(|p| advertised(p))
+                .collect()
+        }
         BindableTool::OpenCode => [RESPONSES, CHAT]
             .into_iter()
             .filter(|p| advertised(p))
             .collect(),
-        BindableTool::Codex => [RESPONSES].into_iter().filter(|p| advertised(p)).collect(),
+        BindableTool::Codex | BindableTool::Grok => {
+            [RESPONSES].into_iter().filter(|p| advertised(p)).collect()
+        }
         BindableTool::OpenClaw | BindableTool::Hermes | BindableTool::WorkBuddy => {
             [CHAT].into_iter().filter(|p| advertised(p)).collect()
         }
+        BindableTool::Kimi | BindableTool::Copilot => {
+            [CHAT].into_iter().filter(|p| advertised(p)).collect()
+        }
+        BindableTool::ClaudeDesktop => [ANTHROPIC].into_iter().filter(|p| advertised(p)).collect(),
         BindableTool::Claude => vec![ANTHROPIC],
-        BindableTool::Gemini => vec![GEMINI],
+        BindableTool::Gemini | BindableTool::Agy => vec![GEMINI],
     };
     if protocols.is_empty() {
         Err("模型目录未声明该客户端所需的协议端点")
@@ -184,8 +192,8 @@ fn protocols_for(
 
 fn tool_protocol(tool: BindableTool) -> &'static str {
     match tool {
-        BindableTool::Claude => "anthropic",
-        BindableTool::Gemini => "gemini",
+        BindableTool::Claude | BindableTool::ClaudeDesktop => "anthropic",
+        BindableTool::Gemini | BindableTool::Agy => "gemini",
         _ => "openai",
     }
 }
@@ -222,7 +230,7 @@ pub(crate) fn native_protocol_for_save(
             return Ok(*protocol);
         }
     }
-    if model.supported_endpoints.is_none() {
+    if model.supported_endpoints.is_none() && tool != BindableTool::ClaudeDesktop {
         return Err("模型目录没有声明协议，请先检测兼容性".into());
     }
     allowed
@@ -436,7 +444,11 @@ pub async fn check(
                 if protocol == CHAT
                     || !matches!(
                         tool,
-                        BindableTool::OpenCode | BindableTool::Pi | BindableTool::Dsh
+                        BindableTool::OpenCode
+                            | BindableTool::Pi
+                            | BindableTool::Dsh
+                            | BindableTool::Mcode
+                            | BindableTool::Omp
                     ) =>
             {
                 return CompatibilityResult::new(

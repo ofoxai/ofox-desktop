@@ -139,8 +139,9 @@ async fn preflight(auth: &OfoxAuthState, target: &ProfileTarget) -> Result<Optio
             Ok((!result.skipped.is_empty())
                 .then(|| format!("{} 个模型将按当前目录规则跳过。", result.skipped.len())))
         }
-        "pi" | "dsh" => {
-            let models = selections::catalog(auth, "openai").await?;
+        _ if BindableTool::native(tool.as_str()).is_some() => {
+            let models =
+                selections::catalog(auth, crate::native_tools::catalog_protocol(tool)).await?;
             for id in ids {
                 let model = models
                     .iter()

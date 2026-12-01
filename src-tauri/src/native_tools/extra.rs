@@ -1,0 +1,462 @@
+//! Native configuration contracts for the additional Desktop bindings.
+//! See the upstream CLI docs and CC Switch's direct configuration adapters.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::app_config::BindableTool::{self, *};
+use crate::services::model_fetch::FetchedModel;
+
+use super::common::{get, parse, path, plan, read, FileRecord, Format, Record};
+
+const PROVIDER: &str = "ofox-desktop";
+const COPILOT_MODEL: &str = "default";
+const CLAUDE_PROFILE: &str = "7f8ab401-1b57-4e39-a81a-20e8bac01979";
+const CLAUDE_CONFIG: &str = "claude_desktop_config.json";
+type Change = (Vec<String>, Option<Value>, bool);
+
+pub(super) const TOOLS: [BindableTool; 6] = [Grok, Mcode, Kimi, Omp, Copilot, ClaudeDesktop];
+
+pub(super) fn is_extended(tool: &str) -> bool {
+    TOOLS.iter().any(|candidate| candidate.as_str() == tool)
+}
+
+pub(super) fn directory(tool: BindableTool) -> Result<PathBuf, String> {
+    let home = crate::config::get_home_dir();
+    let dir = match tool {
+        Grok => override_path(&["GROK_HOME"])?.unwrap_or_else(|| home.join(".grok")),
+        Mcode => override_path(&["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"])?
+            .unwrap_or_else(|| home.join(".minimax")),
+        Kimi => match override_path(&["KIMI_CODE_HOME"])? {
+            Some(dir) => dir,
+            None => match override_path(&["KIMI_SHARE_DIR"])? {
+                Some(dir) => dir,
+                None if home
+                    .join(".kimi/config.toml")
+                    .try_exists()
+                    .map_err(|_| "Cannot read Kimi configuration")?
+                    && !home
+                        .join(".kimi-code/config.toml")
+                        .try_exists()
+                        .map_err(|_| "Cannot read Kimi Code configuration")? =>
+                {
+                    home.join(".kimi")
+                }
+                None => home.join(".kimi-code"),
+            },
+        },
+        Omp => {
+            let dir =
+                override_path(&["PI_CODING_AGENT_DIR"])?.unwrap_or_else(|| home.join(".omp/agent"));
+            if dir == home.join(".pi/agent")
+                || crate::native_tools::config_dir(Pi)
+                    .is_ok_and(|pi| dir == pi && dir.join("models.json").exists())
+                || home
+                    .join(".pi/agent")
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|pi| dir.canonicalize().ok().as_ref() == Some(&pi))
+            {
+                return Err("Oh My Pi and Pi share this directory. Set a separate Oh My Pi agent directory before binding.".into());
+            }
+            dir
+        }
+        Copilot => override_path(&["COPILOT_HOME"])?.unwrap_or_else(|| home.join(".copilot")),
+        ClaudeDesktop => claude_dirs()?.1,
+        _ => return Err("Unsupported agent directory".into()),
+    };
+    Ok(dir)
+}
+
+fn override_path(names: &[&str]) -> Result<Option<PathBuf>, String> {
+    let home = crate::config::get_home_dir();
+    for name in names {
+        let Some(raw) = crate::agent_env::path_env(name) else {
+            continue;
+        };
+        let text = raw
+            .to_str()
+            .ok_or_else(|| format!("Invalid path in {name}"))?;
+        let dir = if text == "~" {
+            home.clone()
+        } else if let Some(relative) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\"))
+        {
+            home.join(relative)
+        } else {
+            PathBuf::from(raw)
+        };
+        if !dir.is_absolute() {
+            return Err(format!("{name} must be an absolute path"));
+        }
+        return Ok(Some(dir));
+    }
+    Ok(None)
+}
+
+fn kimi_provider_type(dir: &Path) -> &'static str {
+    let modern = crate::agent_env::path_env("KIMI_CODE_HOME");
+    let legacy = crate::agent_env::path_env("KIMI_SHARE_DIR");
+    if modern.is_none() && (legacy.is_some() || dir.ends_with(".kimi")) {
+        "openai_legacy"
+    } else {
+        "openai"
+    }
+}
+
+fn claude_dirs() -> Result<(PathBuf, PathBuf), String> {
+    let home = crate::config::get_home_dir();
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        override_path(&["LOCALAPPDATA"])?.unwrap_or_else(|| home.join("AppData/Local"))
+    } else {
+        return Err("Claude Desktop binding is available on macOS and Windows".into());
+    };
+    Ok((base.join("Claude"), base.join("Claude-3p")))
+}
+
+pub(super) fn primary_path(tool: BindableTool, dir: &Path) -> Result<PathBuf, String> {
+    Ok(match tool {
+        Grok | Kimi => dir.join("config.toml"),
+        Mcode => dir.join("config.yaml"),
+        Omp => dir.join("models.yml"),
+        Copilot => override_path(&["COPILOT_PROVIDERS_CONFIG"])?
+            .unwrap_or_else(|| dir.join("providers.json")),
+        ClaudeDesktop => dir
+            .join("configLibrary")
+            .join(format!("{CLAUDE_PROFILE}.json")),
+        _ => return Err("Unsupported agent configuration".into()),
+    })
+}
+
+fn leaf(parts: &[&str], value: Value) -> Change {
+    (path(parts), Some(value), true)
+}
+
+fn default(parts: &[&str], value: Value) -> Change {
+    (path(parts), Some(value), false)
+}
+
+fn file(
+    target: PathBuf,
+    format: Format,
+    secret: bool,
+    changes: Vec<Change>,
+    record: Option<&Record>,
+) -> Result<FileRecord, String> {
+    let saved = record.and_then(|r| r.files.iter().find(|f| f.path == target));
+    if record.is_some() && saved.is_none() {
+        return Err("Agent configuration path changed".into());
+    }
+    // An existing OFox identifier without a record belongs to another writer.
+    if saved.is_none() {
+        let text = read(&target)?;
+        let object = parse(text.as_deref(), format)?;
+        for (key, _, _) in &changes {
+            let mut parent = &object;
+            for part in &key[..key.len() - 1] {
+                let Some(child) = parent.get(part) else { break };
+                if !child.is_object() {
+                    return Err("Agent configuration has an incompatible object".into());
+                }
+                parent = child;
+            }
+            if key.iter().any(|part| {
+                part == PROVIDER || part == CLAUDE_PROFILE || part == "ofox-desktop/default"
+            }) && get(&object, key).is_some()
+            {
+                return Err("An OFox entry already exists in this agent configuration".into());
+            }
+        }
+    }
+    plan(target, format, secret, changes, saved)
+}
+
+pub(super) fn model_allowed(tool: BindableTool, model: &FetchedModel) -> bool {
+    if model.id.is_empty() || model.id.chars().any(char::is_control) {
+        return false;
+    }
+    match tool {
+        ClaudeDesktop => {
+            let id = model.id.strip_prefix("anthropic/").unwrap_or(&model.id);
+            ["claude-sonnet-", "claude-opus-", "claude-haiku-"]
+                .iter()
+                .any(|family| id.starts_with(family))
+                && !id.starts_with("claude-3-")
+        }
+        _ => {
+            model
+                .output_modalities
+                .as_ref()
+                .is_none_or(|values| values.iter().any(|v| v == "text"))
+                && model.supported_parameters.as_ref().is_none_or(|values| {
+                    values.is_empty() || values.iter().any(|v| v == "tools" || v == "tool_choice")
+                })
+        }
+    }
+}
+
+pub(super) fn catalog_protocol(tool: BindableTool) -> &'static str {
+    if tool == ClaudeDesktop {
+        "anthropic"
+    } else {
+        "openai"
+    }
+}
+
+pub(super) fn make_plan(
+    tool: BindableTool,
+    dir: &Path,
+    key: &str,
+    model: &FetchedModel,
+    prior: Option<&Record>,
+) -> Result<Record, String> {
+    let api = super::model_api(tool, model)?;
+    let url = super::url(api);
+    let id = model.id.as_str();
+    let name = model.name.as_deref().unwrap_or(id);
+    let target = primary_path(tool, dir)?;
+    let files = match tool {
+        Grok => vec![file(
+            target,
+            Format::Toml,
+            true,
+            vec![
+                leaf(&["model", PROVIDER, "model"], json!(id)),
+                leaf(&["model", PROVIDER, "name"], json!(name)),
+                leaf(&["model", PROVIDER, "api_backend"], json!("responses")),
+                leaf(&["model", PROVIDER, "base_url"], json!(url)),
+                leaf(&["model", PROVIDER, "api_key"], json!(key)),
+                default(&["models", "default"], json!(PROVIDER)),
+            ],
+            prior,
+        )?],
+        Mcode => vec![file(
+            target,
+            Format::YamlMap,
+            true,
+            vec![
+                leaf(&["custom_provider", PROVIDER, "name"], json!("OFox")),
+                leaf(&["custom_provider", PROVIDER, "kind"], json!("custom")),
+                leaf(&["custom_provider", PROVIDER, "enabled"], json!(true)),
+                leaf(&["custom_provider", PROVIDER, "api"], json!(api)),
+                leaf(
+                    &["custom_provider", PROVIDER, "options", "baseURL"],
+                    json!(url),
+                ),
+                leaf(
+                    &["custom_provider", PROVIDER, "options", "apiKey"],
+                    json!(key),
+                ),
+                leaf(
+                    &["custom_provider", PROVIDER, "models"],
+                    json!({id: {"name":name}}),
+                ),
+                default(
+                    &["defaultModel"],
+                    json!(format!("custom_provider:{PROVIDER}/{id}")),
+                ),
+            ],
+            prior,
+        )?],
+        Kimi => vec![file(
+            target,
+            Format::Toml,
+            true,
+            vec![
+                leaf(
+                    &["providers", PROVIDER, "type"],
+                    json!(kimi_provider_type(dir)),
+                ),
+                leaf(&["providers", PROVIDER, "base_url"], json!(url)),
+                leaf(&["providers", PROVIDER, "api_key"], json!(key)),
+                leaf(&["models", PROVIDER, "provider"], json!(PROVIDER)),
+                leaf(&["models", PROVIDER, "model"], json!(id)),
+                leaf(&["models", PROVIDER, "max_context_size"], json!(32000)),
+                default(&["default_model"], json!(PROVIDER)),
+            ],
+            prior,
+        )?],
+        Omp => vec![
+            file(
+                target,
+                Format::YamlMap,
+                true,
+                vec![
+                    leaf(&["providers", PROVIDER, "baseUrl"], json!(url)),
+                    leaf(&["providers", PROVIDER, "apiKey"], json!(key)),
+                    leaf(&["providers", PROVIDER, "api"], json!(api)),
+                    leaf(
+                        &["providers", PROVIDER, "models"],
+                        json!([{
+                            "id":id, "name":name, "contextWindow":32000, "maxTokens":4096
+                        }]),
+                    ),
+                ],
+                prior,
+            )?,
+            file(
+                dir.join("config.yml"),
+                Format::YamlMap,
+                false,
+                vec![default(
+                    &["modelRoles", "default"],
+                    json!(format!("{PROVIDER}/{id}")),
+                )],
+                prior,
+            )?,
+        ],
+        Copilot => vec![
+            file(
+                target,
+                Format::CopilotRegistry,
+                true,
+                vec![
+                    leaf(&["providers", PROVIDER, "name"], json!(PROVIDER)),
+                    leaf(&["providers", PROVIDER, "type"], json!("openai")),
+                    leaf(&["providers", PROVIDER, "wireApi"], json!("completions")),
+                    leaf(&["providers", PROVIDER, "baseUrl"], json!(url)),
+                    leaf(&["providers", PROVIDER, "apiKey"], json!(key)),
+                    leaf(
+                        &["models", "ofox-desktop/default"],
+                        json!({
+                            "provider": PROVIDER, "id": COPILOT_MODEL, "name": name, "wireModel": id,
+                            "maxPromptTokens": 32000, "maxOutputTokens": 4096,
+                            "capabilities": {"supports": {"toolCalls": true, "streaming": true}}
+                        }),
+                    ),
+                ],
+                prior,
+            )?,
+            file(
+                dir.join("settings.json"),
+                Format::Json,
+                false,
+                vec![default(
+                    &["model"],
+                    json!(format!("{PROVIDER}/{COPILOT_MODEL}")),
+                )],
+                prior,
+            )?,
+        ],
+        ClaudeDesktop => {
+            let (normal, _) = claude_dirs()?;
+            let library = dir.join("configLibrary");
+            if prior.is_none()
+                && target
+                    .try_exists()
+                    .map_err(|_| "Cannot read the Claude profile")?
+            {
+                return Err("The Claude Desktop OFox profile already exists".into());
+            }
+            vec![
+                file(
+                    normal.join(CLAUDE_CONFIG),
+                    Format::Json,
+                    false,
+                    vec![leaf(&["deploymentMode"], json!("3p"))],
+                    prior,
+                )?,
+                file(
+                    dir.join(CLAUDE_CONFIG),
+                    Format::Json,
+                    false,
+                    vec![leaf(&["deploymentMode"], json!("3p"))],
+                    prior,
+                )?,
+                file(
+                    target,
+                    Format::Json,
+                    true,
+                    vec![
+                        leaf(&["inferenceProvider"], json!("gateway")),
+                        leaf(&["inferenceGatewayBaseUrl"], json!(url)),
+                        leaf(&["inferenceGatewayAuthScheme"], json!("bearer")),
+                        leaf(&["inferenceGatewayApiKey"], json!(key)),
+                        leaf(&["inferenceModels"], json!([{"name":id}])),
+                    ],
+                    prior,
+                )?,
+                file(
+                    library.join("_meta.json"),
+                    Format::ClaudeMeta,
+                    false,
+                    vec![
+                        leaf(
+                            &["entries", CLAUDE_PROFILE],
+                            json!({"name":"OFox","id":CLAUDE_PROFILE}),
+                        ),
+                        leaf(&["appliedId"], json!(CLAUDE_PROFILE)),
+                    ],
+                    prior,
+                )?,
+            ]
+        }
+        _ => return Err("Unsupported native Agent".into()),
+    };
+    Ok(Record {
+        version: 1,
+        directory: dir.into(),
+        files,
+    })
+}
+
+pub(super) fn scopes(
+    record: &Record,
+    tool: BindableTool,
+) -> Result<Vec<super::NativeScopeModel>, String> {
+    let target = primary_path(tool, &record.directory)?;
+    let file = record
+        .files
+        .iter()
+        .find(|f| f.path == target)
+        .ok_or("Agent configuration path changed")?;
+    let text = read(&target)?;
+    let doc = parse(text.as_deref(), file.format)?;
+    let model = match tool {
+        Grok => doc["model"][PROVIDER]["model"].as_str(),
+        Mcode => doc["custom_provider"][PROVIDER]["models"]
+            .as_object()
+            .filter(|models| models.len() == 1)
+            .and_then(|models| models.keys().next())
+            .map(String::as_str),
+        Kimi => doc["models"][PROVIDER]["model"].as_str(),
+        Omp => doc["providers"][PROVIDER]["models"][0]["id"].as_str(),
+        Copilot => doc["models"]["ofox-desktop/default"]["wireModel"].as_str(),
+        ClaudeDesktop => doc["inferenceModels"][0]["name"].as_str(),
+        _ => None,
+    }
+    .ok_or("The OFox model is unavailable in the agent configuration")?;
+    Ok(vec![super::NativeScopeModel {
+        scope: "default".into(),
+        model_id: model.into(),
+    }])
+}
+
+/// Selecting a different 3P profile after binding is an explicit decision to
+/// stay in 3P mode. Leave that decision in place when removing OFox's profile.
+pub(super) fn claude_unbind_record(mut record: Record) -> Result<Record, String> {
+    let Some(meta) = record
+        .files
+        .iter()
+        .find(|file| file.format == Format::ClaudeMeta)
+    else {
+        return Err("Claude Desktop profile record is incomplete".into());
+    };
+    let contents = read(&meta.path)?;
+    let meta = parse(contents.as_deref(), Format::ClaudeMeta)?;
+    if meta["appliedId"]
+        .as_str()
+        .is_some_and(|id| id != CLAUDE_PROFILE)
+    {
+        for file in &mut record.files {
+            for owned in &mut file.owned {
+                if owned.path == ["deploymentMode"] {
+                    owned.written = None;
+                }
+            }
+        }
+    }
+    Ok(record)
+}
