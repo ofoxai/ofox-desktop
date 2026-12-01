@@ -444,8 +444,13 @@ mod tests {
     #[test]
     fn an_unknown_tool_id_does_not_sink_the_others() {
         assert_eq!(
-            known_tools(vec!["claude".into(), "copilot".into(), "hermes".into()]),
-            vec!["claude".to_string(), "hermes".to_string()]
+            known_tools(vec![
+                "claude".into(),
+                "unknown-test-tool".into(),
+                "copilot".into(),
+                "hermes".into(),
+            ]),
+            vec!["claude", "copilot", "hermes"]
         );
     }
 }
