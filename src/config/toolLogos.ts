@@ -20,6 +20,7 @@ import workbuddy from "@/icons/extracted/workbuddy.svg?url";
 import dsh from "@/icons/extracted/deepseek.svg?url";
 import pi from "@/icons/extracted/pi.svg?url";
 import copilot from "@/icons/extracted/githubcopilot.svg?url";
+import antigravity from "@lobehub/icons-static-svg/icons/antigravity-color.svg?url";
 import cursor from "@lobehub/icons-static-svg/icons/cursor.svg?url";
 import claudeDesktop from "@lobehub/icons-static-svg/icons/claude-color.svg?url";
 import ofox from "@/assets/icons/ofox-logo.png";
@@ -33,6 +34,7 @@ interface ToolLogo {
 /** Bundled product marks; provenance is recorded in docs/brand-assets.md. */
 export const TOOL_LOGOS: Record<string, ToolLogo> = {
   "ofox-assistant": { src: ofox, label: "Ofox" },
+  agy: { src: antigravity, label: "Antigravity CLI" },
   grok: { src: grok, label: "Grok Build", darkTreatment: "white" },
   mcode: { src: mcode, label: "MiniMax Code" },
   kimi: { src: kimi, label: "Kimi Code" },

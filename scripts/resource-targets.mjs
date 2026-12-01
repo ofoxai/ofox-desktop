@@ -1,16 +1,7 @@
+import clients from "../src/config/resourceClientIds.json" with { type: "json" };
+
 // Native clients and physical targets are deliberately separate.
-export const resourceClientIds = Object.freeze([
-  "claude",
-  "codex",
-  "chatgpt",
-  "opencode",
-  "openclaw",
-  "hermes",
-  "gemini",
-  "workbuddy",
-  "dsh",
-  "pi",
-]);
+export const resourceClientIds = Object.freeze(clients);
 export const resourceTargetId = (id) => (id === "chatgpt" ? "codex" : id);
 export function acceptanceResourceKinds(kinds) {
   const selected = kinds ?? ["instructions", "mcp", "skills"];

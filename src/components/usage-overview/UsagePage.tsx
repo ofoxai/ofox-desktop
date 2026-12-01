@@ -43,7 +43,7 @@ import {
   type WorkbenchPeriod,
 } from "@/lib/usageWorkbench";
 import { createUsageRefreshCoordinator } from "@/lib/usageRefresh";
-import { inToolOrder, TOOL_META, TOOL_ORDER } from "@/config/toolMeta";
+import { inToolOrder, TOOL_META } from "@/config/toolMeta";
 import {
   UNKNOWN_USAGE_PROJECT_ID,
   usageProjectLabel,
@@ -63,6 +63,18 @@ import { UsageRequests } from "./UsageRequests";
 import { UsageSourceAlert } from "./UsageSourceAlert";
 import { UsageSessions } from "./UsageSessions";
 
+// Older backends may omit their source capabilities, including on the first read.
+const LEGACY_USAGE_TOOL_IDS = [
+  "claude",
+  "codex",
+  "opencode",
+  "openclaw",
+  "hermes",
+  "gemini",
+  "workbuddy",
+  "dsh",
+  "pi",
+];
 const EMPTY: string[] = [];
 type Tab = "overview" | "requests" | "sessions";
 export function UsagePage({
@@ -472,8 +484,14 @@ export function UsagePage({
   // Usage filters describe local history, not the current Ofox bindings.
   // Keep supported tools available even if the first statistics read fails.
   // ChatGPT's Codex mode is accounted for under Codex.
+  const sources = capabilities.data?.sources;
+  const readerToolIds = sources?.length
+    ? sources
+        .filter((source) => source.usageSupported)
+        .map((source) => source.toolId)
+    : LEGACY_USAGE_TOOL_IDS;
   const toolIds = inToolOrder([
-    ...TOOL_ORDER.filter((id) => id !== "chatgpt"),
+    ...readerToolIds,
     ...options.toolIds,
     ...(filters.toolIds ?? []),
   ]);
