@@ -594,6 +594,31 @@ it("shows usage tools independently of bindings and counts ChatGPT under Codex",
   expect(screen.queryByText(/以下工具尚无分时用量统计/)).toBeNull();
 });
 
+it("uses the native reader capabilities when offering tool filters", async () => {
+  const normal = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation((command: string, ...args: unknown[]) =>
+    command === "get_usage_capabilities"
+      ? Promise.resolve({
+          queryVersion: 1,
+          sources: [
+            { toolId: "codex", usageSupported: true },
+            { toolId: "grok", usageSupported: false },
+            { toolId: "future-reader", usageSupported: true },
+          ],
+        })
+      : normal(command, ...args),
+  );
+  render(<Page bound={["grok"]} />);
+  const menu = await screen.findByRole("combobox", { name: "工具筛选" });
+  await userEvent.click(menu);
+  expect(
+    await screen.findByRole("option", { name: "future-reader" }),
+  ).toBeVisible();
+  expect(screen.getByRole("option", { name: "Codex" })).toBeVisible();
+  expect(screen.queryByRole("option", { name: "Grok Build" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Hermes" })).toBeNull();
+});
+
 it("keeps usage tool filters after unbinding when the initial reads fail", async () => {
   const normal = mocks.invoke.getMockImplementation()!;
   mocks.invoke.mockImplementation((command: string, ...args: unknown[]) => {

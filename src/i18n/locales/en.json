@@ -3309,8 +3309,8 @@
     "open": "Open console →"
   },
   "toolCatalog": {
-    "agyLaunch": "Open with OFox",
-    "agySessionOnly": "Uses OFox in this terminal session",
+    "agyLaunch": "Open with Ofox",
+    "agySessionOnly": "Uses Ofox in this terminal session",
     "title": "Tool installation",
     "installedFold": "Other installed tools",
     "installFold": "Install other tools",

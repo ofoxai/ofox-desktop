@@ -3309,8 +3309,8 @@
     "open": "コンソールを開く →"
   },
   "toolCatalog": {
-    "agyLaunch": "OFox で起動",
-    "agySessionOnly": "OFox 接続はこのターミナルセッションに適用されます",
+    "agyLaunch": "Ofox で起動",
+    "agySessionOnly": "Ofox 接続はこのターミナルセッションに適用されます",
     "title": "ツールのインストール",
     "installedFold": "その他のインストール済みツール",
     "installFold": "その他のツールをインストール",
