@@ -1308,8 +1308,8 @@ describe("usage sub-pages in the sidebar of a wide window", () => {
   it("titles the page by its sub-page, with the refresh interval and refresh in the title row", async () => {
     capable({ requestSnapshots: true, sessionAnalytics: true });
     render(<Page sidebar />);
-    const header = await waitFor(
-      () => document.querySelector<HTMLElement>("[data-page-header]")!,
+    const header = await waitFor(() =>
+      document.querySelector<HTMLElement>("[data-page-header]")!,
     );
     expect(
       within(header).getByRole("heading", {
@@ -1360,7 +1360,7 @@ describe("usage sub-pages in the sidebar of a wide window", () => {
   });
 });
 
-it("greets the first load of the overview with the fox, and not a refresh with data", async () => {
+it("shows an overview placeholder immediately and replaces it with ready data", async () => {
   const normal = mocks.invoke.getMockImplementation()!;
   let release!: (value: unknown) => void;
   mocks.invoke.mockImplementation((command: string, args: any) =>
@@ -1372,8 +1372,10 @@ it("greets the first load of the overview with the fox, and not a refresh with d
   );
   render(<Page />);
   expect(
-    await screen.findByRole("status", { name: zh.pages.usage.loading }),
+    screen.getByRole("status", { name: zh.pages.usage.loading }),
   ).toBeVisible();
+  expect(screen.queryByTestId("fox-bar")).toBeNull();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
   await act(async () => release(await normal("get_usage_overview", {})));
   await screen.findAllByText("1.2K");
   expect(

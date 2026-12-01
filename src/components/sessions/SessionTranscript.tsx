@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FoxLoader } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
@@ -213,10 +213,7 @@ export function SessionTranscript({
         style={{ minHeight: 180 }}
       >
         {(!query.isFetchedAfterMount || query.isPending) && !query.isError && (
-          <FoxLoader
-            size="block"
-            label={t("pages.sessions.loadingTranscript")}
-          />
+          <LoadingRows label={t("pages.sessions.loadingTranscript")} />
         )}
         {query.isError && (
           <div role="alert" className="p-4 text-sub text-danger">

@@ -1,6 +1,6 @@
 import { useUsageCalendar } from "@/hooks/useUsageCalendar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, RefreshCw } from "lucide-react";
@@ -578,12 +578,6 @@ export function UsagePage({
       : effectiveTab === "overview"
         ? data?.appliedQuery
         : undefined) ?? displayedQuery;
-  const overviewFox = useLoadingFox(state.overview.isPending && !data, {
-    label: t("pages.usage.loading"),
-  });
-  const analysisFox = useLoadingFox(analysis.isPending && !analysisDisplay, {
-    label: t("pages.usage.loading"),
-  });
   const changeTab = (value: Tab) => {
     if (
       !sharedProjectSupported &&
@@ -927,8 +921,8 @@ export function UsagePage({
           <p className="pt-1 text-note font-medium text-ink-muted">
             {t("usageWorkbench.localHistory")}
           </p>
-          {overviewFox.loading ? (
-            overviewFox.fox
+          {state.overview.isPending && !data ? (
+            <LoadingRows label={t("pages.usage.loading")} />
           ) : !data ||
             (!usageIsUnavailable(data) &&
               ![
@@ -1102,8 +1096,8 @@ export function UsagePage({
                 </span>
               </p>
             )}
-            {analysisFox.loading ? (
-              analysisFox.fox
+            {analysis.isPending && !analysisDisplay ? (
+              <LoadingRows label={t("pages.usage.loading")} />
             ) : !analysisDisplay ||
               analysisDisplay.coverage.state === "unsupported" ? (
               <p className="rounded-list border border-line bg-card p-8 text-center text-sub text-ink-muted">

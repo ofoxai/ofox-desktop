@@ -2341,3 +2341,56 @@ app-config directory override is configured separately from the test home.
 - Grok Build, MiniMax Code, Kimi Code, Oh My Pi, Copilot CLI, Claude Desktop 3P and Antigravity CLI await user acceptance on native macOS and Windows. This change adds configuration and launch support. It does not add session or usage readers for these tools.
 - Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
 - Claude Desktop initially exposes compatible Claude models in 3P mode. Antigravity is scoped to `agy` started from the OFox tool catalog. Antigravity App and IDE are outside this preview.
+
+## Current-turn speech authorization and document receipts (#1701)
+
+Chat speech generation requires an explicitly selected speech chip or a narrow
+current-user TTS command. Saved voice/model preferences, earlier speech turns,
+speaker notes, attachments and Full Auto do not authorize paid narration.
+Explicit no-audio instructions override the chip; steering can only retain
+explicit TTS intent or revoke the existing run permission, never widen it.
+Ambiguous requests (including a written speech, outline, transcription, code or
+pricing question) remain text-only unless the user selects speech generation.
+The language matcher is deliberately conservative in zh/en/ja and does not
+claim universal natural-language intent recognition. A steering input that
+newly asks for speech must start a new turn if the run did not already expose
+the tool. User-clicked read-aloud and direct media regeneration are separate.
+
+Document cards filter the internal `plan-receipt:` marker only when counting
+and displaying issues. Existing saved receipts and the runtime's structural
+validation remain intact; actual warnings and errors still appear, including
+on historical cards. This does not repair the scientific/visual defects in
+the original PPT samples. Verification of these fixes uses offline/local mock
+providers; no new paid-model or Windows acceptance is implied.
+
+## Console startup and first navigation
+
+The console warms the local session list after region resolution. It also
+warms the Library summary and Instructions list against the current routing
+settings, using the same queries as their pages. MCP and Skills still load on
+first visit to those tabs. The signed-in Assistant starts its data controller
+at idle inside the existing account boundary; its view uses that controller
+when first opened. The signed-out path stays idle. These loads send no model
+request. Library summary and Instructions snapshots remain in memory across a
+late first visit; stale snapshots refresh in the background.
+
+Cold lists, transcripts, the tools scan and usage views use placeholders.
+Successful reads replace them immediately, without the former minimum animation
+duration. The first Sessions response contains verified metadata and file
+capabilities with an optional `usagePending` acknowledgement. The visible page
+requests full usage after that response; an early usage event cannot consume
+the acknowledgement. Hidden preloading stays metadata-only. This still leaves
+a native scan on a process's first read, and totals remain absent until their
+verified read completes. Session transcripts verify the native source on open.
+
+Compressed Codex rollout headers have a bounded, app-local disk
+cache scoped to the configured source root. Native enumeration and physical
+file identity, length, mtime and change time are checked before reuse. Thread
+names remain live. Removed or changed sources are not restored from cached
+rows. Cache failures fall back to native reads; private cache files reject
+symlinks and special files. This cache grants no transcript or mutation
+authority. Windows uses handle-based NTFS ChangeTime for compressed Codex
+headers only. If the volume or change marker cannot be verified, the app
+uses its existing in-process scan path for that source. Other providers and
+uncompressed entries do not use this disk cache. Windows native restart,
+invalidation and performance acceptance is pending.

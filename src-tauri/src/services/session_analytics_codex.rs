@@ -10,11 +10,11 @@ pub(super) struct NativeReceipt {
     pub billing_session_id: Option<String>,
     pub parent_thread_id: Option<String>,
     pub source_digest: String,
-    #[serde(with = "crate::services::analytics_compact::digests")]
-    pub event_sequence: Vec<String>,
+    #[serde(with = "crate::services::analytics_compact::identities")]
+    pub event_sequence: Vec<crate::services::session_native_activity::EventKey>,
     pub strong_events: bool,
-    #[serde(default, with = "crate::services::analytics_compact::digests")]
-    pub record_hashes: Vec<String>,
+    #[serde(default, with = "crate::services::analytics_compact::identities")]
+    pub record_hashes: Vec<crate::services::session_native_activity::EventKey>,
     #[serde(default)]
     pub prefix_proven: bool,
     #[serde(default)]
@@ -99,7 +99,7 @@ pub(super) fn parse(spec: &SourceSpec, now: i64) -> Result<Entry, AppError> {
             continue;
         }
         let event_key = key("codex", &event.key);
-        event_sequence.push(event_key.clone());
+        event_sequence.push(event_key.clone().into());
         entry.facts.push(UsageFact {
             event_key,
             session_key: Some(session_key.clone()),
@@ -162,11 +162,11 @@ pub(super) fn parse(spec: &SourceSpec, now: i64) -> Result<Entry, AppError> {
         .iter()
         .map(
             |e| super::super::session_native_activity::NativeActivityEvent {
-                session_key: session_key.clone(),
-                event_key: key("codex", &format!("activity:{sid}:{}", e.key)),
+                session_key: session_key.clone().into(),
+                event_key: key("codex", &format!("activity:{sid}:{}", e.key)).into(),
                 at_ms: e.at_ms,
                 main: true,
-                stream_key: format!("{}:{}", native.source_digest, e.stream_segment),
+                stream_key: format!("{}:{}", native.source_digest, e.stream_segment).into(),
             },
         )
         .collect();
@@ -203,7 +203,7 @@ pub(super) fn parse(spec: &SourceSpec, now: i64) -> Result<Entry, AppError> {
         source_digest: native.source_digest,
         event_sequence,
         strong_events: native.events.iter().all(|e| e.response_id.is_some()),
-        record_hashes: native.record_hashes,
+        record_hashes: native.record_hashes.into_iter().map(Into::into).collect(),
         prefix_proven: native.complete,
         legacy_events: native
             .events
@@ -272,7 +272,8 @@ pub(super) fn reconcile(
     }
     for ids in threads.values().filter(|ids| ids.len() > 1) {
         let mut semantic = BTreeMap::<(i64, String, [u64; 4]), BTreeSet<usize>>::new();
-        let mut activity = BTreeMap::<String, BTreeSet<usize>>::new();
+        let mut activity =
+            BTreeMap::<crate::services::session_native_activity::EventKey, BTreeSet<usize>>::new();
         let mut intervals = BTreeMap::<String, BTreeSet<(String, [u64; 4])>>::new();
         for &i in ids {
             for fact in &entries[i].1.facts {
@@ -359,7 +360,7 @@ pub(super) fn reconcile(
                         removed = true;
                         return false;
                     }
-                    e.stream_key = format!("{}:verified:{segment}", e.stream_key);
+                    e.stream_key = format!("{}:verified:{segment}", e.stream_key).into();
                     true
                 });
                 if removed {

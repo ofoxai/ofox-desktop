@@ -931,6 +931,12 @@ fn publish_output(root: &Path, relative: &Path, bytes: &[u8]) -> Result<(), Stri
     publish_output_cancellable(root, relative, bytes, &AtomicBool::new(false))
 }
 
+/// Publish an app-owned cache entry with the same physical parent and atomic
+/// replacement checks as document copyback.
+pub(crate) fn publish_cache_file(root: &Path, relative: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_output_cancellable(root, relative, bytes, &AtomicBool::new(false))
+}
+
 /// An unchanged sandbox input is not an output to replace. Still reject host
 /// aliases and unreadable paths, but preserve host edits/removal after snapshot.
 fn validate_unchanged_output(root: &Path, relative: &Path) -> Result<(), String> {
@@ -1151,10 +1157,73 @@ struct CachedRuntime {
     root: PathBuf,
     digest: String,
 }
+#[derive(Clone)]
+enum EngineTrust {
+    Document,
+    FixedProbe(Option<CachedRuntime>),
+}
+
+impl EngineTrust {
+    fn is_probe(&self) -> bool {
+        matches!(self, Self::FixedProbe(_))
+    }
+}
+
+fn cache_descriptor(capability: &RuntimeCapability, user: &str) -> Result<String, String> {
+    let cap = sid_string(capability.sid)?;
+    Ok(format!(
+        "{}(A;OICI;FRFX;;;{cap})S:(ML;OICI;NW;;;ME)",
+        private_sddl(user)
+    ))
+}
+
+fn verify_cached_runtime(
+    root: &Path,
+    digest: &str,
+    user: &str,
+    descriptor: &str,
+    observation: &Observer,
+) -> Result<(), String> {
+    let pin = owned_directory_observed(root, user, observation)?;
+    observation.enter(Phase::CacheAcl);
+    verify_cache_acl(&pin, descriptor)?;
+    observation.enter(Phase::CacheDigest);
+    if tree_digest_at(root, MAX_TREE_BYTES)? != digest {
+        return Err(UNSAFE_FILE.into());
+    }
+    Ok(())
+}
+
+fn recheck_probe_cache(
+    source: &Path,
+    runtime: &CachedRuntime,
+    capability: &RuntimeCapability,
+    user: &str,
+    observation: &Observer,
+) -> Result<(), String> {
+    observation.enter(Phase::CacheSource);
+    if io(source.canonicalize())? != runtime.source {
+        return Err(RUNTIME_CHANGED.into());
+    }
+    observation.enter(Phase::CacheDescriptor);
+    let descriptor = cache_descriptor(capability, user)?;
+    // Fixed fixtures execute only from the cache verified by the outer proof.
+    // Recheck its ACL and full bytes before every worker. The outer proof
+    // checks the installed source and cache again before recording admission.
+    verify_cached_runtime(
+        &runtime.root,
+        &runtime.digest,
+        user,
+        &descriptor,
+        observation,
+    )
+}
+
 static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRuntime>>> = OnceLock::new();
 static ADMITTED: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
 static PROBE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static PYTHON_TURN: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
+#[cfg(test)]
 fn cache_runtime(
     source: &Path,
     capability: &RuntimeCapability,
@@ -1173,11 +1242,7 @@ fn cache_runtime_observed(
     observation.enter(Phase::CacheSourceDigest);
     let digest = tree_digest_at(&source, MAX_TREE_BYTES)?;
     observation.enter(Phase::CacheDescriptor);
-    let cap = sid_string(capability.sid)?;
-    let expected_acl = format!(
-        "{}(A;OICI;FRFX;;;{cap})S:(ML;OICI;NW;;;ME)",
-        private_sddl(user)
-    );
+    let expected_acl = cache_descriptor(capability, user)?;
     observation.enter(Phase::CacheLock);
     let mut cached = CACHE
         .get_or_init(Default::default)
@@ -1186,13 +1251,7 @@ fn cache_runtime_observed(
     if let Some(runtime) = cached.get(&source) {
         if runtime.digest == digest {
             observation.evidence(|evidence| evidence.cache_hit = Some(true));
-            let pin = owned_directory_observed(&runtime.root, user, observation)?;
-            observation.enter(Phase::CacheAcl);
-            verify_cache_acl(&pin, &expected_acl)?;
-            observation.enter(Phase::CacheDigest);
-            if tree_digest_at(&runtime.root, MAX_TREE_BYTES)? != digest {
-                return Err(UNSAFE_FILE.into());
-            }
+            verify_cached_runtime(&runtime.root, &digest, user, &expected_acl, observation)?;
             return Ok(runtime.clone());
         }
     }
@@ -1241,13 +1300,7 @@ fn cache_runtime_observed(
             }
         }
     }
-    let root_handle = owned_directory_observed(&root, user, observation)?;
-    observation.enter(Phase::CacheAcl);
-    verify_cache_acl(&root_handle, &expected_acl)?;
-    observation.enter(Phase::CacheDigest);
-    if tree_digest_at(&root, MAX_TREE_BYTES)? != digest {
-        return Err(UNSAFE_FILE.into());
-    }
+    verify_cached_runtime(&root, &digest, user, &expected_acl, observation)?;
     let runtime = CachedRuntime {
         source: source.clone(),
         root,
@@ -2785,7 +2838,7 @@ pub async fn run_windows_engine_limited_until(
         read_root,
         timeout,
         limit,
-        false,
+        EngineTrust::Document,
         Observer::default(),
         deadline,
     )
@@ -2812,7 +2865,11 @@ async fn run_candidate_observed(
         read_root,
         timeout,
         limit,
-        trusted_probe,
+        if trusted_probe {
+            EngineTrust::FixedProbe(None)
+        } else {
+            EngineTrust::Document
+        },
         observation,
         None,
     )
@@ -2828,7 +2885,7 @@ async fn run_candidate_observed_until(
     read_root: &Path,
     timeout: Duration,
     limit: usize,
-    trusted_probe: bool,
+    trust: EngineTrust,
     observation: Observer,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<EngineOutput, String> {
@@ -2840,7 +2897,7 @@ async fn run_candidate_observed_until(
         read_root,
         timeout,
         limit,
-        trusted_probe,
+        trust,
         observation,
         deadline,
         None,
@@ -2866,7 +2923,7 @@ pub(super) async fn render_svg_batch(
         read_root,
         batch.timeout(timeout),
         svg_batch::OUTPUT_LIMIT,
-        false,
+        EngineTrust::Document,
         Observer::default(),
         deadline,
         Some(batch.clone()),
@@ -2886,13 +2943,13 @@ async fn run_request_until(
     read_root: &Path,
     timeout: Duration,
     limit: usize,
-    trusted_probe: bool,
+    trust: EngineTrust,
     observation: Observer,
     deadline: Option<tokio::time::Instant>,
     batch: Option<Arc<SvgBatch>>,
 ) -> Result<EngineOutput, String> {
     check_deadline(deadline)?;
-    let observation = if trusted_probe {
+    let observation = if trust.is_probe() {
         observation
     } else if std::env::var("OFOX_DOCUMENT_ENGINE_TIMINGS").as_deref() == Ok("1") {
         Observer::timings_only()
@@ -2941,7 +2998,7 @@ async fn run_request_until(
             timeout,
             limit,
             &worker_cancelled,
-            trusted_probe,
+            &trust,
             &worker_observation,
             batch.as_deref(),
         );
@@ -2985,7 +3042,7 @@ fn run_blocking(
     timeout: Duration,
     limit: usize,
     cancelled: &AtomicBool,
-    trusted_probe: bool,
+    trust: &EngineTrust,
     observation: &Observer,
     batch: Option<&SvgBatch>,
 ) -> Result<EngineOutput, String> {
@@ -2998,11 +3055,16 @@ fn run_blocking(
     let user = current_user_observed(observation)?;
     observation.enter(Phase::RuntimeCapability);
     let capability = RuntimeCapability::new_observed(observation)?;
-    let runtime = cache_runtime_observed(read_root, &capability, &user, observation)?;
+    let runtime = if let EngineTrust::FixedProbe(Some(runtime)) = trust {
+        recheck_probe_cache(read_root, runtime, &capability, &user, observation)?;
+        runtime.clone()
+    } else {
+        cache_runtime_observed(read_root, &capability, &user, observation)?
+    };
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
-    if !trusted_probe {
+    if !trust.is_probe() {
         observation.enter(Phase::Admission);
         let admitted = ADMITTED
             .get_or_init(Default::default)
@@ -3213,7 +3275,7 @@ fn run_blocking(
             "policy":"lpac-v1", "tokenVerified":true, "childProcessDenied":true,
             "lpacProof":"access-check-v1",
             "lowImageDenied":true, "jobStopped":true, "timedOut":timed_out,
-            "trustedProbe":trusted_probe, "cancelled":was_cancelled,
+            "trustedProbe":trust.is_probe(), "cancelled":was_cancelled,
             "taskId":task.0.file_name().ok_or(UNSAFE_FILE)?.to_string_lossy(),
             "status":(!timed_out && !was_cancelled).then_some(status as i32)
         });
@@ -3594,6 +3656,10 @@ struct ProbeTrace {
     timings: Vec<serde_json::Value>,
     engine: Option<serde_json::Value>,
     observation: Observer,
+    prepared_runtime: Option<CachedRuntime>,
+    measure_preparation: bool,
+    cache_before: Option<serde_json::Value>,
+    cache_after: Option<serde_json::Value>,
 }
 impl ProbeTrace {
     fn new() -> Self {
@@ -3606,12 +3672,29 @@ impl ProbeTrace {
             timings: Vec::new(),
             engine: None,
             observation: Observer::default(),
+            prepared_runtime: None,
+            measure_preparation: false,
+            cache_before: None,
+            cache_after: None,
         }
     }
-    fn enter(&mut self, stage: ProbeStage) {
+
+    fn cache_observer(&self) -> Observer {
+        if self.measure_preparation {
+            Observer::timings_only()
+        } else {
+            Observer::default()
+        }
+    }
+
+    fn record_stage(&mut self) {
         self.timings.push(serde_json::json!({
             "stage":self.stage.name(), "elapsedMs":self.stage_started.elapsed().as_millis()
         }));
+    }
+
+    fn enter(&mut self, stage: ProbeStage) {
+        self.record_stage();
         self.stage = stage;
         self.stage_started = Instant::now();
     }
@@ -3789,9 +3872,14 @@ pub async fn probe_windows_document_engines(
     runtime_root: &Path,
     officecli: &Path,
 ) -> Result<(), String> {
-    prove_runtime(runtime_root, officecli, &mut Vec::new())
-        .await
-        .map(|_| ())
+    prove_runtime(
+        runtime_root,
+        officecli,
+        &mut Vec::new(),
+        &mut ProbeTrace::new(),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Call before bootstrap/send. The returned digest identifies the exact public
@@ -3869,6 +3957,7 @@ async fn ensure_ready(
         &mut Vec::new(),
         deadline,
         true,
+        &mut ProbeTrace::new(),
     )
     .await
 }
@@ -3901,9 +3990,10 @@ async fn prove_runtime(
     runtime_root: &Path,
     officecli: &Path,
     checks: &mut Vec<&'static str>,
+    trace: &mut ProbeTrace,
 ) -> Result<String, String> {
     let _turn = PROBE_TURN.lock().await;
-    prove_runtime_locked(runtime_root, officecli, checks, None, false).await
+    prove_runtime_locked(runtime_root, officecli, checks, None, false, trace).await
 }
 
 async fn prove_runtime_locked(
@@ -3912,17 +4002,20 @@ async fn prove_runtime_locked(
     checks: &mut Vec<&'static str>,
     deadline: Option<tokio::time::Instant>,
     reuse_admission: bool,
+    trace: &mut ProbeTrace,
 ) -> Result<String, String> {
-    let mut trace = ProbeTrace::new();
     let result: Result<String, String> = async {
         check_deadline(deadline)?;
         let root = runtime_root.to_path_buf();
+        let observation = trace.cache_observer();
+        let worker = observation.clone();
         let before = tokio::task::spawn_blocking(move || {
             os_version()?;
-            cache_runtime(&root, &RuntimeCapability::new()?, &current_user()?)
+            cache_runtime_observed(&root, &RuntimeCapability::new()?, &current_user()?, &worker)
         })
-        .await
-        .map_err(|_| UNAVAILABLE.to_owned())??;
+        .await;
+        trace.cache_before = observation.timings();
+        let before = before.map_err(|_| UNAVAILABLE.to_owned())??;
         check_deadline(deadline)?;
         {
             // PROBE_TURN covers both the admission lookup and the probes. The
@@ -3936,16 +4029,20 @@ async fn prove_runtime_locked(
             }
             proofs.remove(&before.source);
         }
-        probe_inner(runtime_root, officecli, checks, &mut trace, deadline).await?;
+        trace.prepared_runtime = Some(before.clone());
+        probe_inner(runtime_root, officecli, checks, trace, deadline).await?;
         check_deadline(deadline)?;
         trace.engine(ProbeStage::RuntimeAfter);
         let root = runtime_root.to_path_buf();
+        let observation = trace.cache_observer();
+        let worker = observation.clone();
         let after = tokio::task::spawn_blocking(move || {
-            cache_runtime(&root, &RuntimeCapability::new()?, &current_user()?)
+            cache_runtime_observed(&root, &RuntimeCapability::new()?, &current_user()?, &worker)
         })
-        .await
-        .map_err(|_| UNAVAILABLE.to_owned())??;
-        if before.digest != after.digest {
+        .await;
+        trace.cache_after = observation.timings();
+        let after = after.map_err(|_| UNAVAILABLE.to_owned())??;
+        if before.source != after.source || before.digest != after.digest {
             return Err(RUNTIME_CHANGED.into());
         }
         check_deadline(deadline)?;
@@ -4020,6 +4117,7 @@ async fn probe_inner(
     let canvas = runtime_root.join("runtime/node_modules/@napi-rs/canvas");
     let child_probe = runtime_root.join("probes/windows-child-probe.node");
     let node = runtime_root.join("node/node.exe");
+    let trust = EngineTrust::FixedProbe(trace.prepared_runtime.clone());
     trace.engine(ProbeStage::NodeIsolation);
     #[cfg(test)]
     let script = if trace.child_call {
@@ -4058,7 +4156,7 @@ async fn probe_inner(
         &runtime_root,
         node_timeout,
         16 * 1024,
-        true,
+        trust.clone(),
         observation,
         deadline,
     )
@@ -4116,7 +4214,7 @@ async fn probe_inner(
             &runtime_root,
             Duration::from_secs(90),
             16 * 1024,
-            true,
+            trust.clone(),
             observation,
             deadline,
         )
@@ -4149,7 +4247,7 @@ async fn probe_inner(
                 &runtime_root,
                 Duration::from_secs(60),
                 4 * 1024 * 1024,
-                true,
+                trust.clone(),
                 observation,
                 deadline,
             )
@@ -4198,7 +4296,7 @@ async fn probe_inner(
             &runtime_root,
             Duration::from_secs(90),
             16 * 1024,
-            true,
+            trust,
             observation,
             deadline,
         )
@@ -4219,13 +4317,22 @@ pub async fn verify_windows_document_engines(runtime_root: &Path) -> serde_json:
     let started = Instant::now();
     let version = os_version().ok();
     let mut checks = Vec::new();
+    let mut trace = ProbeTrace {
+        measure_preparation: true,
+        ..ProbeTrace::new()
+    };
     let result = prove_runtime(
         runtime_root,
         &runtime_root.join("engines/officecli/officecli.exe"),
         &mut checks,
+        &mut trace,
     )
     .await;
     let fixed_probe_elapsed_ms = started.elapsed().as_millis();
+    trace.record_stage();
+    let hint_started = Instant::now();
+    let warm_hint_ready = result.is_ok() && windows_document_engine_proven(runtime_root);
+    let warm_hint_elapsed_us = hint_started.elapsed().as_micros();
     let provenance = std::env::current_exe()
         .ok()
         .and_then(|path| fs::read(path).ok())
@@ -4250,6 +4357,11 @@ pub async fn verify_windows_document_engines(runtime_root: &Path) -> serde_json:
         "passedChecks":checks, "diagnostic":result.err(),
         "engineTimings":engine_timings,
         "fixedProbeElapsedMs":fixed_probe_elapsed_ms,
+        "preparationTimings":{
+            "cacheBefore":trace.cache_before, "cacheAfter":trace.cache_after,
+            "stages":trace.timings, "warmHintReady":warm_hint_ready,
+            "warmHintElapsedUs":warm_hint_elapsed_us
+        },
         "scope":"native-fixed-fixtures", "paidModelCalls":0,
         "liveModelAcceptance":false, "pythonCapabilityEnabled":false
     })

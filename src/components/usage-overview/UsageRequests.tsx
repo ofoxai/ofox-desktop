@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -298,9 +298,6 @@ export function UsageRequests({
       if (exportOwner.current === owner) setExporting(false);
     }
   };
-  const firstLoad = useLoadingFox(result.isPending, {
-    label: t("pages.usage.loading"),
-  });
   return (
     <section
       aria-label={t("usageWorkbench.requestConditions")}
@@ -562,8 +559,8 @@ export function UsageRequests({
           {t("usageWorkbench.requestAnalyticsUnavailable")}
         </p>
       )}
-      {firstLoad.loading ? (
-        firstLoad.fox
+      {result.isPending ? (
+        <LoadingRows label={t("pages.usage.loading")} />
       ) : result.isError ? (
         <div
           role="alert"

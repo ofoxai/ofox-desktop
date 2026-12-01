@@ -2875,10 +2875,10 @@ mod tests {
             .iter()
             .map(|event| NativeActivityEvent {
                 session_key: "fixture-session".into(),
-                event_key: event.key.clone(),
+                event_key: event.key.clone().into(),
                 at_ms: event.at_ms,
                 main: true,
-                stream_key: format!("fixture:{}", event.stream_segment),
+                stream_key: format!("fixture:{}", event.stream_segment).into(),
             })
             .collect::<Vec<_>>();
         activity(

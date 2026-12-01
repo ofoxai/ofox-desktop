@@ -7047,8 +7047,8 @@ describe("scrolling to the end of a conversation", () => {
     });
     await resolveDetail();
     expect(area).toHaveAttribute("aria-busy", "false");
-    expect(loading).toBeInTheDocument();
-    await screen.findByText("Final answer");
+    expect(loading).not.toBeInTheDocument();
+    expect(screen.getByText("Final answer")).toBeVisible();
     expect(area.querySelectorAll("[data-reasoning]")).toHaveLength(5);
     expect(area.scrollTop).toBe(geometry.height - geometry.view);
   });
@@ -7086,11 +7086,11 @@ describe("scrolling to the end of a conversation", () => {
     const loading = await screen.findByRole("status", {
       name: i18n.t("assistant.loading"),
     });
-    await resolveDetail();
-    expect(loading).toBeInTheDocument();
     const scrollToMatch = vi.mocked(Element.prototype.scrollIntoView);
     expect(scrollToMatch).not.toHaveBeenCalled();
-    await screen.findByText("Latest answer");
+    await resolveDetail();
+    expect(loading).not.toBeInTheDocument();
+    expect(screen.getByText("Latest answer")).toBeVisible();
     expect(scrollToMatch).toHaveBeenCalledWith({ block: "center" });
     expect(scrollToMatch.mock.contexts.at(-1)).toHaveAttribute(
       "data-message-id",

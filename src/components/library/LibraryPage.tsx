@@ -7,7 +7,8 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { libraryApi, type LibraryKind } from "@/lib/api/library";
+import type { LibraryKind } from "@/lib/api/library";
+import { librarySummaryOptions } from "@/lib/query/libraryQueries";
 import {
   useShell,
   useShellRefresh,
@@ -145,12 +146,8 @@ export function LibraryPage({
   );
   const actions = useRef(new Map<LibraryKind, () => Promise<unknown>>());
   const summary = useQuery({
-    queryKey: ["library", "summary"],
-    queryFn: libraryApi.summary,
-    retry: false,
+    ...librarySummaryOptions,
     enabled: active,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
   });
   const register = useCallback(
     (kind: LibraryKind, fn: () => Promise<unknown>) => {

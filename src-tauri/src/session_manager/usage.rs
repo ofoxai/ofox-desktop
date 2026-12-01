@@ -84,7 +84,7 @@ pub(crate) fn load_for_listing(
     let ledger = load_on(&tx)?;
     let displays = (|| {
         let (codex, native) =
-            crate::services::session_analytics_index::listing_projections_on(&tx, listing)?;
+            crate::services::session_analytics_index::listing_projections_on(db, &tx, listing)?;
         let catalog = PriceCatalog::load_on(&tx, apex, chrono::Utc::now().timestamp_millis())?;
         Ok::<_, AppError>((
             display_from_threads(listing, &codex, &catalog)?,
@@ -487,12 +487,13 @@ mod tests {
         };
         let key = crate::session_manager::managed::key(&meta);
         let conn = db.conn.lock().unwrap();
-        assert!(
-            index::listing_projections_on(&conn, std::slice::from_ref(&meta))
-                .unwrap()
-                .1[&key]
-                .available
-        );
+        let read = |listing: &[SessionMeta]| {
+            let tx = conn.unchecked_transaction().unwrap();
+            let result = index::listing_projections_on(&db, &tx, listing).unwrap();
+            tx.commit().unwrap();
+            result
+        };
+        assert!(read(std::slice::from_ref(&meta)).1[&key].available);
         let mut foreign = meta.clone();
         foreign.source_path = Some(
             temp.path()
@@ -501,14 +502,14 @@ mod tests {
                 .into_owned(),
         );
         let foreign_key = crate::session_manager::managed::key(&foreign);
-        let unproven = index::listing_projections_on(&conn, &[foreign]).unwrap().1;
+        let unproven = read(&[foreign]).1;
         assert!(!unproven[&foreign_key].available);
         assert_eq!(
             unproven[&foreign_key].reasons,
             ["nativeSessionNotAssociated"]
         );
         std::fs::write(path, row.to_string() + "\n\n").unwrap();
-        let changed = index::listing_projections_on(&conn, &[meta]).unwrap().1;
+        let changed = read(&[meta]).1;
         assert!(!changed[&key].available);
         assert_eq!(changed[&key].reasons, ["threadUsageSourceChanged"]);
     }
