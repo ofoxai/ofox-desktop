@@ -680,303 +680,6 @@ pub async fn launch_tool(app: AppHandle, tool_id: String) -> Result<(), String> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn macos_system_proxy_parser_reads_https_and_bypass_hosts() {
-        let proxy = parse_macos_system_proxy(
-            "<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n}\n",
-        );
-        assert_eq!(proxy.https.as_deref(), Some("http://127.0.0.1:7890"));
-        assert_eq!(proxy.no_proxy.as_deref(), Some("*.local"));
-        assert!(proxy.http.is_none());
-    }
-
-    #[test]
-    fn windows_system_proxy_parser_handles_per_protocol_endpoints() {
-        let proxy = parse_windows_system_proxy(
-            "http=127.0.0.1:8080;https=127.0.0.1:7890",
-            Some("<local>;*.internal"),
-        );
-        assert_eq!(proxy.http.as_deref(), Some("http://127.0.0.1:8080"));
-        assert_eq!(proxy.https.as_deref(), Some("http://127.0.0.1:7890"));
-        assert_eq!(proxy.no_proxy.as_deref(), Some("*.internal"));
-    }
-
-    #[test]
-    fn launch_proxy_uses_configured_proxy_then_inherited_then_system() {
-        let system = CliSystemProxy {
-            http: Some("http://system:8080".to_string()),
-            https: Some("http://system:7890".to_string()),
-            no_proxy: Some("*.local".to_string()),
-        };
-        let inherited =
-            |key: &str| (key == "HTTPS_PROXY").then(|| "http://process:7890".to_string());
-        let env = launch_proxy_env(None, system, inherited);
-        assert!(env.contains(&("HTTPS_PROXY".to_string(), "http://process:7890".to_string())));
-        assert!(env.contains(&("HTTP_PROXY".to_string(), "http://system:8080".to_string())));
-        assert!(env.iter().any(|(key, value)| key == "NO_PROXY"
-            && value.contains("*.local")
-            && value.contains("127.0.0.1")));
-
-        let configured = launch_proxy_env(
-            Some("http://configured:9000"),
-            CliSystemProxy::default(),
-            inherited,
-        );
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            assert!(configured.contains(&(key.to_string(), "http://configured:9000".to_string())));
-        }
-    }
-
-    #[test]
-    fn local_proxy_preflight_reports_missing_listener_without_credentials() {
-        use std::net::{Ipv4Addr, TcpListener};
-
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let env = vec![(
-            "HTTPS_PROXY".to_string(),
-            format!("http://user:secret@127.0.0.1:{port}"),
-        )];
-        assert_eq!(unavailable_local_proxy(&env), None);
-        drop(listener);
-        assert_eq!(
-            unavailable_local_proxy(&env),
-            Some(format!("127.0.0.1:{port}"))
-        );
-    }
-
-    #[test]
-    fn stale_automatic_proxy_silently_selects_direct_for_both_env_cases() {
-        use std::net::{Ipv4Addr, TcpListener};
-
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let proxy = format!("http://127.0.0.1:{port}");
-        let env = resolved_launch_proxy_env(
-            None,
-            CliSystemProxy {
-                http: Some(proxy.clone()),
-                https: Some(proxy),
-                no_proxy: None,
-            },
-            |_| None,
-        )
-        .unwrap();
-
-        for key in [
-            "HTTP_PROXY",
-            "http_proxy",
-            "HTTPS_PROXY",
-            "https_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-        ] {
-            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, "");
-        }
-        for key in ["NO_PROXY", "no_proxy"] {
-            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, "*");
-        }
-    }
-
-    #[test]
-    fn stale_explicit_proxy_still_reports_the_listener() {
-        use std::net::{Ipv4Addr, TcpListener};
-
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let error = resolved_launch_proxy_env(
-            Some(&format!("http://127.0.0.1:{port}")),
-            CliSystemProxy::default(),
-            |_| None,
-        )
-        .unwrap_err();
-        assert_eq!(error, format!("LOCAL_PROXY_UNAVAILABLE|127.0.0.1:{port}"));
-    }
-
-    #[test]
-    fn live_automatic_proxy_is_preserved_and_lowercase_cannot_override_it() {
-        use std::net::{Ipv4Addr, TcpListener};
-
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let proxy = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let env = resolved_launch_proxy_env(None, CliSystemProxy::default(), |key| {
-            (key == "HTTPS_PROXY").then(|| proxy.clone())
-        })
-        .unwrap();
-        for key in ["HTTPS_PROXY", "https_proxy"] {
-            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, proxy);
-        }
-        assert_eq!(
-            env.iter().find(|(name, _)| name == "HTTP_PROXY").unwrap().1,
-            ""
-        );
-    }
-
-    #[test]
-    fn the_assistant_takes_the_app_proxy_else_a_reachable_https_proxy() {
-        use std::net::{Ipv4Addr, TcpListener};
-
-        let dead = {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-            listener.local_addr().unwrap().port()
-        };
-        let live = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let live = format!("http://127.0.0.1:{}", live.local_addr().unwrap().port());
-        let remote = || CliSystemProxy {
-            http: Some("http://system:8080".into()),
-            https: Some("http://system:7890".into()),
-            no_proxy: Some("*.corp".into()),
-        };
-
-        // The app's proxy wins, even with its local listener down, and the
-        // local debug gateway bypasses it.
-        let app = format!("http://user:secret@127.0.0.1:{dead}");
-        let (url, bypass) = assistant_proxy_from(Some(&app), remote(), |_| None).unwrap();
-        assert_eq!(url, app);
-        assert!(bypass.contains("localhost") && bypass.contains("127.0.0.1"));
-
-        // Else the process's HTTPS proxy, then the OS's.
-        let inherited = assistant_proxy_from(None, remote(), |key| {
-            (key == "HTTPS_PROXY").then(|| live.clone())
-        });
-        assert_eq!(inherited.map(|(url, _)| url), Some(live.clone()));
-        let (url, bypass) = assistant_proxy_from(None, remote(), |_| None).unwrap();
-        assert_eq!(url, "http://system:7890");
-        assert!(bypass.contains("*.corp"));
-
-        // An automatic proxy whose local listener is gone: direct.
-        let stale = CliSystemProxy {
-            https: Some(format!("http://127.0.0.1:{dead}")),
-            ..CliSystemProxy::default()
-        };
-        assert!(assistant_proxy_from(None, stale, |_| None).is_none());
-        assert!(assistant_proxy_from(None, CliSystemProxy::default(), |_| None).is_none());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn unix_login_shell_cannot_restore_a_stale_proxy_after_direct_selection() {
-        let profile = tempfile::tempdir().unwrap();
-        std::fs::write(
-            profile.path().join(".zshrc"),
-            "export HTTPS_PROXY=http://127.0.0.1:7890\nexport https_proxy=http://127.0.0.1:7890\n",
-        )
-        .unwrap();
-        let command = build_unix_command(&["/usr/bin/env".to_string()]);
-        let mut process = std::process::Command::new("/bin/bash");
-        process
-            .arg("-c")
-            .arg(command)
-            .env("SHELL", "/bin/zsh")
-            .env("ZDOTDIR", profile.path());
-        for (name, value) in
-            resolved_launch_proxy_env(None, CliSystemProxy::default(), |_| None).unwrap()
-        {
-            process
-                .env(&name, &value)
-                .env(format!("OFOX_LAUNCH_{name}"), value);
-        }
-        let output = process.output().unwrap();
-        assert!(output.status.success());
-        let vars = String::from_utf8(output.stdout).unwrap();
-        assert!(!vars.lines().any(|line| line.starts_with("HTTPS_PROXY=")));
-        assert!(!vars.lines().any(|line| line.starts_with("https_proxy=")));
-    }
-
-    #[test]
-    fn opencode_launch_passes_the_selected_model() {
-        let args = cli_args(
-            "opencode",
-            "opencode",
-            Some("ofox-opencode/openai/gpt-5.6-terra"),
-        );
-        assert_eq!(
-            args,
-            ["opencode", "--model", "ofox-opencode/openai/gpt-5.6-terra"]
-        );
-        assert_eq!(cli_args("opencode", "opencode", None), ["opencode"]);
-        assert_eq!(cli_args("dsh", "dsh", None), ["dsh", "web"]);
-    }
-
-    fn pair(provider: &str, model: &str) -> Option<(String, String)> {
-        Some((provider.to_string(), model.to_string()))
-    }
-
-    #[test]
-    fn opencode_launch_uses_the_saved_ofox_model() {
-        let chosen = opencode_launch_selection(None, false, pair("ofox-opencode", "openai/gpt-x"));
-        assert_eq!(chosen.as_deref(), Some("ofox-opencode/openai/gpt-x"));
-    }
-
-    #[test]
-    fn opencode_launch_does_not_override_when_the_saved_provider_is_not_ofox() {
-        let chosen = opencode_launch_selection(None, false, pair("openai", "gpt-5.6-luna"));
-        assert_eq!(chosen, None);
-    }
-
-    #[test]
-    fn opencode_launch_follows_the_model_chosen_in_the_tui() {
-        let chosen = opencode_launch_selection(
-            pair("ofox-opencode", "anthropic/other"),
-            true,
-            pair("ofox-opencode", "openai/gpt-x"),
-        );
-        assert_eq!(chosen.as_deref(), Some("ofox-opencode/anthropic/other"));
-    }
-
-    #[test]
-    fn opencode_launch_passes_a_tui_choice_of_the_users_own_ofox_entry() {
-        let chosen = opencode_launch_selection(
-            pair("ofox", "openai/gpt-6-luna"),
-            true,
-            pair("ofox-opencode", "openai/gpt-x"),
-        );
-        assert_eq!(chosen.as_deref(), Some("ofox/openai/gpt-6-luna"));
-    }
-
-    #[test]
-    fn opencode_launch_does_not_override_a_tui_choice_of_another_provider() {
-        let chosen = opencode_launch_selection(
-            pair("anthropic", "claude"),
-            false,
-            pair("ofox-opencode", "openai/gpt-x"),
-        );
-        assert_eq!(chosen, None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn workbuddy_launch_uses_the_verified_app_path() {
-        use std::ffi::OsStr;
-
-        let path = std::path::Path::new("/Applications/WorkBuddy.app");
-        let command = workbuddy_macos_launch_command(path);
-
-        assert_eq!(command.get_program(), OsStr::new("open"));
-        assert_eq!(command.get_args().collect::<Vec<_>>(), [path.as_os_str()]);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn unix_command_passes_model_as_a_separate_argument() {
-        let args = cli_args(
-            "opencode",
-            "opencode",
-            Some("ofox-opencode/openai/gpt-5.6-terra"),
-        );
-        let command = build_unix_command(&args);
-        assert!(command.contains("exec \"$@\""));
-        assert!(command.contains("'--model' 'ofox-opencode/openai/gpt-5.6-terra'"));
-        assert!(command.contains("export HTTPS_PROXY=\"$OFOX_LAUNCH_HTTPS_PROXY\""));
-    }
-}
-
 /// Return the native launch target rather than inferring installation from config.
 pub(crate) async fn claude_desktop_target(
 ) -> Result<Option<(std::path::PathBuf, Option<String>)>, String> {
@@ -1298,5 +1001,302 @@ exit $LASTEXITCODE
     {
         let _ = (install, args, handoff, base);
         Err("Antigravity CLI launch is unavailable on this platform".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_system_proxy_parser_reads_https_and_bypass_hosts() {
+        let proxy = parse_macos_system_proxy(
+            "<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n}\n",
+        );
+        assert_eq!(proxy.https.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(proxy.no_proxy.as_deref(), Some("*.local"));
+        assert!(proxy.http.is_none());
+    }
+
+    #[test]
+    fn windows_system_proxy_parser_handles_per_protocol_endpoints() {
+        let proxy = parse_windows_system_proxy(
+            "http=127.0.0.1:8080;https=127.0.0.1:7890",
+            Some("<local>;*.internal"),
+        );
+        assert_eq!(proxy.http.as_deref(), Some("http://127.0.0.1:8080"));
+        assert_eq!(proxy.https.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(proxy.no_proxy.as_deref(), Some("*.internal"));
+    }
+
+    #[test]
+    fn launch_proxy_uses_configured_proxy_then_inherited_then_system() {
+        let system = CliSystemProxy {
+            http: Some("http://system:8080".to_string()),
+            https: Some("http://system:7890".to_string()),
+            no_proxy: Some("*.local".to_string()),
+        };
+        let inherited =
+            |key: &str| (key == "HTTPS_PROXY").then(|| "http://process:7890".to_string());
+        let env = launch_proxy_env(None, system, inherited);
+        assert!(env.contains(&("HTTPS_PROXY".to_string(), "http://process:7890".to_string())));
+        assert!(env.contains(&("HTTP_PROXY".to_string(), "http://system:8080".to_string())));
+        assert!(env.iter().any(|(key, value)| key == "NO_PROXY"
+            && value.contains("*.local")
+            && value.contains("127.0.0.1")));
+
+        let configured = launch_proxy_env(
+            Some("http://configured:9000"),
+            CliSystemProxy::default(),
+            inherited,
+        );
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            assert!(configured.contains(&(key.to_string(), "http://configured:9000".to_string())));
+        }
+    }
+
+    #[test]
+    fn local_proxy_preflight_reports_missing_listener_without_credentials() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let env = vec![(
+            "HTTPS_PROXY".to_string(),
+            format!("http://user:secret@127.0.0.1:{port}"),
+        )];
+        assert_eq!(unavailable_local_proxy(&env), None);
+        drop(listener);
+        assert_eq!(
+            unavailable_local_proxy(&env),
+            Some(format!("127.0.0.1:{port}"))
+        );
+    }
+
+    #[test]
+    fn stale_automatic_proxy_silently_selects_direct_for_both_env_cases() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let proxy = format!("http://127.0.0.1:{port}");
+        let env = resolved_launch_proxy_env(
+            None,
+            CliSystemProxy {
+                http: Some(proxy.clone()),
+                https: Some(proxy),
+                no_proxy: None,
+            },
+            |_| None,
+        )
+        .unwrap();
+
+        for key in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, "");
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, "*");
+        }
+    }
+
+    #[test]
+    fn stale_explicit_proxy_still_reports_the_listener() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let error = resolved_launch_proxy_env(
+            Some(&format!("http://127.0.0.1:{port}")),
+            CliSystemProxy::default(),
+            |_| None,
+        )
+        .unwrap_err();
+        assert_eq!(error, format!("LOCAL_PROXY_UNAVAILABLE|127.0.0.1:{port}"));
+    }
+
+    #[test]
+    fn live_automatic_proxy_is_preserved_and_lowercase_cannot_override_it() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let proxy = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let env = resolved_launch_proxy_env(None, CliSystemProxy::default(), |key| {
+            (key == "HTTPS_PROXY").then(|| proxy.clone())
+        })
+        .unwrap();
+        for key in ["HTTPS_PROXY", "https_proxy"] {
+            assert_eq!(env.iter().find(|(name, _)| name == key).unwrap().1, proxy);
+        }
+        assert_eq!(
+            env.iter().find(|(name, _)| name == "HTTP_PROXY").unwrap().1,
+            ""
+        );
+    }
+
+    #[test]
+    fn the_assistant_takes_the_app_proxy_else_a_reachable_https_proxy() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let dead = {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let live = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let live = format!("http://127.0.0.1:{}", live.local_addr().unwrap().port());
+        let remote = || CliSystemProxy {
+            http: Some("http://system:8080".into()),
+            https: Some("http://system:7890".into()),
+            no_proxy: Some("*.corp".into()),
+        };
+
+        // The app's proxy wins, even with its local listener down, and the
+        // local debug gateway bypasses it.
+        let app = format!("http://user:secret@127.0.0.1:{dead}");
+        let (url, bypass) = assistant_proxy_from(Some(&app), remote(), |_| None).unwrap();
+        assert_eq!(url, app);
+        assert!(bypass.contains("localhost") && bypass.contains("127.0.0.1"));
+
+        // Else the process's HTTPS proxy, then the OS's.
+        let inherited = assistant_proxy_from(None, remote(), |key| {
+            (key == "HTTPS_PROXY").then(|| live.clone())
+        });
+        assert_eq!(inherited.map(|(url, _)| url), Some(live.clone()));
+        let (url, bypass) = assistant_proxy_from(None, remote(), |_| None).unwrap();
+        assert_eq!(url, "http://system:7890");
+        assert!(bypass.contains("*.corp"));
+
+        // An automatic proxy whose local listener is gone: direct.
+        let stale = CliSystemProxy {
+            https: Some(format!("http://127.0.0.1:{dead}")),
+            ..CliSystemProxy::default()
+        };
+        assert!(assistant_proxy_from(None, stale, |_| None).is_none());
+        assert!(assistant_proxy_from(None, CliSystemProxy::default(), |_| None).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unix_login_shell_cannot_restore_a_stale_proxy_after_direct_selection() {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join(".zshrc"),
+            "export HTTPS_PROXY=http://127.0.0.1:7890\nexport https_proxy=http://127.0.0.1:7890\n",
+        )
+        .unwrap();
+        let command = build_unix_command(&["/usr/bin/env".to_string()]);
+        let mut process = std::process::Command::new("/bin/bash");
+        process
+            .arg("-c")
+            .arg(command)
+            .env("SHELL", "/bin/zsh")
+            .env("ZDOTDIR", profile.path());
+        for (name, value) in
+            resolved_launch_proxy_env(None, CliSystemProxy::default(), |_| None).unwrap()
+        {
+            process
+                .env(&name, &value)
+                .env(format!("OFOX_LAUNCH_{name}"), value);
+        }
+        let output = process.output().unwrap();
+        assert!(output.status.success());
+        let vars = String::from_utf8(output.stdout).unwrap();
+        assert!(!vars.lines().any(|line| line.starts_with("HTTPS_PROXY=")));
+        assert!(!vars.lines().any(|line| line.starts_with("https_proxy=")));
+    }
+
+    #[test]
+    fn opencode_launch_passes_the_selected_model() {
+        let args = cli_args(
+            "opencode",
+            "opencode",
+            Some("ofox-opencode/openai/gpt-5.6-terra"),
+        );
+        assert_eq!(
+            args,
+            ["opencode", "--model", "ofox-opencode/openai/gpt-5.6-terra"]
+        );
+        assert_eq!(cli_args("opencode", "opencode", None), ["opencode"]);
+        assert_eq!(cli_args("dsh", "dsh", None), ["dsh", "web"]);
+    }
+
+    fn pair(provider: &str, model: &str) -> Option<(String, String)> {
+        Some((provider.to_string(), model.to_string()))
+    }
+
+    #[test]
+    fn opencode_launch_uses_the_saved_ofox_model() {
+        let chosen = opencode_launch_selection(None, false, pair("ofox-opencode", "openai/gpt-x"));
+        assert_eq!(chosen.as_deref(), Some("ofox-opencode/openai/gpt-x"));
+    }
+
+    #[test]
+    fn opencode_launch_does_not_override_when_the_saved_provider_is_not_ofox() {
+        let chosen = opencode_launch_selection(None, false, pair("openai", "gpt-5.6-luna"));
+        assert_eq!(chosen, None);
+    }
+
+    #[test]
+    fn opencode_launch_follows_the_model_chosen_in_the_tui() {
+        let chosen = opencode_launch_selection(
+            pair("ofox-opencode", "anthropic/other"),
+            true,
+            pair("ofox-opencode", "openai/gpt-x"),
+        );
+        assert_eq!(chosen.as_deref(), Some("ofox-opencode/anthropic/other"));
+    }
+
+    #[test]
+    fn opencode_launch_passes_a_tui_choice_of_the_users_own_ofox_entry() {
+        let chosen = opencode_launch_selection(
+            pair("ofox", "openai/gpt-6-luna"),
+            true,
+            pair("ofox-opencode", "openai/gpt-x"),
+        );
+        assert_eq!(chosen.as_deref(), Some("ofox/openai/gpt-6-luna"));
+    }
+
+    #[test]
+    fn opencode_launch_does_not_override_a_tui_choice_of_another_provider() {
+        let chosen = opencode_launch_selection(
+            pair("anthropic", "claude"),
+            false,
+            pair("ofox-opencode", "openai/gpt-x"),
+        );
+        assert_eq!(chosen, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workbuddy_launch_uses_the_verified_app_path() {
+        use std::ffi::OsStr;
+
+        let path = std::path::Path::new("/Applications/WorkBuddy.app");
+        let command = workbuddy_macos_launch_command(path);
+
+        assert_eq!(command.get_program(), OsStr::new("open"));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [path.as_os_str()]);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn unix_command_passes_model_as_a_separate_argument() {
+        let args = cli_args(
+            "opencode",
+            "opencode",
+            Some("ofox-opencode/openai/gpt-5.6-terra"),
+        );
+        let command = build_unix_command(&args);
+        assert!(command.contains("exec \"$@\""));
+        assert!(command.contains("'--model' 'ofox-opencode/openai/gpt-5.6-terra'"));
+        assert!(command.contains("export HTTPS_PROXY=\"$OFOX_LAUNCH_HTTPS_PROXY\""));
     }
 }
