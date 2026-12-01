@@ -85,6 +85,8 @@ export interface ManagedSession extends SessionMeta {
   files?: SessionFile[];
   usage?: SessionUsage;
   usageDisplay?: SessionUsageDisplay;
+  /** First local metadata read; the visible page reconciles the full list after success. */
+  usagePending?: boolean;
 }
 
 /** Providers may expose observed models or the usage database's model breakdown. */

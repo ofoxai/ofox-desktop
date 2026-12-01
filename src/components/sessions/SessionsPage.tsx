@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FoxLoader } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -56,6 +56,30 @@ export function SessionsPage({
     ...sessionOptions,
     enabled: !apexLoading,
   });
+  const completionRead = useRef<{ apex: string; rows: ManagedSession[] }>();
+  useEffect(() => {
+    const rows = query.data;
+    if (
+      active !== "sessions" ||
+      apexLoading ||
+      !query.isSuccess ||
+      query.isFetching ||
+      !rows?.some((row) => row.usagePending) ||
+      (completionRead.current?.apex === apex &&
+        completionRead.current.rows === rows)
+    )
+      return;
+    completionRead.current = { apex, rows };
+    void query.refetch();
+  }, [
+    active,
+    apex,
+    apexLoading,
+    query.data,
+    query.isSuccess,
+    query.isFetching,
+    query.refetch,
+  ]);
   const trashQuery = useQuery({
     queryKey: ["session-trash"],
     queryFn: sessionsApi.listTrash,
@@ -451,7 +475,7 @@ export function SessionsPage({
           </div>
         )}
         {(trash ? trashQuery : query).isPending && (
-          <FoxLoader label={t("pages.sessions.loading")} />
+          <LoadingRows label={t("pages.sessions.loading")} />
         )}
         {!trash && searchMode === "content" ? (
           <SessionSearchResults

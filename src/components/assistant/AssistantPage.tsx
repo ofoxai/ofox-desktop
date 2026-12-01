@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -173,6 +173,7 @@ function saveSidebarCollapsed(collapsed: boolean) {
 
 interface AssistantPageProps {
   enabled?: boolean;
+  opened?: boolean;
   onLoginRequested?: () => void;
 }
 
@@ -208,25 +209,33 @@ export function AssistantLoginRequired({
 
 export function AssistantPage({
   enabled = true,
+  opened = true,
   onLoginRequested,
 }: AssistantPageProps) {
-  // Tooltips need a provider, and the root mounts none.
   return enabled ? (
-    <TooltipProvider delayDuration={300}>
-      <AssistantWorkspace />
-    </TooltipProvider>
+    <AssistantWorkspace opened={opened} />
   ) : (
     <AssistantLoginRequired onLoginRequested={onLoginRequested} />
   );
 }
 
-function AssistantWorkspace() {
-  const { t, i18n } = useTranslation();
+function AssistantWorkspace({ opened }: { opened: boolean }) {
   const assistant = useAssistant(true);
-  const opening = useLoadingFox(assistant.loading, {
-    size: "block",
-    label: t("assistant.loading"),
-  });
+  if (!opened) return null;
+  return (
+    <TooltipProvider delayDuration={300}>
+      <AssistantWorkspaceView assistant={assistant} />
+    </TooltipProvider>
+  );
+}
+
+function AssistantWorkspaceView({
+  assistant,
+}: {
+  assistant: ReturnType<typeof useAssistant>;
+}) {
+  const { t, i18n } = useTranslation();
+  const interactionActive = useInteractionActive();
   const shell = useOptionalShell();
   // A wide window (see ShellLayout): no frame, roomier sizes, a wider
   // column, and the title only where the list does not show it.
@@ -236,6 +245,7 @@ function AssistantWorkspace() {
   useEffect(() => {
     if (
       !entry ||
+      !interactionActive ||
       !assistant.bootstrap ||
       assistant.busy ||
       assistant.loading ||
@@ -257,6 +267,7 @@ function AssistantWorkspace() {
       });
   }, [
     entry,
+    interactionActive,
     assistant.bootstrap,
     assistant.busy,
     assistant.loading,
@@ -289,7 +300,6 @@ function AssistantWorkspace() {
   const visionHint = useId();
   const lengthHintId = useId();
   const queueHintId = useId();
-  const interactionActive = useInteractionActive();
   const presentationScope = `${bootstrap?.owner}:${bootstrap?.authorityGeneration}:${assistant.selectedId ?? "new"}:${assistant.selectionKey}`;
   const presentationScopeRef = useRef(presentationScope);
   presentationScopeRef.current = presentationScope;
@@ -761,15 +771,14 @@ function AssistantWorkspace() {
     setUnseenBelow(false);
   }, [assistant.selectedId]);
   useEffect(() => {
-    // The retained loader can outlive the data read. Scroll only once the
-    // real transcript is mounted, including the loader's final transition.
-    if (opening.loading) return;
+    // The transcript mounts once its own read completes.
+    if (assistant.loading) return;
     const view = scroll.current;
     if (!view) return;
     if (follow.current) view.scrollTop = view.scrollHeight;
     else setUnseenBelow(true);
   }, [
-    opening.loading,
+    assistant.loading,
     assistant.stream,
     messages.length,
     assistant.localApprovals.length,
@@ -1227,7 +1236,7 @@ function AssistantWorkspace() {
     sidebar: sidebarHandle,
     scroll,
     follow,
-    transcriptReady: !opening.loading,
+    transcriptReady: !assistant.loading,
     focusSoon,
     landOnSidebar,
     composer,
@@ -1867,8 +1876,11 @@ function AssistantWorkspace() {
                 )}
                 aria-busy={assistant.loading}
               >
-                {opening.loading ? (
-                  opening.fox
+                {assistant.loading ? (
+                  <LoadingRows
+                    label={t("assistant.loading")}
+                    className="mx-auto max-w-[760px] py-3"
+                  />
                 ) : (
                   <>
                     {emptyTranscript && (

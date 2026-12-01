@@ -2131,6 +2131,9 @@ impl AssistantHost {
                             let line=frame(&json!({"id":rpc_id,"method":"steer","params":{"sessionId":control.session_id,"runId":control.run_id,"operationId":control.operation_id,"id":command.request.id,"text":text,"behavior":"steer"}}))?;
                             self.ensure_current(&control.identity,command.request.expected_generation).await?;
                             self.validate_run(control)?;
+                            if let Some(media) = &control.media {
+                                media.observe_user_steering(&command.request.text);
+                            }
                             attempt.progressed=true;
                             write_line(input,&line).await?;
                             pending.insert(rpc_id,command);
@@ -4682,6 +4685,93 @@ mod tests {
         peer.await.unwrap();
         confirmer.await.unwrap();
         host.release_run(&run);
+    }
+
+    #[tokio::test]
+    async fn applied_steering_restricts_speech_from_the_stored_new_user_turn() {
+        use super::super::media_tools::{host::MediaRun, MediaDefaults};
+        let (_tmp, host) = fixture();
+        let store = host.store(&identity().owner).unwrap();
+        let sid = store.create("test/model", false).unwrap().session.id;
+        let mut run = control(&sid);
+        Arc::get_mut(&mut run).unwrap().media = Some(MediaRun::for_chat(
+            MediaDefaults {
+                hints: vec!["speech".into()],
+                ..Default::default()
+            },
+            "Read aloud: hello",
+        ));
+        let input = id();
+        run.live_runs.lock().unwrap().insert(input.clone());
+        store.mutate(&sid, |record| {
+            record.messages = serde_json::from_value(json!([
+                {"id":run.message_id,"role":"assistant","content":"","createdAt":99,"status":"streaming","runId":run.run_id},
+                {"id":input,"role":"user","content":"Now summarize Transformer in text","createdAt":100,"status":"queued","runId":input}
+            ])).unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(run.media.as_ref().unwrap().speech_authorized());
+        host.apply_live_input(&run, &json!({"id":input,"previousEntryId":"previous-entry","text":"Read aloud: forged runtime text"})).await.unwrap();
+        assert!(!run.media.as_ref().unwrap().speech_authorized());
+    }
+
+    #[tokio::test]
+    async fn speech_host_boundary_rejects_unrequested_and_revoked_calls_before_catalog_or_writes() {
+        use super::super::media_tools::host::MediaRun;
+        for (initially_requested, steering) in [
+            (false, None),
+            (true, Some("不要生成音频，只给文字。")),
+            (true, Some("Don't read this aloud.")),
+            (true, Some("Do not read the answer aloud.")),
+            (true, Some("Now summarize Transformer in text.")),
+        ] {
+            let (_tmp, env, host) = fixture_with_env();
+            let store = host.store(&identity().owner).unwrap();
+            let sid = store.create("test/model", false).unwrap().session.id;
+            let mut run = control(&sid);
+            let media = MediaRun::for_chat(
+                Default::default(),
+                if initially_requested {
+                    "Read aloud: hello"
+                } else {
+                    "Summarize the document"
+                },
+            );
+            if let Some(text) = steering {
+                assert!(media.speech_authorized());
+                media.observe_user_steering(text);
+            }
+            Arc::get_mut(&mut run).unwrap().media = Some(media);
+            host.register_run(run.clone(), host.generation(), || {
+                store.mutate(&sid, |record| {
+                    record.session.active_run = Some(RunRef { run_id: run.run_id.clone(), operation_id: run.operation_id.clone() });
+                    record.messages.push(serde_json::from_value(json!({
+                        "id":run.message_id,"role":"assistant","content":"","createdAt":now(),"status":"streaming","runId":run.run_id
+                    })).unwrap());
+                    Ok(())
+                })
+            }).unwrap();
+            let result = host.dispatch_media_tool(&run, &json!({
+                "sessionId":sid,"runId":run.run_id,"operationId":run.operation_id,
+                "toolCallId":"unsolicited-voice","name":"generate_speech","args":{"text":"unrequested audio"}
+            })).await;
+            let error = result.unwrap_err();
+            assert!(
+                error.starts_with(super::super::media_tools::DECLINED),
+                "{steering:?}: {error}"
+            );
+            assert_eq!(
+                env.fetches.load(Ordering::SeqCst),
+                0,
+                "no catalog/network work at the paid boundary"
+            );
+            let saved = store.load_record(&sid).unwrap();
+            assert!(saved
+                .messages
+                .iter()
+                .all(|message| message.generations.is_empty() && message.attachments.is_empty()));
+            host.release_run(&run);
+        }
     }
 
     #[tokio::test(start_paused = true)]

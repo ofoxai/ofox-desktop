@@ -7,6 +7,14 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, time::UNIX_EPOCH};
 
+mod checked_json;
+mod readable_json;
+pub(crate) use checked_json::content_compatible as checked_json_content_compatible;
+pub(crate) use checked_json::from_str as checked_json_from_str;
+pub(crate) use readable_json::{map_only, present_part, MapOnly};
+#[cfg(test)]
+pub(crate) use readable_json::{readability_visits, reset_readability_visits};
+
 const FORMAT: u64 = 1;
 const PROVIDER_PREFIX: &str = "usage_provider_evidence_v1:";
 pub(crate) const MAX_RECEIPTS: usize = 20_000;

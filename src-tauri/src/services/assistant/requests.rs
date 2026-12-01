@@ -822,11 +822,19 @@ impl AssistantHost {
         } else {
             catalog::search_price(&self.models(&identity.apex).await?.models)
         };
-        // A model that takes tools can generate images, videos and speech.
-        let media_params = if model.tools {
+        // Only the current user turn (or the exact user turn being retried)
+        // can authorize paid speech. A saved voice and Full Auto cannot.
+        let media_run = model.tools.then(|| {
+            super::media_tools::host::MediaRun::for_chat(
+                record.session.media.clone(),
+                branch.resent_text.as_deref().unwrap_or(&request.text),
+            )
+        });
+        let media_params = if let Some(media) = &media_run {
             Some(super::media_tools::run_params(
                 &self.models(&identity.apex).await?.models,
                 &record.session.media,
+                media.speech_authorized(),
             ))
         } else {
             None
@@ -946,11 +954,7 @@ impl AssistantHost {
         for secret in super::mcp::secrets(&control.mcp) {
             control.add_secret(&secret);
         }
-        if media_params.is_some() {
-            control.media = Some(super::media_tools::host::MediaRun::new(
-                record.session.media.clone(),
-            ));
-        }
+        control.media = media_run;
         if control.local_enabled {
             control.deadline = tokio::time::Instant::now()
                 + std::time::Duration::from_secs(

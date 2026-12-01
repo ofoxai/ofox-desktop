@@ -2448,46 +2448,7 @@ impl Work<'_> {
                 )
                 .await
             }
-            Some(sandbox) => {
-                let doc = format!("DOC={}", real(self.dir));
-                let real_exe = PathBuf::from(real(self.exe));
-                let root = match self.read_root {
-                    Some(root) => real(root),
-                    None => real(real_exe.parent().unwrap_or(&real_exe)),
-                };
-                let engine = format!("ENGINE={root}");
-                let scratch = format!("SCRATCH={}", real(self.scratch.unwrap_or(self.dir)));
-                // The program the profile may execute: the engine itself.
-                let allowed = format!("EXE={}", real_exe.display());
-                let exe = self.exe.to_string_lossy();
-                let wrapped = [
-                    &[
-                        "-D",
-                        &doc,
-                        "-D",
-                        &engine,
-                        "-D",
-                        &scratch,
-                        "-D",
-                        &allowed,
-                        "-p",
-                        self.profile,
-                        &exe,
-                    ][..],
-                    args,
-                ]
-                .concat();
-                run_engine_limited_until(
-                    sandbox,
-                    &wrapped,
-                    self.dir,
-                    self.home,
-                    self.timeout,
-                    limit,
-                    self.deadline,
-                )
-                .await
-            }
+            Some(sandbox) => self.run_sandboxed(sandbox, args, limit, None).await,
             None => {
                 run_engine_limited_until(
                     self.exe,
@@ -2497,6 +2458,7 @@ impl Work<'_> {
                     self.timeout,
                     limit,
                     self.deadline,
+                    None,
                 )
                 .await
             }
@@ -2523,6 +2485,82 @@ impl Work<'_> {
             ));
         }
         Ok(output)
+    }
+
+    async fn run_sandboxed(
+        &self,
+        sandbox: &Path,
+        args: &[&str],
+        limit: usize,
+        input: Option<&[u8]>,
+    ) -> Result<EngineOutput, String> {
+        let doc = format!("DOC={}", real(self.dir));
+        let real_exe = PathBuf::from(real(self.exe));
+        let root = match self.read_root {
+            Some(root) => real(root),
+            None => real(real_exe.parent().unwrap_or(&real_exe)),
+        };
+        let engine = format!("ENGINE={root}");
+        let scratch = format!("SCRATCH={}", real(self.scratch.unwrap_or(self.dir)));
+        let allowed = format!("EXE={}", real_exe.display());
+        let exe = self.exe.to_string_lossy();
+        let wrapped = [
+            &[
+                "-D",
+                &doc,
+                "-D",
+                &engine,
+                "-D",
+                &scratch,
+                "-D",
+                &allowed,
+                "-p",
+                self.profile,
+                &exe,
+            ][..],
+            args,
+        ]
+        .concat();
+        run_engine_limited_until(
+            sandbox,
+            &wrapped,
+            self.dir,
+            self.home,
+            self.timeout,
+            limit,
+            self.deadline,
+            input,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn run_svg_batch(
+        &self,
+        sandbox: &Path,
+        batch: super::svg_batch::SvgBatch,
+    ) -> Result<Option<Vec<String>>, String> {
+        let work = Self {
+            timeout: batch.timeout(self.timeout),
+            ..*self
+        };
+        let output = match work
+            .run_sandboxed(
+                sandbox,
+                &["mcp"],
+                super::svg_batch::OUTPUT_LIMIT,
+                Some(batch.input()),
+            )
+            .await
+        {
+            Ok(output) => output,
+            Err(error) if error == RUN_TIMEOUT => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        if output.timed_out {
+            return Err(RUN_TIMEOUT.into());
+        }
+        Ok(batch.pictures(&output))
     }
 
     /// What to change when a run took too long: Python's time goes mostly
@@ -3441,27 +3479,32 @@ async fn svg_pages(
         && work
             .sandbox
             .is_some_and(|root| work.exe == root.join("engines/officecli/officecli.exe"));
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
+    let mut batch_available = work.profile == OFFICE_SANDBOX && work.sandbox.is_some();
+    #[cfg(any(windows, target_os = "macos"))]
     let mut pictures = std::collections::VecDeque::new();
     for (index, &n) in requested.iter().enumerate() {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let picture = {
             if batch_available && pictures.is_empty() {
                 let end = requested.len().min(index + super::svg_batch::MAX_PAGES);
-                if let (Some(root), Some(batch)) = (
+                if let (Some(sandbox), Some(batch)) = (
                     work.sandbox,
                     super::svg_batch::SvgBatch::new(file, &requested[index..end]),
                 ) {
-                    match super::windows_sandbox::render_svg_batch(
+                    #[cfg(windows)]
+                    let result = super::windows_sandbox::render_svg_batch(
                         batch,
                         work.dir,
                         work.home,
-                        root,
+                        sandbox,
                         work.timeout,
                         work.deadline,
                     )
-                    .await
-                    {
+                    .await;
+                    #[cfg(target_os = "macos")]
+                    let result = work.run_svg_batch(sandbox, batch).await;
+                    match result {
                         Ok(Some(rendered)) => pictures = rendered.into(),
                         // No pictures from a partial batch are published. Older
                         // engines can still render using the per-page command.
@@ -3476,7 +3519,7 @@ async fn svg_pages(
             }
             pictures.pop_front()
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let picture: Option<String> = {
             let _ = index;
             None
@@ -5790,6 +5833,48 @@ esac"#;
             ["1.svg", "2.svg", "3.svg"]
         );
         assert_eq!(kept[1].1, "<svg>--start 2 --end 2</svg>");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_svg_preview_reuses_one_sandboxed_process_for_two_pages() {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assistant-runtime");
+        let exe = runtime.join("resources/engines/officecli/officecli");
+        let document = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            runtime.join("test/fixtures/office/chinese.pptx"),
+            document.path().join("out.pptx"),
+        )
+        .unwrap();
+        let f = fixture_in(None, None, |dir| {
+            Some(stub_sandbox_probing(
+                dir,
+                "exec /usr/bin/sandbox-exec \"$@\"",
+            ))
+        });
+        let sandbox = f.root.path().join("sandbox-exec");
+        let work = Work {
+            exe: &exe,
+            dir: document.path(),
+            home: document.path(),
+            name: "officecli",
+            sandbox: Some(&sandbox),
+            profile: OFFICE_SANDBOX,
+            scratch: Some(document.path()),
+            read_root: None,
+            timeout: ENGINE_TIMEOUT,
+            deadline: None,
+        };
+        let (pages, issues) = svg_pages(&work, "out.pptx", 2, None).await;
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(pages.len(), 2);
+        assert_ne!(
+            std::fs::read(&pages[0]).unwrap(),
+            std::fs::read(&pages[1]).unwrap()
+        );
+        let launches = sandbox_log(&f);
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].ends_with(" mcp"));
     }
 
     #[tokio::test]

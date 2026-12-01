@@ -7,6 +7,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub proxy_service: ProxyService,
     pub usage_cache: Arc<UsageCache>,
+    pub session_list_started: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -18,6 +19,7 @@ impl AppState {
             db,
             proxy_service,
             usage_cache: Arc::new(UsageCache::new()),
+            session_list_started: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -244,10 +244,6 @@ export function ToolsPanel({
     );
   };
 
-  const firstScan = useLoadingFox(loading && tools.length === 0, {
-    size: "block",
-    label: t("pages.tools.loading"),
-  });
   const toolActions = (
     <>
       <ProfilesMenu boundTools={boundTools} />
@@ -298,9 +294,8 @@ export function ToolsPanel({
           )}
         </div>
 
-        {firstScan.loading ? (
-          // 首次加载——列表本身还没渲染过，给个占位条避免空白
-          <ListCard>{firstScan.fox}</ListCard>
+        {loading && tools.length === 0 ? (
+          <LoadingRows label={t("pages.tools.loading")} />
         ) : tools.length === 0 ? (
           <ListCard>
             <p className="py-8 text-center text-ui text-ink-muted">

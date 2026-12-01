@@ -426,6 +426,25 @@ fn unchanged_managed_database_does_not_copy_raw_history_on_filter_change() {
 }
 
 #[test]
+fn unchanged_session_listing_does_not_copy_raw_history_again() {
+    let (db, cache) = fixture();
+    let mut conn = db.conn.lock().unwrap();
+    let tx = conn.transaction().unwrap();
+    super::super::session_analytics_index::listing_projections_cached_on(&db, &tx, &[], &cache)
+        .unwrap();
+    tx.commit().unwrap();
+    reset_query_decode_count();
+    let tx = conn.transaction().unwrap();
+    super::super::session_analytics_index::listing_projections_cached_on(&db, &tx, &[], &cache)
+        .unwrap();
+    assert_eq!(
+        super::super::session_analytics_index::query_raw_bytes(),
+        0,
+        "the listing must share the verified SQLite snapshot shortcut used by analytics"
+    );
+}
+
+#[test]
 #[ignore = "manual warm-filter read benchmark; synthetic 32 MiB cache"]
 fn managed_projection_warm_read_benchmark() {
     let (db, cache) = fixture();

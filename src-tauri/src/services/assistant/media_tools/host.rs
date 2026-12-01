@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard,
     },
 };
@@ -44,6 +44,8 @@ pub(in crate::services::assistant) struct MediaRun {
     /// A regeneration the user started from a result card: its parameters
     /// and cost were confirmed there, without the chat model.
     direct: bool,
+    /// Frozen from the current user turn, never from model arguments/history.
+    speech_authorized: AtomicBool,
     images: AtomicUsize,
     speech: AtomicUsize,
     /// Documents made so far (see `documents::create`).
@@ -118,6 +120,27 @@ mod gate_tests {
     use super::*;
 
     #[test]
+    fn speech_consent_is_per_user_turn_and_direct_user_actions_remain_usable() {
+        let selected = MediaDefaults {
+            hints: vec!["speech".into()],
+            ..Default::default()
+        };
+        let media = MediaRun::for_chat(selected, "Welcome in");
+        assert!(media.check_speech_authorized().is_ok());
+        media.observe_user_steering("Please read this aloud: another sentence");
+        assert!(media.check_speech_authorized().is_ok());
+        media.observe_user_steering("Now summarize Transformer in text");
+        assert!(media.check_speech_authorized().is_err());
+        media.observe_user_steering("Read aloud: this cannot restore run authority");
+        assert!(media.check_speech_authorized().is_err());
+        let direct = MediaRun {
+            direct: true,
+            ..MediaRun::new(Default::default())
+        };
+        assert!(direct.check_speech_authorized().is_ok());
+    }
+
+    #[test]
     fn with_deck_images_off_an_asked_for_picture_is_made_but_only_a_couple() {
         // Outside a presentation turn nothing changes.
         assert!(deck_image_gate(false, false, false, false, 8).is_ok());
@@ -142,6 +165,7 @@ impl MediaRun {
         Self {
             defaults,
             direct: false,
+            speech_authorized: AtomicBool::new(false),
             images: AtomicUsize::new(0),
             speech: AtomicUsize::new(0),
             documents: AtomicUsize::new(0),
@@ -149,6 +173,35 @@ impl MediaRun {
             previews: Mutex::default(),
             calls: Mutex::new(HashMap::new()),
             polls: Mutex::new(vec![]),
+        }
+    }
+
+    pub fn for_chat(defaults: MediaDefaults, user_text: &str) -> Self {
+        let speech_authorized = super::speech_intent::requested(user_text, &defaults);
+        Self {
+            speech_authorized: AtomicBool::new(speech_authorized),
+            ..Self::new(defaults)
+        }
+    }
+
+    pub fn speech_authorized(&self) -> bool {
+        self.speech_authorized.load(Ordering::SeqCst)
+    }
+
+    /// Steering creates a new user turn. It can only retain explicit TTS
+    /// intent, never inherit a previous turn's chip or widen run authority.
+    pub fn observe_user_steering(&self, text: &str) {
+        self.speech_authorized.fetch_and(
+            super::speech_intent::requested(text, &MediaDefaults::default()),
+            Ordering::SeqCst,
+        );
+    }
+
+    fn check_speech_authorized(&self) -> Result<(), String> {
+        if self.direct || self.speech_authorized() {
+            Ok(())
+        } else {
+            Err(refuse(DECLINED, "speech was not requested in the current user turn; do not add narration or read-aloud audio"))
         }
     }
 
@@ -917,6 +970,10 @@ impl AssistantHost {
         call_id: &str,
         args: SpeechArgs,
     ) -> Result<Value, String> {
+        // Schema filtering is helpful, but the paid boundary is enforced here
+        // too, before catalog work, counters, ledger writes or any HTTP call.
+        // A direct regeneration comes from the user's own result-card action.
+        media.check_speech_authorized()?;
         let defaults = media.defaults.speech.as_ref();
         let catalog = self.models(&run.identity.apex).await?;
         let model = pick_model(
@@ -982,6 +1039,7 @@ impl AssistantHost {
             }),
             ..Default::default()
         };
+        media.check_speech_authorized()?;
         self.save_generation(run, mid, &record_media).await?;
         let client = blocking({
             let env = self.env.clone();
@@ -990,6 +1048,7 @@ impl AssistantHost {
         .await?;
         let gateway = self.env.gateway_base(&run.identity.apex)?;
         let key = run.ofox_key()?;
+        media.check_speech_authorized()?;
         let mut result = speech::http::synthesize(&client, &gateway, &key, &model, &request).await;
         if result
             .as_ref()
@@ -998,6 +1057,7 @@ impl AssistantHost {
             let key = self.key_for_retry(run, &json!({ "apiKey": key })).await?;
             self.remember_key(&key);
             self.validate_run(run)?;
+            media.check_speech_authorized()?;
             result = speech::http::synthesize(&client, &gateway, &key, &model, &request).await;
         }
         let trace = record_media.audio.as_mut().ok_or(INVALID)?;

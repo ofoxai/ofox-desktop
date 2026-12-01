@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use super::providers;
 use super::providers::codex::CodexSpawns;
-use super::source_cache::{self, Part, SourceStamp};
+use super::source_cache::{self, map_only, present_part, MapOnly, Part, SourceStamp};
 use super::title::{titled, TitleCandidates};
 use super::SessionMeta;
 use crate::database::Database;
@@ -19,6 +19,11 @@ use crate::error::AppError;
 
 /// Bump to read every cached file again after a change to what is read.
 pub const PARSER_VERSION: i64 = 5;
+
+#[cfg(test)]
+thread_local! {
+    static FULL_ENVELOPE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Providers whose files are read whole for their details.
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
@@ -249,6 +254,100 @@ struct CachedPart {
 }
 type Cached = HashMap<String, CachedPart>;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataEnvelope {
+    format_version: u64,
+    #[serde(deserialize_with = "map_only")]
+    parts: MetadataParts,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataParts {
+    #[serde(default, deserialize_with = "present_part")]
+    metadata: Option<MetadataPart>,
+    #[serde(default, deserialize_with = "present_part")]
+    usage_sync: Option<OpaquePart>,
+    #[serde(default, deserialize_with = "present_part")]
+    analytics: Option<OpaquePart>,
+}
+#[derive(Deserialize)]
+struct MetadataPart {
+    revision: String,
+    value: serde_json::Value,
+}
+#[derive(Deserialize)]
+struct OpaquePart {
+    revision: String,
+    #[serde(rename = "value")]
+    _value: serde::de::IgnoredAny,
+}
+
+fn cached_part(token: Option<String>, value: Option<&serde_json::Value>) -> CachedPart {
+    let valid = value.and_then(|v| {
+        if v["parserVersion"].as_i64() != Some(PARSER_VERSION) {
+            return None;
+        }
+        let details = v.get("details")?;
+        if details.get("candidates").is_none() && details.get("messageCount").is_none() {
+            return None;
+        }
+        Some((
+            v["stamp"].as_str()?.to_owned(),
+            serde_json::from_value(details.clone()).ok()?,
+        ))
+    });
+    CachedPart { token, valid }
+}
+
+fn project_metadata(row: &source_cache::CacheRow, provider: &str) -> Option<CachedPart> {
+    if row.0.as_deref().is_some_and(|owner| owner != provider) {
+        return None;
+    }
+    let raw = row.3.as_deref()?;
+    if raw.len() > source_cache::MAX_ENVELOPE_BYTES {
+        return None;
+    }
+    let MapOnly(envelope) =
+        source_cache::checked_json_from_str::<MapOnly<MetadataEnvelope>>(raw).ok()?;
+    if envelope.format_version != 1
+        || envelope
+            .parts
+            .metadata
+            .as_ref()
+            .is_some_and(|part| part.revision.is_empty())
+        || [&envelope.parts.analytics, &envelope.parts.usage_sync]
+            .into_iter()
+            .flatten()
+            .any(|part| part.revision.is_empty())
+    {
+        return None;
+    }
+    Some(cached_part(
+        envelope
+            .parts
+            .metadata
+            .as_ref()
+            .map(|part| part.revision.clone()),
+        envelope.parts.metadata.as_ref().map(|part| &part.value),
+    ))
+}
+
+fn decode_metadata(row: source_cache::CacheRow, provider: &str) -> Result<CachedPart, AppError> {
+    if let Some(part) = project_metadata(&row, provider) {
+        return Ok(part);
+    }
+    // Preserve the shared decoder's legacy, duplicate-field and refusal
+    // semantics. Canonical rows never allocate opaque analytics/usage trees.
+    #[cfg(test)]
+    FULL_ENVELOPE_DECODES.with(|count| count.set(count.get() + 1));
+    let parts = source_cache::decode_row(row, provider)?;
+    Ok(cached_part(
+        parts.token(Part::Metadata),
+        parts.value(Part::Metadata),
+    ))
+}
+
 /// Every cached row of the current parser, by source path.
 fn load(db: &Database) -> Cached {
     let rows = (|| -> Result<Cached, AppError> {
@@ -272,33 +371,14 @@ fn load(db: &Database) -> Cached {
         for row in rows {
             let (path, row) = row?;
             let provider = row.0.clone().unwrap_or_default();
-            let parts = match source_cache::decode_row(row, &provider) {
+            let part = match decode_metadata(row, &provider) {
                 Ok(parts) => parts,
                 Err(e) => {
                     log::warn!("[SESSIONS] cache part unavailable: {e}");
                     continue;
                 }
             };
-            let valid = parts.value(Part::Metadata).and_then(|v| {
-                if v["parserVersion"].as_i64() != Some(PARSER_VERSION) {
-                    return None;
-                }
-                let details = v.get("details")?;
-                if details.get("candidates").is_none() && details.get("messageCount").is_none() {
-                    return None;
-                }
-                Some((
-                    v["stamp"].as_str()?.to_owned(),
-                    serde_json::from_value(details.clone()).ok()?,
-                ))
-            });
-            cached.insert(
-                path,
-                CachedPart {
-                    token: parts.token(Part::Metadata),
-                    valid,
-                },
-            );
+            cached.insert(path, part);
         }
         Ok(cached)
     })();
@@ -384,6 +464,114 @@ mod tests {
             )
             .unwrap();
         assert_eq!(changed, 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn metadata_reads_do_not_materialize_opaque_usage_envelopes() {
+        let sandbox = sandbox();
+        let db = Database::memory().unwrap();
+        let path = claude_session(sandbox.home());
+        crate::session_manager::managed::list_metadata_with(Some(&db));
+        {
+            let conn = db.conn.lock().unwrap();
+            source_cache::merge_on(
+                &conn,
+                &path.to_string_lossy(),
+                "claude",
+                Some(ID),
+                Part::Analytics,
+                &None,
+                Some(serde_json::json!({"opaque":"x".repeat(128 * 1024)})),
+            )
+            .unwrap();
+        }
+        FULL_ENVELOPE_DECODES.with(|count| count.set(0));
+        let cached = load(&db);
+        let details = &cached[&path.to_string_lossy().to_string()]
+            .valid
+            .as_ref()
+            .unwrap()
+            .1;
+        assert_eq!(details.candidates.prompt.as_deref(), Some("fix the login"));
+        assert_eq!(
+            FULL_ENVELOPE_DECODES.with(|count| count.get()),
+            0,
+            "metadata must not allocate another tree for unrelated usage content"
+        );
+    }
+
+    #[test]
+    fn metadata_projection_preserves_shared_decoder_compatibility_and_refusals() {
+        let base = serde_json::json!({"formatVersion":1,"parts":{
+            "metadata":{"revision":"m","value":{"parserVersion":PARSER_VERSION,"stamp":"proof",
+                "details":{"candidates":{"prompt":"metadata"},"messageCount":1}}},
+            "analytics":{"revision":"a","value":{"opaque":[1,"text",null]}},
+            "usageSync":{"revision":"u","value":null}}});
+        let mut cases = vec![
+            base.to_string(),
+            r#"{"candidates":{"prompt":"legacy"},"messageCount":2}"#.into(),
+            "[]".into(),
+            "null".into(),
+            "3".into(),
+        ];
+        for encoded in ["1e400", "3", "{\"valid\":true}"] {
+            let mut changed = base.clone();
+            changed["parts"]["analytics"]["value"] =
+                serde_json::json!({"$serde_json::private::RawValue":encoded});
+            let raw = changed.to_string();
+            cases.push(raw.replace("$serde_json", "\\u0024serde_json"));
+            cases.push(raw);
+        }
+        for (path, value) in [
+            ("/formatVersion", serde_json::json!(2)),
+            ("/parts", serde_json::Value::Null),
+            ("/parts", serde_json::json!([])),
+            ("/parts/metadata", serde_json::Value::Null),
+            ("/parts/metadata/value", serde_json::Value::Null),
+            ("/parts/metadata/revision", serde_json::json!("")),
+            ("/parts/metadata/revision", serde_json::json!(3)),
+            ("/parts/analytics", serde_json::Value::Null),
+            ("/parts/analytics/revision", serde_json::json!("")),
+            (
+                "/parts/usageSync",
+                serde_json::json!({"revision":"missing-value"}),
+            ),
+        ] {
+            let mut changed = base.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            cases.push(changed.to_string());
+        }
+        cases.push(base.to_string().replace(
+            "\"parts\":{",
+            "\"parts\":{\"metadata\":{\"revision\":\"old\",\"value\":null},",
+        ));
+        cases.push(
+            base.to_string()
+                .replace("\"opaque\":[1,\"text\",null]", "\"opaque\":1e400"),
+        );
+        cases.push(base.to_string().replace(
+            "\"opaque\":[1,\"text\",null]",
+            &format!("\"opaque\":{}0{}", "[".repeat(130), "]".repeat(130)),
+        ));
+        for raw in cases {
+            let row = (
+                Some("claude".into()),
+                Some("legacy-stamp".into()),
+                Some(PARSER_VERSION),
+                Some(raw.clone()),
+            );
+            let expected = source_cache::decode_row(row.clone(), "claude")
+                .map(|parts| cached_part(parts.token(Part::Metadata), parts.value(Part::Metadata)));
+            match (expected, decode_metadata(row, "claude")) {
+                (Ok(expected), Ok(actual)) => {
+                    assert_eq!(actual.token, expected.token, "{raw}");
+                    assert_eq!(actual.valid, expected.valid, "{raw}");
+                }
+                (Err(_), Err(_)) => {}
+                _ => panic!("metadata projection changed decoder acceptance: {raw}"),
+            }
+        }
     }
 
     #[test]

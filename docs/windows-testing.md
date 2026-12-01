@@ -132,6 +132,18 @@ e2e 当前未纳入，能力开关关闭时保持未验证。这个结果不能�
 有界内存收据中；不写同步日志，不增加探针 Token 查询，也不放宽运行时哈希、
 ACL、LPAC、Job、输出检查或取消边界。固定夹具时间不能当作完整 PPT 生成时间。
 
+测量冷启动环境准备时，在同一台 Windows 机器上，用同一份 `runtime` 和 release
+版 `verify_document_engine.exe` 连跑两次，每次启动新的验收器进程。用新建的独立目录
+作为这两个进程的 `TEMP` 和 `TMP`，使第一次创建私有缓存、第二次复用磁盘缓存。
+通过 `--runtime` 指定随验收器分发的 `runtime`，每次用 `--out` 写入独立报告。
+验收器只运行固定夹具，`paidModelCalls` 应为 `0`，无需启动助手或生成用户文件。
+
+`preparationTimings.cacheBefore` 和 `cacheAfter` 分别记录预热前后的源资源校验和缓存处理。
+对照 `cache_source_digest`、缓存写入和发布阶段，以及 `cache_digest` 查看各自耗时。
+`stages` 给出环境预热各阶段的墙钟时间，`warmHintElapsedUs` 只记录同一进程内查询已就绪
+提示的开销。固定夹具只复用本轮预热的源资源校验结果，每个夹具仍检查私有缓存的 ACL
+及完整内容。对比需注明 Windows 版本、可执行文件版本和两次运行的缓存状态。
+
 独立的 `Document Engine Child Call Diagnostic` 在 Server 2022 上只观测检查点 7
 的固定子进程请求。改动 `.github/workflows/document-child-call.yml` 并推到
 `codex/desktop-next` 会自动运行一次。该诊断使用生产令牌和已有 ACL；上传的
@@ -384,6 +396,21 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --lib session_analytic
 ```
 
 该命令不读取真实会话，不能替代原生扫描或UI延迟验收。
+
+## 压缩 Codex 会话头磁盘缓存
+
+在 Windows NTFS 的临时目录里执行以下离线回归，覆盖跨进程缓存的载入、
+同大小且恢复 mtime 的原地改写、源文件替换、损坏缓存和硬链接回退：
+
+```powershell
+pnpm assistant:prepare
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib session_manager::providers::codex::header_cache::tests
+```
+
+装机验收使用独立的测试 HOME 和同一批压缩 Codex 会话。分别启动全新进程，
+记录空缓存和磁盘缓存复用的会话首屏耗时及压缩头读取次数。修改或移除输入后，
+核对会话列表和原文，另检查缓存目录 junction、损坏缓存和无原生变更标记时的回退。
+Win10 与 Win11 分别记录版本、文件系统和结果，无需调用模型。
 
 ## 助手本机配置
 

@@ -337,6 +337,7 @@ export function useAssistant(enabled: boolean) {
   const [search, setSearch] = useState("");
   const [showTrash, setShowTrash] = useState(false);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
+  const [initialListPending, setInitialListPending] = useState(true);
   const [unreadable, setUnreadable] = useState<AssistantUnreadableSession[]>(
     [],
   );
@@ -1191,6 +1192,13 @@ export function useAssistant(enabled: boolean) {
       } catch (reason) {
         if (sequence === listSequence.current && generation === epoch.current)
           showError(reason);
+      } finally {
+        if (
+          mounted.current &&
+          sequence === listSequence.current &&
+          generation === epoch.current
+        )
+          setInitialListPending(false);
       }
     },
     [search, showTrash, showError],
@@ -1379,6 +1387,7 @@ export function useAssistant(enabled: boolean) {
       setSelectedId(null);
       setDetail(null);
       setSessions([]);
+      setInitialListPending(true);
       setShowTrash(false);
       setTrashCount(0);
       transferInFlight.current = false;
@@ -4832,6 +4841,7 @@ export function useAssistant(enabled: boolean) {
     forkSession,
     compact,
     refreshSessions,
+    initialListPending,
     refreshDetail,
     loadBootstrap,
     showError,

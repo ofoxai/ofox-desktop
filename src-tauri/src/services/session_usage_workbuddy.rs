@@ -416,7 +416,8 @@ pub(crate) fn read_workbuddy(path: &Path) -> Result<WorkBuddyRead, AppError> {
                         event.stream_key = super::session_analytics_index::key(
                             "workbuddy-activity-stream",
                             &json!([sid, generation]).to_string(),
-                        );
+                        )
+                        .into();
                     }
                     event
                 })
@@ -701,9 +702,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1000, 1500, 2000]
         );
-        assert!(parsed.native_activity.iter().all(|event| event.session_key
-            == super::super::session_analytics_index::key("workbuddy", "native-s")
-            && event.main));
+        assert!(parsed
+            .native_activity
+            .iter()
+            .all(|event| event.session_key.as_ref()
+                == super::super::session_analytics_index::key("workbuddy", "native-s")
+                && event.main));
         let encoded = serde_json::to_string(&parsed.native_activity).unwrap();
         assert!(!encoded.contains("private runtime"));
         assert!(!encoded.contains("private-body-not-indexed"));
