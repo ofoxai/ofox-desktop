@@ -591,6 +591,21 @@ pub(crate) async fn reconcile_endpoints(db: &Database) -> Result<bool, String> {
     Ok(changed)
 }
 
+/// Upgrade an existing OFox-owned Grok binding using free catalog metadata.
+pub(crate) async fn repair_grok_backend(db: &Database) -> Result<(), String> {
+    let tool = BindableTool::Grok;
+    if common::load(db, tool.as_str())?.is_none_or(|r| r.grok_backend_checked) {
+        return Ok(());
+    }
+    let apex = crate::ofox_apex::current_apex();
+    let catalog = crate::services::model_fetch::public_openai_catalog_at(apex).await?;
+    if !catalog.stale {
+        let _guard = BIND_LOCK.lock().await;
+        extra::repair_grok_backend(db, &catalog.models, apex)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn reconcile_tool_endpoint(
     db: &Database,
     tool: BindableTool,

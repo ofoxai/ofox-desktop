@@ -1189,3 +1189,112 @@ fn dsh_keeps_tagged_flow_inserts_read_only_when_rendering_would_strip_tags() {
     let patch = "[{insert: [{id: custom, config: {flag: !!js 'ctx.flag'}}]}]";
     assert!(common::parse(Some(patch), common::Format::Patch).is_err());
 }
+
+#[tokio::test]
+#[serial]
+async fn grok_binds_the_advertised_chat_backend_and_preserves_responses_only_models() {
+    let home = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let path = home.home().join(".grok/config.toml");
+    let original = "[models]\ndefault='personal'\n[model.personal]\nmodel='mine'\n";
+    write(&path, original);
+    let mut dual = model("deepseek/deepseek-v4.1-flash-1017", "/v1/responses");
+    dual.supported_endpoints
+        .as_mut()
+        .unwrap()
+        .push("/v1/chat/completions".into());
+    let responses = model("responses-only", "/v1/responses");
+    let chat = model("chat-only", "/v1/chat/completions");
+    let tool = BindableTool::Grok;
+    let backend = || {
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Toml).unwrap()["model"]
+            ["ofox-desktop"]["api_backend"]
+            .clone()
+    };
+    bind_with_catalog(&db, tool, KEY, &dual, std::slice::from_ref(&dual))
+        .await
+        .unwrap();
+    assert_eq!(backend(), "chat_completions");
+    set_model(&db, tool, KEY, &responses).await.unwrap();
+    assert_eq!(backend(), "responses");
+    set_model(&db, tool, KEY, &chat).await.unwrap();
+    assert_eq!(backend(), "chat_completions");
+    unbind(&db, tool, false).await.unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[tokio::test]
+#[serial]
+async fn grok_repairs_legacy_binding_with_fresh_catalog_and_keeps_user_edits() {
+    let sandbox = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let tool = BindableTool::Grok;
+    let apex = crate::ofox_apex::current_apex();
+    let path = sandbox.home().join(".grok/config.toml");
+    let original = "[models]\ndefault='personal'\n";
+    write(&path, original);
+    let legacy = model("deepseek/deepseek-v4.1-flash-1017", "/v1/responses");
+    bind_with_catalog(&db, tool, KEY, &legacy, std::slice::from_ref(&legacy))
+        .await
+        .unwrap();
+    let record = common::load(&db, tool.as_str()).unwrap().unwrap();
+    let mut old = serde_json::to_value(record).unwrap();
+    old.as_object_mut().unwrap().remove("grok_backend_checked");
+    db.upsert_bind_record(tool.as_str(), &old.to_string())
+        .unwrap();
+    let mut dual = legacy.clone();
+    dual.supported_endpoints
+        .as_mut()
+        .unwrap()
+        .push("/v1/chat/completions".into());
+    // This is the successful Responses probe cached by the previous release.
+    let cache = crate::config::get_app_config_dir().join("model-compat-cache.json");
+    let k = format!(
+        "{}|grok|{}|/v1/chat/completions,/v1/responses",
+        crate::ofox_apex::gateway_base(),
+        dual.id
+    );
+    write(
+        &cache,
+        &json!({"entries":{k:{"protocol":"responses","checked_at":chrono::Utc::now()}}})
+            .to_string(),
+    );
+    let saved = fs::read_to_string(&path).unwrap();
+    let edited = saved.replace("responses", "messages");
+    write(&path, &edited);
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let custom = format!("{saved}\n# local editor settings\n[editor]\ntheme='mine'\n");
+    write(&path, &custom);
+    let other = if apex == "ofox.ai" {
+        "ofox.io"
+    } else {
+        "ofox.ai"
+    };
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), other).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    extra::repair_grok_backend(&db, &[], apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), apex).unwrap();
+    let current = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        common::parse(Some(&current), Format::Toml).unwrap()["model"]["ofox-desktop"]
+            ["api_backend"],
+        "chat_completions"
+    );
+    assert!(
+        common::load(&db, tool.as_str())
+            .unwrap()
+            .unwrap()
+            .grok_backend_checked
+    );
+    extra::repair_grok_backend(&db, &[dual], apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
+    unbind(&db, tool, false).await.unwrap();
+    let restored = fs::read_to_string(&path).unwrap();
+    assert!(restored.contains("# local editor settings"));
+    let parsed = common::parse(Some(&restored), Format::Toml).unwrap();
+    assert_eq!(parsed["editor"]["theme"], "mine");
+    assert_eq!(parsed["models"]["default"], "personal");
+    assert!(parsed.pointer("/model/ofox-desktop").is_none());
+}

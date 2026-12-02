@@ -482,6 +482,16 @@ pub async fn launch_tool_cli(app: AppHandle, tool_id: String) -> Result<(), Stri
     // Codex and Claude may live in CODEX_HOME / CLAUDE_CONFIG_DIR.
     crate::agent_env::ready().await;
 
+    if tool_id == "grok" {
+        let state = app.state::<crate::store::AppState>();
+        if crate::native_tools::repair_grok_backend(&state.db)
+            .await
+            .is_err()
+        {
+            log::warn!("Could not refresh the Grok model backend before launch");
+        }
+    }
+
     // Self-heal bindings created by older Ofox versions. Gemini CLI otherwise
     // stops at its first-run auth chooser despite GEMINI_API_KEY being present.
     if tool_id == "gemini" {

@@ -20,6 +20,7 @@ pub const AGENT_DIR_VARS: &[&str] = &[
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
     "DSH_HOME",
+    "GROK_HOME",
     "GEMINI_CLI_HOME",
     "WORKBUDDY_CONFIG_DIR",
     "OPENCLAW_HOME",

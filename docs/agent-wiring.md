@@ -116,7 +116,7 @@ The tool picker supports Grok Build, MiniMax Code, Kimi Code, Oh My Pi, GitHub C
 
 | Agent | Native configuration at its default location |
 | --- | --- |
-| Grok Build | `~/.grok/config.toml`: OFox Responses model and the default model selector. |
+| Grok Build | `~/.grok/config.toml`: OFox model and default selector. Prefer the advertised Chat Completions endpoint. Responses-only models retain their native backend. Existing OFox-managed bindings are reconciled against the catalog at startup and on launch. |
 | MiniMax Code | `~/.minimax/config.yaml`: custom provider and main default model. |
 | Kimi Code | `~/.kimi-code/config.toml`: OpenAI Chat Completions provider and default alias. Legacy profiles use `~/.kimi` and the legacy provider type. |
 | Oh My Pi | `~/.omp/agent/models.yml` and `config.yml`: OFox provider and default model role. |

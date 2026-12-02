@@ -2349,6 +2349,11 @@ use their official npm packages with Node preflight. The app checks the CLI
 version before treating an installation as ready to bind. The macOS Oh My Pi
 probe and launcher also find the vendor's default binary outside the shell PATH.
 Claude Desktop and Antigravity retain their upstream installation paths.
+Grok Build loads the selected transport when its process starts. After upgrading
+an existing OFox binding, reopen the CLI to pick up the change. Automatic
+migration needs a current model catalog for the configured region and leaves
+user-edited connection fields alone. A Responses-only endpoint must supply an
+annotations array on each output text part for Grok to read its reply.
 The macOS installer bootstrap uses Apple's Command Line Tools and reports a
 timeout if the OS installation has not completed after 15 minutes. The installer
 fixtures do not substitute for live vendor downloads or a Windows client run.
