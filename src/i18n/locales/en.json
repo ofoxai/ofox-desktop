@@ -124,6 +124,7 @@
     "otherVendor": "Other"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "The response text is missing the annotations array Grok requires",
     "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",

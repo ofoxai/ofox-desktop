@@ -50,6 +50,9 @@ pub(super) struct Record {
     pub version: u32,
     pub directory: PathBuf,
     pub files: Vec<FileRecord>,
+    /// Older Grok bindings always wrote Responses regardless of the catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_backend_checked: bool,
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
@@ -491,6 +494,17 @@ pub(super) fn plan(
     existing: Option<&FileRecord>,
 ) -> Result<FileRecord, String> {
     let text = read(&path)?;
+    plan_from_text(path, format, secret, changes, existing, text)
+}
+
+pub(super) fn plan_from_text(
+    path: PathBuf,
+    format: Format,
+    secret: bool,
+    changes: Vec<(Vec<String>, Option<Value>, bool)>,
+    existing: Option<&FileRecord>,
+    text: Option<String>,
+) -> Result<FileRecord, String> {
     let before = parse(text.as_deref(), format)?;
     let mut after = before.clone();
     let mut record = existing.cloned().unwrap_or_else(|| FileRecord {
@@ -724,11 +738,32 @@ pub(super) fn unbind(
                     ));
                 }
             }
-            let exact = parse(file.original.as_deref(), file.format)? == after
-                || super::extra::is_extended(tool) && !kept_owned_field && text == file.last_text;
+            let original = parse(file.original.as_deref(), file.format)?;
+            let extended = super::extra::is_extended(tool);
+            let exact = if extended {
+                // Subsequent config writes can incorporate the user's new keys and comments
+                // into last_text. Only restore the entire backup if we can reproduce the
+                // live bytes from the original plus our owned changes alone.
+                let mut bound = original.clone();
+                for owned in &file.owned {
+                    put(&mut bound, &owned.path, owned.written.clone());
+                }
+                !kept_owned_field
+                    && render(
+                        file.original.as_deref().unwrap_or(""),
+                        file.format,
+                        &original,
+                        &bound,
+                    )? == text
+            } else {
+                original == after
+            };
             let content = if exact {
                 file.original.clone()
-            } else if after.as_object().is_some_and(|v| v.is_empty()) && file.original.is_none() {
+            } else if !extended
+                && after.as_object().is_some_and(|v| v.is_empty())
+                && file.original.is_none()
+            {
                 None
             } else {
                 Some(render(&text, file.format, &before, &after)?)

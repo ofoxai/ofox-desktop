@@ -124,6 +124,7 @@
     "otherVendor": "その他"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "応答テキストに Grok が必要とする annotations 配列がありません",
     "claudeDesktopRelaunch": "Claude Desktop を完全に終了してから開き直すと、サードパーティ接続が有効になります。",
     "title": "ストリーミング互換性",
     "checking": "ストリーミング互換性を確認中…",

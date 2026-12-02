@@ -123,6 +123,7 @@ pub(super) fn plan(
     }
     let mut record = previous.cloned().unwrap_or(Record {
         version: 1,
+        grok_backend_checked: false,
         directory: directory.into(),
         files: vec![],
     });

@@ -197,6 +197,14 @@ pub(super) fn model_allowed(tool: BindableTool, model: &FetchedModel) -> bool {
     }
 }
 
+fn grok_backend(api: &str) -> Result<&'static str, String> {
+    match api {
+        "openai-completions" => Ok("chat_completions"),
+        "openai-responses" => Ok("responses"),
+        _ => Err("Unsupported Grok model protocol".into()),
+    }
+}
+
 pub(super) fn catalog_protocol(tool: BindableTool) -> &'static str {
     if tool == ClaudeDesktop {
         "anthropic"
@@ -225,7 +233,10 @@ pub(super) fn make_plan(
             vec![
                 leaf(&["model", PROVIDER, "model"], json!(id)),
                 leaf(&["model", PROVIDER, "name"], json!(name)),
-                leaf(&["model", PROVIDER, "api_backend"], json!("responses")),
+                leaf(
+                    &["model", PROVIDER, "api_backend"],
+                    json!(grok_backend(api)?),
+                ),
                 leaf(&["model", PROVIDER, "base_url"], json!(url)),
                 leaf(&["model", PROVIDER, "api_key"], json!(key)),
                 default(&["models", "default"], json!(PROVIDER)),
@@ -397,9 +408,72 @@ pub(super) fn make_plan(
     };
     Ok(Record {
         version: 1,
+        grok_backend_checked: tool == Grok,
         directory: dir.into(),
         files,
     })
+}
+
+/// Recheck the live record after fetching the public model catalog without the bind lock.
+pub(super) fn repair_grok_backend(
+    db: &crate::database::Database,
+    catalog: &[FetchedModel],
+    apex: &str,
+) -> Result<(), String> {
+    if crate::ofox_apex::current_apex() != apex {
+        return Ok(());
+    }
+    let Some(mut record) = super::common::load(db, Grok.as_str())? else {
+        return Ok(());
+    };
+    if record.grok_backend_checked
+        || super::health(&record, Grok)?.status != super::BindingStatus::Configured
+    {
+        return Ok(());
+    }
+    let target = primary_path(Grok, &record.directory)?;
+    let file = record
+        .files
+        .iter_mut()
+        .find(|f| f.path == target)
+        .ok_or("Grok configuration path changed")?;
+    let text = read(&target)?;
+    let doc = parse(text.as_deref(), file.format)?;
+    let backend_path = path(&["model", PROVIDER, "api_backend"]);
+    let model = &doc["model"][PROVIDER];
+    if doc["models"]["default"] != PROVIDER
+        || model["api_backend"] != "responses"
+        || model["base_url"] != crate::ofox_endpoints::openai_v1_base_url()
+        || file
+            .owned
+            .iter()
+            .any(|o| o.connection && get(&doc, &o.path) != o.written.as_ref())
+        || !file
+            .owned
+            .iter()
+            .any(|o| o.path == backend_path && o.written.as_ref() == Some(&model["api_backend"]))
+    {
+        return Ok(());
+    }
+    let Some(selected) = catalog
+        .iter()
+        .find(|m| model["model"].as_str() == Some(m.id.as_str()))
+    else {
+        return Ok(());
+    };
+    let backend = grok_backend(super::model_api(Grok, selected)?)?;
+    if backend != "responses" {
+        *file = super::common::plan_from_text(
+            target,
+            file.format,
+            file.secret,
+            vec![(backend_path, Some(json!(backend)), true)],
+            Some(file),
+            text,
+        )?;
+    }
+    record.grok_backend_checked = true;
+    super::common::commit(db, Grok.as_str(), &record)
 }
 
 pub(super) fn scopes(

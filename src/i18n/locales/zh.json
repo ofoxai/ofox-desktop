@@ -124,6 +124,7 @@
     "otherVendor": "Other"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "回复的文本缺少 Grok 所需的 annotations 数组",
     "claudeDesktopRelaunch": "完全退出后重新打开 Claude Desktop，第三方连接即可生效。",
     "title": "流式兼容性",
     "checking": "正在验证流式兼容性…",

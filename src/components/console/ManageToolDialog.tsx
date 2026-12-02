@@ -1134,8 +1134,10 @@ export default function ManageToolDialog({
                             model: result.model,
                             tool: tool.label,
                             reason:
-                              result.reason ??
-                              t("modelCompatibility.incompatibleFallback"),
+                              result.reason === "output_text.annotations"
+                                ? t("modelCompatibility.grokMissingAnnotations")
+                                : (result.reason ??
+                                  t("modelCompatibility.incompatibleFallback")),
                           })}
                         </p>
                       ))

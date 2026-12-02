@@ -1188,6 +1188,9 @@ pub fn run() {
                     if !commands::ofox_apex::reconcile_tool_endpoints(&state.db).await {
                         log::warn!("[OfoxApex] startup retained tool endpoint conflicts");
                     }
+                    if crate::native_tools::repair_grok_backend(&state.db).await.is_err() {
+                        log::warn!("Grok backend migration deferred until its next launch");
+                    }
                     // The console may have checked the old endpoint before
                     // asynchronous startup reconciliation completed.
                     if let Err(error) = apex_handle.emit("ofox-prefs-updated", ()) {
