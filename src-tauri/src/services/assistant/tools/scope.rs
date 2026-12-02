@@ -187,33 +187,12 @@ pub fn sensitive_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
-
-    struct Temp(PathBuf);
-    impl Temp {
-        fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "ofox-scope-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&root).unwrap();
-            Self(root)
-        }
-    }
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use std::fs;
 
     #[test]
     fn local_scope_checks_components_and_denies_sensitive_paths_even_inside_allowed_roots() {
-        let tmp = Temp::new();
-        let home = tmp.0.join("home");
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
         fs::create_dir_all(home.join(".codex")).unwrap();
         let config = home.join(".codex");
         fs::write(config.join("config.toml"), "model='x'").unwrap();
@@ -256,8 +235,8 @@ mod tests {
 
     #[test]
     fn local_scope_exact_shell_files_do_not_grant_the_home_directory() {
-        let tmp = Temp::new();
-        let home = tmp.0.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_path_buf();
         fs::write(home.join(".zshrc"), "export PATH=...\n").unwrap();
         fs::write(home.join("other"), "private").unwrap();
         let scope = Scope::new(home.clone(), vec![], vec![home.join(".zshrc")]).unwrap();
@@ -278,8 +257,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_scope_resolves_symlink_escape_and_freezes_allowed_directory_identity() {
-        let tmp = Temp::new();
-        let home = tmp.0.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_path_buf();
         let config = home.join("config");
         fs::create_dir(&config).unwrap();
         fs::write(home.join("private"), "outside").unwrap();

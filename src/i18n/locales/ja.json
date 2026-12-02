@@ -11,6 +11,8 @@
     "notInstalled": "{{tool}} が見つかりません。インストールするか、インストール先を確認してください。"
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "コマンドラインツールのインストールが完了していません。macOS のインストーラーで完了してから再試行してください。",
+    "versionCheckFailed": "インストーラーは終了しましたが、Ofox が CLI のバージョンを確認できませんでした。インストールログを確認して再試行してください。",
     "exitCode": "インストールが完了しませんでした（終了コード {{code}}）。再試行してください",
     "nodeUpgrade": {
       "title": "{{tool}} には新しい Node.js が必要です",

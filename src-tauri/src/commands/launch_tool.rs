@@ -532,17 +532,23 @@ pub async fn launch_tool_cli(app: AppHandle, tool_id: String) -> Result<(), Stri
     };
 
     #[cfg(target_os = "macos")]
-    let managed_copilot = if tool_id == "copilot"
-        && matches!(
-            super::tool_update::probe_executable("copilot").await,
-            Err(super::tool_update::ProbeError::NotFound)
-        ) {
-        super::misc::managed_copilot().map(|(path, _)| path)
-    } else {
-        None
+    let resolved = match tool_id.as_str() {
+        "copilot"
+            if matches!(
+                super::tool_update::probe_executable("copilot").await,
+                Err(super::tool_update::ProbeError::NotFound)
+            ) =>
+        {
+            super::misc::managed_copilot().map(|(path, _)| path)
+        }
+        "omp" => super::tool_update::probe_executable("omp")
+            .await
+            .ok()
+            .map(|installation| installation.path.to_string_lossy().into_owned()),
+        _ => None,
     };
     #[cfg(target_os = "macos")]
-    let bin = managed_copilot.as_deref().unwrap_or(bin);
+    let bin = resolved.as_deref().unwrap_or(bin);
     let args = cli_args(&tool_id, bin, selection.as_deref());
 
     // `$SHELL -l -i -c "…"`：交给用户的 login shell 处理 rc 加载，

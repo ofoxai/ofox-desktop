@@ -234,7 +234,9 @@ def main() -> None:
     #    - 否则全装       →  DEFAULT_INSTALL_TOOLS + VerifyStep
     steps: list[Step] = []
     if not args.skip_env:
-        steps.extend(get_env_steps())
+        if args.tool not in {"grok", "mcode", "omp"}:
+            # These new npm routes use the user's existing registry settings.
+            steps.extend(get_env_steps(include_mirrors=args.tool not in {"kimi", "copilot"}))
     if args.node_upgrade_cmd and args.node_min:
         steps.append(
             NodeUpgradeStep(

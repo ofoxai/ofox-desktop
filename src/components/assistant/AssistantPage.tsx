@@ -476,6 +476,16 @@ function AssistantWorkspaceView({
         liveMessage,
       ]
     : messages;
+  const networkErrorInReply =
+    assistant.error === "assistant_network_error" &&
+    assistant.errorRunId &&
+    transcript.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.status === "error" &&
+        message.runId === assistant.errorRunId &&
+        message.errorCode === assistant.error,
+    );
   const transcriptScope = `${session?.id}:${bootstrap?.owner}:${bootstrap?.authorityGeneration}`;
   const liveRun = useRef<{
     scope: string;
@@ -1802,7 +1812,11 @@ function AssistantWorkspaceView({
         {assistant.error !== null && !deleteDialogOpen && !emptyTrash.open && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-3 border-b border-line bg-danger-soft px-4 py-2 text-ctl text-danger"
+            className={
+              networkErrorInReply
+                ? "sr-only"
+                : "flex items-start justify-between gap-3 border-b border-line bg-danger-soft px-4 py-2 text-ctl text-danger"
+            }
           >
             <p className="break-words">
               {t(assistantErrorKey(assistant.error))}
@@ -1812,13 +1826,15 @@ function AssistantWorkspaceView({
                 </span>
               )}
             </p>
-            <Button
-              variant="icon"
-              aria-label={t("common.close")}
-              onClick={() => assistant.setError(null)}
-            >
-              <X aria-hidden className="h-3.5 w-3.5" />
-            </Button>
+            {!networkErrorInReply && (
+              <Button
+                variant="icon"
+                aria-label={t("common.close")}
+                onClick={() => assistant.setError(null)}
+              >
+                <X aria-hidden className="h-3.5 w-3.5" />
+              </Button>
+            )}
           </div>
         )}
         {/* The drop overlay covers what the files would be added to: the

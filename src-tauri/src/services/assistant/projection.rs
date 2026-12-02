@@ -978,6 +978,29 @@ pub(super) fn project_usage<'a>(
                     safe.insert(key.into(), value.clone());
                 }
             }
+            for (field, allowed) in [
+                (
+                    "networkStage",
+                    &["before_request_write", "after_request_write", "unknown"][..],
+                ),
+                (
+                    "networkCause",
+                    &[
+                        "dns",
+                        "proxy",
+                        "tls",
+                        "connection_refused",
+                        "connection_reset",
+                        "timeout",
+                        "unreachable",
+                        "unknown",
+                    ][..],
+                ),
+            ] {
+                if let Some(value) = receipt[field].as_str().filter(|v| allowed.contains(v)) {
+                    safe.insert(field.into(), json!(value));
+                }
+            }
             safe.insert("billedCostUsd".into(), Value::Null);
             Some(Value::Object(safe))
         })

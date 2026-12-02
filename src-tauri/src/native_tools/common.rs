@@ -184,6 +184,18 @@ pub(super) fn parse(text: Option<&str>, format: Format) -> Result<Value, String>
 // Ported from Magpie internal/agent/dsh.go: preserve unmodified patch rows,
 // comments and metadata-only home overrides; normalize flow lists only when edited.
 type PatchRows = (String, Vec<(String, Value)>);
+fn inserts_managed_dsh_plugin(entries: &[Value]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry["id"].as_str(),
+            Some("llm-pi-ai" | "agent-default-model")
+        ) || (entry["group"] == true
+            && entry["config"]
+                .as_array()
+                .is_some_and(|children| inserts_managed_dsh_plugin(children)))
+    })
+}
+
 fn patch_parse(text: &str) -> Result<PatchRows, String> {
     let parsed: Value =
         serde_yaml::from_str(text).map_err(|_| "dsh patch 不是有效的 YAML 列表".to_string())?;
@@ -195,11 +207,21 @@ fn patch_parse(text: &str) -> Result<PatchRows, String> {
             .cloned()
             .ok_or_else(|| "dsh patch 必须是 YAML 列表".to_string())?
     };
+    if rows.iter().any(|row| match row.get("id") {
+        Some(id) => !id.is_string(),
+        None => !row
+            .get("insert")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| entries.iter().all(Value::is_object)),
+    }) {
+        return Err("dsh patch 条目必须有 id".into());
+    }
     if rows
         .iter()
-        .any(|row| !row.is_object() || row.get("id").and_then(Value::as_str).is_none())
+        .filter_map(|row| row["insert"].as_array())
+        .any(|entries| inserts_managed_dsh_plugin(entries))
     {
-        return Err("dsh patch 条目必须有 id".into());
+        return Err("dsh insert 与受管模型插件 ID 冲突".into());
     }
     let mut header = String::new();
     let mut blocks: Vec<String> = Vec::new();
@@ -215,6 +237,10 @@ fn patch_parse(text: &str) -> Result<PatchRows, String> {
         }
     }
     if blocks.len() != rows.len() {
+        // Flow layout must be serialized from JSON values, which cannot
+        // represent Cordis YAML tags such as !!js.
+        super::patch_yaml::validate_no_tags(text)
+            .map_err(|_| "dsh patch 含无法无损重写的 YAML 标签".to_string())?;
         blocks = rows.iter().map(yaml_row).collect::<Result<_, _>>()?;
     }
     Ok((header, blocks.into_iter().zip(rows).collect()))
@@ -444,7 +470,7 @@ pub(super) fn render(
             }
             // Drop only entries removed from the effective map. Metadata-only
             // user rows must survive edits to another plugin.
-            rows.retain(|(_, row)| after.get(row["id"].as_str().unwrap_or("")).is_some());
+            rows.retain(|(_, row)| row["id"].as_str().is_none_or(|id| after.get(id).is_some()));
             let body = rows
                 .iter()
                 .map(|(text, _)| text.as_str())

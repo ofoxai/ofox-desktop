@@ -1162,3 +1162,24 @@ it("renders saved MCP steps with local icons, unavailable reasons and third-part
   for (const image of steps.querySelectorAll("img"))
     expect(image.getAttribute("src")).not.toMatch(/^https?:/);
 });
+
+it("keeps a background connection failure out of a plain translation reply", () => {
+  render(
+    view({
+      content: "",
+      status: "error",
+      errorCode: "assistant_network_error",
+      mcpSteps: [
+        {
+          id: "unavailable:context7",
+          server: "context7",
+          tool: "",
+          reason: "unavailable",
+          status: "unavailable",
+        },
+      ],
+    }),
+  );
+  expect(screen.queryByRole("list", { name: "MCP tool steps" })).toBeNull();
+  expect(screen.queryByText(/Third-party MCP charges/)).toBeNull();
+});

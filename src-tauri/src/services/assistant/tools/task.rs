@@ -79,6 +79,16 @@ impl Task {
             })
     }
 
+    pub fn for_run(mut self, model_tools: bool, eligible: bool, replay: bool) -> Option<Self> {
+        if !model_tools || (self.access == Access::Configure && !eligible) {
+            return None;
+        }
+        if replay {
+            self.access = Access::Diagnose;
+        }
+        Some(self)
+    }
+
     pub fn allows(self, name: &str, args: &Value) -> bool {
         args["tool"].as_str() == Some(self.tool.as_str())
             && (matches!(name, "tool_status" | "diagnose_in_folder")
@@ -90,6 +100,24 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_of_repair_can_inspect_only_the_original_target() {
+        let task = Task::from_user_text("帮我诊断并修复 dsh。").unwrap();
+        let read = task.for_run(true, true, true).unwrap();
+        let args = serde_json::json!({"tool":"dsh"});
+        assert!(read.allows("tool_status", &args));
+        assert!(read.allows("diagnose_in_folder", &args));
+        assert!(!read.allows("repair_launcher", &args));
+        assert!(!read.allows("rebind_tool", &args));
+        assert!(!read.allows("tool_status", &serde_json::json!({"tool":"codex"})));
+        assert!(task
+            .for_run(true, true, false)
+            .unwrap()
+            .allows("rebind_tool", &args));
+        assert!(task.for_run(false, true, true).is_none());
+        assert!(task.for_run(true, false, true).is_none());
+    }
 
     #[test]
     fn only_direct_current_message_intent_selects_a_local_task() {

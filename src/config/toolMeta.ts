@@ -93,7 +93,8 @@ export const TOOL_META: Record<
     abbr: "Gk",
     label: "Grok Build",
     color: "bg-neutral-800",
-    projectUrl: "https://docs.grok.com/build/settings",
+    projectUrl:
+      "https://docs.grok.com/build/agents-window/help/getting-started/install",
     projectLinkLabel: "官网",
     cliBin: "grok",
   },
@@ -125,8 +126,7 @@ export const TOOL_META: Record<
     abbr: "CP",
     label: "GitHub Copilot CLI",
     color: "bg-neutral-800",
-    projectUrl:
-      "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-llm-models",
+    projectUrl: "https://docs.github.com/en/copilot/get-started/cli-quickstart",
     projectLinkLabel: "官网",
     cliBin: "copilot",
   },
@@ -214,4 +214,9 @@ export const INSTALLABLE_TOOLS: readonly string[] = [
   "hermes",
   "dsh",
   "pi",
+  "grok",
+  "mcode",
+  "kimi",
+  "omp",
+  "copilot",
 ];

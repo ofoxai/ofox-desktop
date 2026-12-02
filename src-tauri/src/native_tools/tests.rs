@@ -599,7 +599,7 @@ async fn dsh_duplicate_config_rows_comment_only_and_flow_patches() {
     let db = Database::memory().unwrap();
     let all = catalog();
     let web = h.dsh("profiles/web/cordis.patch.yml");
-    let duplicate="# Duplicate entries are full-field overlays\n- id: llm-pi-ai\n  config:\n    providers:\n      older: {baseURL: https://old.example}\n- id: llm-pi-ai\n  config: # keep my config comment\n    providers:\n      mine: # keep my provider comment\n        baseURL: https://mine.example/v1\n- id: llm-pi-ai\n  disabled: false\n";
+    let duplicate="# Duplicate entries are full-field overlays\n- insert: # keep extension\n    - id: user-extension\n      name: user-plugin\n- id: llm-pi-ai\n  config:\n    providers:\n      older: {baseURL: https://old.example}\n- id: llm-pi-ai\n  config: # keep my config comment\n    providers:\n      mine: # keep my provider comment\n        baseURL: https://mine.example/v1\n- id: llm-pi-ai\n  disabled: false\n";
     write(&web, duplicate);
     let comment = h.dsh("profiles/desktop/cordis.patch.yml");
     write(&comment, "# Your patch layer for this dsh profile.\n");
@@ -609,6 +609,9 @@ async fn dsh_duplicate_config_rows_comment_only_and_flow_patches() {
         .await
         .unwrap();
     let text = fs::read_to_string(&web).unwrap();
+    assert!(text.contains(
+        "- insert: # keep extension\n    - id: user-extension\n      name: user-plugin\n"
+    ));
     assert!(text.contains("# keep my config comment"));
     assert!(text.contains("# keep my provider comment"));
     assert!(text.contains("older: {baseURL: https://old.example}"));
@@ -1168,4 +1171,21 @@ async fn deleted_native_configs_restore_to_the_new_region_in_both_directions() {
             );
         }
     }
+}
+
+#[test]
+fn dsh_insert_cannot_shadow_a_managed_model_plugin() {
+    for inserts in [
+        "[{id: llm-pi-ai, name: custom}]",
+        "[{group: true, config: [{id: agent-default-model, name: custom}]}]",
+    ] {
+        let patch = format!("- insert: {inserts}");
+        assert!(common::parse(Some(&patch), common::Format::Patch).is_err());
+    }
+}
+
+#[test]
+fn dsh_keeps_tagged_flow_inserts_read_only_when_rendering_would_strip_tags() {
+    let patch = "[{insert: [{id: custom, config: {flag: !!js 'ctx.flag'}}]}]";
+    assert!(common::parse(Some(patch), common::Format::Patch).is_err());
 }

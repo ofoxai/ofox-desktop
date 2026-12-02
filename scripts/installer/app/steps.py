@@ -344,7 +344,7 @@ class NpmGlobalStep(Step):
     npm_pkg: str = ""       # e.g. "@anthropic-ai/claude-code"
     bin_name: str = ""      # e.g. "claude"
 
-    def check(self) -> bool:
+    def installed_path(self, *, refresh: bool = False) -> Optional[str]:
         # 用 `command -v` 而不是 `npm ls -g`——后者要全量读 npm 全局 tree，
         # 启动慢；只要 PATH 能找到 binary 就算装好（cc-switch 检测逻辑也是这个）。
         # Ofox 的启动脚本目录不算：它只转发到某个 Node 版本里的安装，那个安装可能
@@ -352,10 +352,13 @@ class NpmGlobalStep(Step):
         launchers = os.path.normpath(os.path.expanduser("~/.ofox-desktop/bin"))
         path = os.pathsep.join(
             entry
-            for entry in login_shell_path().split(os.pathsep)
+            for entry in login_shell_path(refresh=refresh).split(os.pathsep)
             if os.path.normpath(os.path.expanduser(entry)) != launchers
         )
-        return shutil.which(self.bin_name, path=path) is not None
+        return shutil.which(self.bin_name, path=path)
+
+    def check(self) -> bool:
+        return self.installed_path() is not None
 
     def terminal_command(self) -> str:
         return f"""
@@ -391,6 +394,8 @@ class CurlInstallerStep(Step):
     timeout = 300
     poll_interval = 3.0
     installer_url: str = ""
+    installer_shell = "bash"
+    installer_env = ""
     bin_name: str = ""
     # 额外的 binary 搜索路径——某些工具装到用户目录而非 PATH 里。
     bin_search_paths: list[str] = []
@@ -457,7 +462,8 @@ class CurlInstallerStep(Step):
 echo "安装 {self.bin_name}..."
 echo ""
 
-curl -fsSL {self.installer_url} | bash
+set -o pipefail
+{self.installer_env}curl -fsSL {self.installer_url} | {self.installer_shell}
 
 echo ""
 echo "{self.bin_name} 安装完成"
@@ -473,7 +479,7 @@ echo "{self.bin_name} 安装完成"
             )
         return (
             f"{self.name} 安装失败。请手动运行: "
-            f"curl -fsSL {self.installer_url} | bash"
+            f"curl -fsSL {self.installer_url} | {self.installer_shell}"
         )
 
 
@@ -626,6 +632,69 @@ echo "{self.bin_name} 安装完成"
 
 # ── 最终验证 ─────────────────────────────────────────────────────────────────
 
+class GrokBuildStep(CurlInstallerStep):
+    name = "Grok Build"
+    installer_url = "https://x.ai/cli/install.sh"
+    bin_name = "grok"
+    probe_args = [["--version"]]
+    # Upstream otherwise symlinks both grok and agent over existing PATH entries.
+    # Its own ~/.grok/bin and shell setup still work normally.
+    installer_env = 'export PATH="${GROK_BIN_DIR:-$HOME/.grok/bin}:$PATH"\n'
+
+
+class MiniMaxCodeStep(CurlInstallerStep):
+    name = "MiniMax Code"
+    installer_url = "https://filecdn.minimax.chat/public/install.sh"
+    bin_name = "mcode"
+    probe_args = [["--version"]]
+    timeout = 600
+
+
+class OhMyPiStep(CurlInstallerStep):
+    name = "Oh My Pi"
+    installer_url = "https://omp.sh/install"
+    installer_shell = "sh"
+    bin_name = "omp"
+    probe_args = [["--version"]]
+
+    def installed_path(self) -> Optional[str]:
+        active = super().installed_path()
+        if active is not None:
+            return active
+        # The vendor installer prints a PATH hint for its default location.
+        return shutil.which("omp", path=os.path.expanduser("~/.local/bin"))
+
+
+class VerifiedNpmStep(NpmGlobalStep):
+    def check(self) -> bool:
+        binary = self.installed_path(refresh=True)
+        if binary is None:
+            return False
+        try:
+            return subprocess.run(
+                [binary, "--version"],
+                env=login_shell_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                timeout=20,
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+class KimiCodeStep(VerifiedNpmStep):
+    name = "Kimi Code"
+    npm_pkg = "@moonshot-ai/kimi-code"
+    bin_name = "kimi"
+
+
+class CopilotCliStep(VerifiedNpmStep):
+    name = "GitHub Copilot CLI"
+    npm_pkg = "@github/copilot"
+    bin_name = "copilot"
+
+
 class VerifyStep(Step):
     """最终全局体检——仅在 onboarding 全装模式下执行（init.py 不传 --tool 时）。"""
 
@@ -716,10 +785,13 @@ class VerifyStep(Step):
 # 一次；后者按 --tool 单独触发或全装模式一次跑完。
 
 
-def get_env_steps() -> list[Step]:
+def get_env_steps(*, include_mirrors: bool = True) -> list[Step]:
     """公共环境层——所有 npm 工具都依赖的 nvm / Node / 镜像。Xcode CLT 由 init.sh
     在 Python 执行前就处理掉了，这里不出现。"""
-    return [NvmStep(), NodejsStep(), MirrorsStep()]
+    steps: list[Step] = [NvmStep(), NodejsStep()]
+    if include_mirrors:
+        steps.append(MirrorsStep())
+    return steps
 
 
 # tool_id → Step class 映射。**TOOL_STEPS 是单一真源**——新增工具或调整可
@@ -733,6 +805,11 @@ TOOL_STEPS: dict[str, type[Step]] = {
     "hermes":   HermesStep,
     "dsh":      DshStep,
     "pi":       PiStep,
+    "grok":     GrokBuildStep,
+    "mcode":    MiniMaxCodeStep,
+    "kimi":     KimiCodeStep,
+    "omp":      OhMyPiStep,
+    "copilot":  CopilotCliStep,
 }
 
 

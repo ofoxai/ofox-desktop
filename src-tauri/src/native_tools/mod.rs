@@ -660,6 +660,13 @@ pub(crate) fn parse_mcp_patch(text: &str) -> Result<Value, crate::error::AppErro
         if let Some(rows) = yaml.as_sequence() {
             let mut ids = std::collections::BTreeSet::new();
             for row in rows {
+                // The MCP editor only maps id-targeted rows. An insert can add
+                // another MCP plugin that the editor cannot safely reconcile.
+                if row.get("insert").is_some() {
+                    return Err(crate::error::AppError::Config(
+                        "library.mcpScopeUnsupported".into(),
+                    ));
+                }
                 if let Some(id) = row.get("id").and_then(serde_yaml::Value::as_str) {
                     if !ids.insert(id) {
                         return Err(crate::error::AppError::Config(
