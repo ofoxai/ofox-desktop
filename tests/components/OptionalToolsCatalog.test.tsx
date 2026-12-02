@@ -381,8 +381,12 @@ describe("independent tool installation catalog", () => {
   });
 
   it("catalog identities do not imply model binding or automatic installation", () => {
-    expect(INSTALL_CATALOG.find((r) => r.toolId === "omp")?.command).toContain(
-      "bun install",
+    const omp = INSTALL_CATALOG.find((r) => r.toolId === "omp");
+    expect(omp?.platformCommands?.macos?.command).toContain(
+      "https://omp.sh/install",
+    );
+    expect(omp?.platformCommands?.windows?.command).toContain(
+      "https://omp.sh/install.ps1",
     );
     expect(
       INSTALL_CATALOG.find((r) => r.toolId === "aider")?.command,

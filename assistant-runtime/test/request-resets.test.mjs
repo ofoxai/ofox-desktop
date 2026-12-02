@@ -140,6 +140,11 @@ test("a connection reset before the request was written costs nothing and is ask
   assert.equal(f.result.status, "completed", f.result.errorMessage);
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.receipts, ["not_sent", "completed"]);
+  const receipt = f.result.entries.find(
+    (entry) => entry.role === "request",
+  ).request;
+  assert.equal(receipt.networkStage, "before_request_write");
+  assert.equal(receipt.networkCause, "connection_reset");
   assert.equal(f.result.usageCoverage, "complete");
   assert.deepEqual(
     f.events.filter((e) => e.type === "retrying").map((e) => e.data.attempt),
@@ -169,6 +174,12 @@ test("a reset after the request was written is asked again, and what it may have
     "unknown",
     "completed",
   ]);
+  assert.equal(
+    f.result.entries.find(
+      (entry) => entry.role === "request" && entry.request.status === "unknown",
+    ).request.networkStage,
+    "after_request_write",
+  );
   // The receipts stay honest: one request's cost is not known.
   assert.equal(f.result.usageCoverage, "incomplete");
   // Admission and two answered requests use 32 tokens together. The

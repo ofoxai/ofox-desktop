@@ -11,6 +11,8 @@
     "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed."
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "The Command Line Tools installation did not finish. Complete it in the macOS installer, then try again.",
+    "versionCheckFailed": "The installer finished, but Ofox could not verify the CLI version. Check the installer output and try again.",
     "exitCode": "Installation did not finish (exit code {{code}}); please retry",
     "nodeUpgrade": {
       "title": "Update Node.js to install {{tool}}",

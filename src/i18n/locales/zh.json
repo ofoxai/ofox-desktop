@@ -11,6 +11,8 @@
     "notInstalled": "未找到 {{tool}}，请先安装或检查安装路径"
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "命令行工具安装未完成。请在 macOS 安装窗口中完成后重试。",
+    "versionCheckFailed": "安装器已退出，但 Ofox 无法确认 CLI 版本。请检查安装日志后重试。",
     "exitCode": "安装未完成（退出码 {{code}}），请重试",
     "nodeUpgrade": {
       "title": "安装 {{tool}} 前需要升级 Node.js",

@@ -880,16 +880,13 @@ impl AssistantHost {
         let task = super::tools::task::Task::from_user_text(
             branch.resent_text.as_deref().unwrap_or(&request.text),
         );
-        let local_task = if model.tools {
-            task.filter(|task| {
-                task.access == super::tools::task::Access::Diagnose
-                    || (super::capabilities::enabled(&record.session.capabilities)
-                        && request.retry_message_id.is_none()
-                        && request.regenerate_message_id.is_none())
-            })
-        } else {
-            None
-        };
+        let local_task = task.and_then(|task| {
+            task.for_run(
+                model.tools,
+                super::capabilities::enabled(&record.session.capabilities),
+                request.retry_message_id.is_some() || request.regenerate_message_id.is_some(),
+            )
+        });
         let local = if let Some(task) = local_task {
             match self.env.local_paths().await.and_then(local_task_paths) {
                 Ok(paths) => Some((task, paths.home, paths.skill)),

@@ -503,9 +503,11 @@ export function useAssistant(enabled: boolean) {
     >;
   }>({ identity: "", revision: 0, times: {}, models: {}, choices: {} });
   const [error, setErrorCode] = useState<AssistantError | null>(null);
+  const [errorRunId, setErrorRunId] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const setError = useCallback((value: AssistantError | null) => {
     setErrorCode(value);
+    setErrorRunId(null);
     setErrorDetail(null);
   }, []);
   const [loading, setLoading] = useState(false);
@@ -2400,6 +2402,7 @@ export function useAssistant(enabled: boolean) {
             messageQueue.pause(event.sessionId);
             endThinking(event.runId);
             showError(event.data);
+            setErrorRunId(event.runId);
             return;
           case "run_end": {
             closePreparation();
@@ -4828,6 +4831,7 @@ export function useAssistant(enabled: boolean) {
     retryAttempt,
     error,
     errorDetail,
+    errorRunId,
     setError,
     loading,
     busy,

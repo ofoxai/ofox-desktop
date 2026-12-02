@@ -10086,6 +10086,27 @@ describe("local configuration in the conversation", () => {
     expectedGeneration: 1,
   };
 
+  it("announces a failed network reply once and keeps its retry action in the transcript", async () => {
+    await openConversation();
+    const emit = await startRun();
+    const { runId } = mocks.send.mock.calls.at(-1)![0];
+    emit("message", {
+      message: {
+        id: "reply",
+        role: "assistant",
+        content: "",
+        runId,
+        createdAt: Date.now(),
+        status: "error",
+        errorCode: "assistant_network_error",
+      },
+    });
+    emit("error", { code: "assistant_network_error" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveClass("sr-only");
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
   it("has no panel or folder card above the transcript, only the composer control", async () => {
     localSession();
     await openConversation();

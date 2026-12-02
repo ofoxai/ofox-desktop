@@ -22,7 +22,7 @@ const TARGET_MARKER: &str = "# ofox-launcher-target=";
 const PATH_RECORD: &str = ".path-entries";
 /// 与 `tool_update::npm_package` 对齐：Ofox 用 npm 装的工具。
 const NPM_TOOLS: &[&str] = &[
-    "claude", "codex", "gemini", "opencode", "openclaw", "dsh", "pi",
+    "claude", "codex", "gemini", "opencode", "openclaw", "dsh", "pi", "kimi", "copilot",
 ];
 
 static LOCK: Mutex<()> = Mutex::new(());

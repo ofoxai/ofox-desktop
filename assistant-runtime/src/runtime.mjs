@@ -208,6 +208,26 @@ function beforeTunnel({ code, message }) {
   );
 }
 
+function networkCause(causes) {
+  if (causes.some(beforeTunnel)) return "proxy";
+  for (const { code } of causes) {
+    if (["ENOTFOUND", "EAI_AGAIN"].includes(code)) return "dns";
+    if (
+      code.includes("CERT") ||
+      code.startsWith("ERR_TLS_") ||
+      code.startsWith("ERR_SSL_") ||
+      code === "HOSTNAME_MISMATCH"
+    )
+      return "tls";
+    if (code === "ECONNREFUSED") return "connection_refused";
+    if (code === "ECONNRESET" || code === "UND_ERR_SOCKET")
+      return "connection_reset";
+    if (code === "ETIMEDOUT" || code.endsWith("_TIMEOUT")) return "timeout";
+    if (["ENETUNREACH", "EHOSTUNREACH"].includes(code)) return "unreachable";
+  }
+  return "unknown";
+}
+
 function networkFailure(error) {
   const causes = codedCauses(error);
   return {
@@ -216,6 +236,9 @@ function networkFailure(error) {
       (causes.length > 0 && causes.every(beforeConnecting))
     ),
     code: causes[0]?.code,
+    // Store a closed vocabulary. Exception text, endpoints and arbitrary
+    // provider error codes can contain credentials.
+    cause: networkCause(causes),
   };
 }
 
@@ -465,6 +488,10 @@ function recordRequest(
         apex: params.apex,
         modelId: target.id,
         httpStatus: outcome.responseStatus ?? null,
+        ...(outcome.network && {
+          networkCause: outcome.network.cause,
+          networkStage: outcome.network.stage,
+        }),
         requestId: outcome.requestId ?? null,
         requestIdSource: outcome.requestIdSource ?? null,
         status,
@@ -524,6 +551,11 @@ function credentialFetch({
       if (!signal.aborted) {
         outcome.network = networkFailure(error);
         if (attempt.created && !attempt.written) outcome.network.sent = false;
+        outcome.network.stage = attempt.written
+          ? "after_request_write"
+          : !outcome.network.sent
+            ? "before_request_write"
+            : "unknown";
       }
       throw error;
     }

@@ -2342,6 +2342,17 @@ app-config directory override is configured separately from the test home.
 - Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
 - Claude Desktop initially exposes compatible Claude models in 3P mode. Antigravity is scoped to `agy` started from the OFox tool catalog. Antigravity App and IDE are outside this preview.
 
+The Add Tools dialog offers one-click installation of Grok Build, MiniMax Code,
+Kimi Code, Oh My Pi and GitHub Copilot CLI when the host reports a supported
+installer. Grok, MiniMax and Oh My Pi use the vendor installers. Kimi and Copilot
+use their official npm packages with Node preflight. The app checks the CLI
+version before treating an installation as ready to bind. The macOS Oh My Pi
+probe and launcher also find the vendor's default binary outside the shell PATH.
+Claude Desktop and Antigravity retain their upstream installation paths.
+The macOS installer bootstrap uses Apple's Command Line Tools and reports a
+timeout if the OS installation has not completed after 15 minutes. The installer
+fixtures do not substitute for live vendor downloads or a Windows client run.
+
 ## Current-turn speech authorization and document receipts (#1701)
 
 Chat speech generation requires an explicitly selected speech chip or a narrow
@@ -2394,3 +2405,7 @@ headers only. If the volume or change marker cannot be verified, the app
 uses its existing in-process scan path for that source. Other providers and
 uncompressed entries do not use this disk cache. Windows native restart,
 invalidation and performance acceptance is pending.
+
+For dsh 0.2 profile diagnosis, Ofox preserves root-level plugin inserts when editing model overrides. The resource library cannot edit MCP services defined inside an insert. Retrying a local repair request allows inspection of the selected tool; a new explicit repair request is required to run another mutation.
+
+Assistant request receipts include the observed request-write stage and a bounded network failure category when a model dispatch fails before an HTTP response. Previously saved receipts have no such fields. A pre-write reset alone cannot identify which network hop closed the connection.

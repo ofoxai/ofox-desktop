@@ -50,16 +50,23 @@ const CORE_INSTALL_COMMANDS: Partial<
     "curl -fsSL https://claude.ai/install.sh | bash",
     "irm https://claude.ai/install.ps1 | iex",
   ),
-  mcode: { command: "npm install -g @minimax-ai/code", dependency: "node" },
+  grok: nativeInstaller(
+    "curl -fsSL https://x.ai/cli/install.sh | bash",
+    "irm https://x.ai/cli/install.ps1 | iex",
+  ),
+  mcode: nativeInstaller(
+    "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
+    "irm https://filecdn.minimax.chat/public/install.ps1 | iex",
+  ),
   kimi: nativeInstaller(
     "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
     "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
   ),
   copilot: { command: "npm install -g @github/copilot", dependency: "node22" },
-  omp: {
-    command: "bun install -g @oh-my-pi/pi-coding-agent",
-    dependency: "bun",
-  },
+  omp: nativeInstaller(
+    "curl -fsSL https://omp.sh/install | sh",
+    "irm https://omp.sh/install.ps1 | iex",
+  ),
   codex: { command: "npm install -g @openai/codex@latest", dependency: "node" },
   opencode: { command: "npm install -g opencode-ai", dependency: "node" },
   openclaw: nativeInstaller(

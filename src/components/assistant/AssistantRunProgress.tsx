@@ -21,7 +21,7 @@ import type { LocalPlanStep } from "./AssistantLocalConfig";
 import { LocalTaskProgress } from "./AssistantLocalConfig";
 import type { AssistantMessage, AssistantMcpStep } from "@/lib/api/assistant";
 import { cn } from "@/lib/utils";
-import { McpSteps } from "./McpSteps";
+import { McpSteps, visibleMcpSteps } from "./McpSteps";
 
 type OperationRecord = {
   id: string;
@@ -69,7 +69,7 @@ export function AssistantRunProgress({
   completedAt,
   pptxDelivered = false,
   previewPages,
-  mcpSteps = [],
+  mcpSteps: allMcpSteps = [],
   errorCode,
 }: {
   startedAt: number;
@@ -108,6 +108,7 @@ export function AssistantRunProgress({
     (count, group) => count + group.count,
     0,
   );
+  const mcpSteps = visibleMcpSteps(allMcpSteps);
   const hasExecution =
     plan.length > 0 ||
     (live &&
@@ -436,7 +437,7 @@ export function AssistantRunProgress({
               {detailMcp.length > 0 && (
                 <McpSteps
                   steps={detailMcp}
-                  showCostHint={mcpFailures.length === 0}
+                  showCostHint={!mcpFailures.some((step) => step.tool)}
                 />
               )}
               {intent && (
@@ -495,7 +496,7 @@ export function AssistantRunProgress({
             {detailMcp.length > 0 && (
               <McpSteps
                 steps={detailMcp}
-                showCostHint={mcpFailures.length === 0}
+                showCostHint={!mcpFailures.some((step) => step.tool)}
               />
             )}
           </div>
