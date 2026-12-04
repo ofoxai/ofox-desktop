@@ -16,7 +16,7 @@ use super::utils::{
     extract_text, for_each_line, parse_timestamp_to_ms, read_head_tail_lines, truncate_summary,
 };
 
-mod header_cache;
+pub(in crate::session_manager) mod header_cache;
 
 const PROVIDER_ID: &str = "codex";
 

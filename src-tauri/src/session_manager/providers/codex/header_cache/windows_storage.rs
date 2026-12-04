@@ -41,8 +41,8 @@ fn local_change_time(file: &File) -> Option<i64> {
 pub(super) fn source_stamp(path: &Path) -> Option<FileStamp> {
     let file = File::open(path).ok()?;
     let mut stamp = FileStamp::of(&file).ok()?;
-    // Only compressed Codex headers use this additional proof. Transcripts,
-    // search, usage and the general SourceStamp contract stay independent.
+    // Compressed Codex headers and metadata receipts share this proof.
+    // Transcript, search, usage, and general source stamps stay independent.
     if let Some(change) = local_change_time(&file) {
         let change = reusable_windows_change_time(change, SystemTime::now())?;
         // Older snapshots were admitted without checking the write window.
