@@ -74,3 +74,37 @@ source "$0" "$@"
                 timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mcode_installer_uses_active_sdk_if_no_override_is_set(self):
+        with tempfile.TemporaryDirectory() as home:
+            active_sdk = Path(home) / "Active Xcode SDK"
+            active_sdk.mkdir()
+            override_sdk = Path(home) / "Explicit SDK"
+            override_sdk.mkdir()
+            fixture = """
+xcrun() {
+    test "$*" = "--sdk macosx --show-sdk-path" && test -n "$FIXTURE_SDK" || return 1
+    printf '%s\n' "$FIXTURE_SDK"
+}
+curl() { printf '%s\n' 'printf "vendor SDKROOT=<%s>\\n" "${SDKROOT:-}"'; }
+"""
+            command = fixture + steps.get_tool_step("mcode").terminal_command()
+            for existing, selected, expected in (
+                (None, str(active_sdk), str(active_sdk)),
+                (str(override_sdk), str(active_sdk), str(override_sdk)),
+                (None, "", ""),
+                (None, str(Path(home) / "Missing.sdk"), ""),
+            ):
+                with self.subTest(existing=existing, selected=selected):
+                    env = {"HOME": home, "PATH": "/usr/bin:/bin", "FIXTURE_SDK": selected}
+                    if existing is not None:
+                        env["SDKROOT"] = existing
+                    result = subprocess.run(
+                        ["/bin/bash", "-e", "-c", command],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"vendor SDKROOT=<{expected}>", result.stdout)

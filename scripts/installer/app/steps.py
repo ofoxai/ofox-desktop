@@ -648,6 +648,13 @@ class MiniMaxCodeStep(CurlInstallerStep):
     bin_name = "mcode"
     probe_args = [["--version"]]
     timeout = 600
+    # If the SQLite prebuild is unavailable, node-gyp must link against the
+    # SDK from the active Apple toolchain. Respect an explicit SDK selection.
+    installer_env = """\
+if [ -z "${SDKROOT:-}" ] && sdk_path="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)" && [ -d "$sdk_path" ]; then
+    export SDKROOT="$sdk_path"
+fi
+"""
 
 
 class OhMyPiStep(CurlInstallerStep):
