@@ -2367,6 +2367,9 @@ annotations array on each output text part for Grok to read its reply.
 The macOS installer bootstrap uses Apple's Command Line Tools and reports a
 timeout if the OS installation has not completed after 15 minutes. The installer
 fixtures do not substitute for live vendor downloads or a Windows client run.
+If MiniMax Code cannot download its SQLite prebuild, the macOS installer uses
+the active Apple toolchain's SDK for the source build when `SDKROOT` is unset.
+The source build still requires a working compiler and SDK.
 
 ## Current-turn speech authorization and document receipts (#1701)
 
