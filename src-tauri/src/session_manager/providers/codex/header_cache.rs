@@ -18,6 +18,25 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
 static SCAN: Mutex<()> = Mutex::new(());
 
+#[cfg(any(windows, test))]
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+/// An NTFS ChangeTime can repeat when two writes share a clock tick. Do not
+/// admit readings from a recently changed file to either header cache.
+#[cfg(any(windows, test))]
+fn reusable_windows_change_time(change: i64, now: std::time::SystemTime) -> Option<i64> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let ticks = u64::try_from(change)
+        .ok()?
+        .checked_sub(FILETIME_UNIX_EPOCH)?;
+    let age = now
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos()
+        .checked_sub(u128::from(ticks) * 100)?;
+    (age >= Duration::from_secs(1).as_nanos()).then_some(change)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
@@ -186,13 +205,54 @@ mod tests {
         path
     }
 
+    fn write_cacheable(root: &Path, question: &str) -> PathBuf {
+        let path = write(root, question);
+        #[cfg(windows)]
+        {
+            use std::{
+                thread,
+                time::{Duration, Instant},
+            };
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !stamp(&path).is_some_and(|stamp| stamp.change_ns.is_some()) {
+                assert!(
+                    Instant::now() < deadline,
+                    "local NTFS fixture never became cacheable"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        path
+    }
+
+    #[test]
+    fn windows_timestamps_inside_the_write_window_cannot_be_used_as_proof() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let change = (FILETIME_UNIX_EPOCH + 50_000_000) as i64;
+        let changed_at = UNIX_EPOCH + Duration::from_secs(5);
+        assert_eq!(
+            reusable_windows_change_time(change, changed_at - Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(reusable_windows_change_time(change, changed_at), None);
+        assert_eq!(
+            reusable_windows_change_time(change, changed_at + Duration::from_millis(999)),
+            None
+        );
+        assert_eq!(
+            reusable_windows_change_time(change, changed_at + Duration::from_secs(1)),
+            Some(change)
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn rewriting_in_place_with_mtime_restored_invalidates_the_snapshot() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        let path = write(&root, "Question A");
+        let path = write_cacheable(&root, "Question A");
         assert_eq!(scan(&root)[0].title.as_deref(), Some("Question A"));
+        assert!(cache_path(&root).is_file());
         let before = stamp(&path).unwrap();
         assert!(before.change_ns.is_some());
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -203,11 +263,11 @@ mod tests {
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
-        let after = stamp(&path).unwrap();
+        let after = FileStamp::at(&path).unwrap();
         assert_eq!(after.size, before.size);
         assert_eq!(after.mtime_ns, before.mtime_ns);
         assert_eq!(after.physical_identity, before.physical_identity);
-        assert_ne!(after.change_ns, before.change_ns);
+        assert_ne!(stamp(&path).as_ref(), Some(&before));
 
         SCANNED.lock().unwrap().clear();
         HEADER_READS.with(|reads| reads.set(0));
@@ -220,7 +280,7 @@ mod tests {
     fn a_replaced_source_with_the_same_length_and_mtime_is_read_again() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        let path = write(&root, "Question A");
+        let path = write_cacheable(&root, "Question A");
         assert_eq!(scan(&root)[0].title.as_deref(), Some("Question A"));
         let old = std::fs::metadata(&path).unwrap();
         let replacement = write(&sandbox.home().join("replacement"), "Question B");
@@ -246,7 +306,7 @@ mod tests {
     fn cached_headers_do_not_resurrect_removed_sources_or_other_roots() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        let path = write(&root, "Question A");
+        let path = write_cacheable(&root, "Question A");
         assert_eq!(scan(&root).len(), 1);
         SCANNED.lock().unwrap().clear();
         assert!(scan(&sandbox.home().join("another-root")).is_empty());
@@ -259,7 +319,7 @@ mod tests {
     fn names_remain_live_and_invalid_snapshots_fall_back_to_native_reads() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("sessions");
-        write(&root, "Question A");
+        write_cacheable(&root, "Question A");
         assert_eq!(scan(&root)[0].title.as_deref(), Some("Question A"));
         std::fs::write(
             sandbox.home().join("session_index.jsonl"),
@@ -281,7 +341,7 @@ mod tests {
     fn an_unchanged_snapshot_is_reused_without_republishing_it() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        write(&root, "Question A");
+        write_cacheable(&root, "Question A");
         assert_eq!(scan(&root)[0].title.as_deref(), Some("Question A"));
         let path = cache_path(&root);
         let original = FileStamp::at(&path).unwrap();
@@ -298,7 +358,7 @@ mod tests {
     fn a_snapshot_without_change_evidence_cannot_seed_the_scan() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        write(&root, "Question A");
+        write_cacheable(&root, "Question A");
         scan(&root);
         let path = cache_path(&root);
         let mut saved: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -338,7 +398,7 @@ mod tests {
     fn a_cache_hard_link_is_ignored_and_preserved() {
         let sandbox = crate::test_sandbox::sandbox();
         let root = sandbox.home().join("rollouts");
-        write(&root, "Question A");
+        write_cacheable(&root, "Question A");
         assert_eq!(scan(&root).len(), 1);
         let cache = cache_path(&root);
         std::fs::remove_file(&cache).unwrap();

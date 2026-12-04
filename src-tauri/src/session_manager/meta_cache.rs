@@ -438,7 +438,7 @@ mod tests {
     const ID: &str = "11111111-2222-3333-4444-555555555555";
 
     fn claude_session(home: &Path) -> PathBuf {
-        let project = home.join(".claude/projects/-work-app");
+        let project = home.join(".claude").join("projects").join("-work-app");
         std::fs::create_dir_all(&project).unwrap();
         let path = project.join(format!("{ID}.jsonl"));
         let line = serde_json::json!({"type": "user", "sessionId": ID, "cwd": "/work/app",
@@ -472,7 +472,11 @@ mod tests {
         let sandbox = sandbox();
         let db = Database::memory().unwrap();
         let path = claude_session(sandbox.home());
-        crate::session_manager::managed::list_metadata_with(Some(&db));
+        let sessions = crate::session_manager::managed::list_metadata_with(Some(&db));
+        assert_eq!(
+            listed(&sessions, ID).meta.source_path.as_deref(),
+            path.to_str()
+        );
         {
             let conn = db.conn.lock().unwrap();
             source_cache::merge_on(

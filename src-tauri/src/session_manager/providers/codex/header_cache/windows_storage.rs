@@ -3,6 +3,7 @@ use std::io::{ErrorKind, Read};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::time::SystemTime;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -10,7 +11,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
 };
 
-use super::{FileStamp, MAX_BYTES};
+use super::{reusable_windows_change_time, FileStamp, MAX_BYTES};
 use crate::services::assistant::documents::windows_sandbox::{open_regular, publish_cache_file};
 
 fn local_change_time(file: &File) -> Option<i64> {
@@ -42,7 +43,11 @@ pub(super) fn source_stamp(path: &Path) -> Option<FileStamp> {
     let mut stamp = FileStamp::of(&file).ok()?;
     // Only compressed Codex headers use this additional proof. Transcripts,
     // search, usage and the general SourceStamp contract stay independent.
-    stamp.change_ns = local_change_time(&file).map(|time| format!("ntfs:{time}"));
+    if let Some(change) = local_change_time(&file) {
+        let change = reusable_windows_change_time(change, SystemTime::now())?;
+        // Older snapshots were admitted without checking the write window.
+        stamp.change_ns = Some(format!("ntfs-stable:{change}"));
+    }
     Some(stamp)
 }
 
