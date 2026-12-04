@@ -63,12 +63,12 @@ fn cache_path(root: &Path) -> PathBuf {
     physical.join("session-header-cache").join(name)
 }
 
-fn compressed(path: &Path) -> bool {
+pub(in crate::session_manager) fn compressed(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext == "zst" || ext == "zstd")
 }
 
-pub(super) fn stamp(path: &Path) -> Option<FileStamp> {
+pub(in crate::session_manager) fn stamp(path: &Path) -> Option<FileStamp> {
     #[cfg(windows)]
     if compressed(path) {
         return windows_storage::source_stamp(path);
@@ -249,9 +249,18 @@ mod tests {
     #[serial_test::serial]
     fn rewriting_in_place_with_mtime_restored_invalidates_the_snapshot() {
         let sandbox = crate::test_sandbox::sandbox();
+        let db = crate::database::Database::memory().unwrap();
         let root = sandbox.home().join("rollouts");
         let path = write_cacheable(&root, "Question A");
-        assert_eq!(scan(&root)[0].title.as_deref(), Some("Question A"));
+        let mut listing = scan(&root);
+        crate::session_manager::meta_cache::enrich(&mut listing, Some(&db));
+        assert_eq!(listing[0].title.as_deref(), Some("Question A"));
+        let cached_rows: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT count(*) FROM session_meta_cache WHERE source_path=?1 AND provider_id='codex'",
+            [path.to_str().unwrap()],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(cached_rows, 1);
         assert!(cache_path(&root).is_file());
         let before = stamp(&path).unwrap();
         assert!(before.change_ns.is_some());
@@ -271,8 +280,11 @@ mod tests {
 
         SCANNED.lock().unwrap().clear();
         HEADER_READS.with(|reads| reads.set(0));
-        assert_eq!(scan(&root)[0].title.as_deref(), Some("Question B"));
+        let mut listing = scan(&root);
+        assert_eq!(listing[0].title.as_deref(), Some("Question B"));
         assert_eq!(HEADER_READS.with(|reads| reads.get()), 1);
+        crate::session_manager::meta_cache::enrich(&mut listing, Some(&db));
+        assert_eq!(listing[0].title.as_deref(), Some("Question B"));
     }
 
     #[test]

@@ -2416,9 +2416,10 @@ names remain live. Removed or changed sources are not restored from cached
 rows. Cache failures fall back to native reads; private cache files reject
 symlinks and special files. This cache grants no transcript or mutation
 authority. Windows uses handle-based NTFS ChangeTime for compressed Codex
-headers only. Recently changed files bypass both header caches for one second
-because rapid writes can share a ChangeTime. Absent or unsupported change markers
-still use the existing in-process scan path. Other providers and
+headers and their database-backed titles and message counts. Recently changed
+files bypass those caches for one second because rapid writes can share a
+ChangeTime. Absent or unsupported change markers fall back to live metadata
+reads and the existing in-process header scan path. Other providers and
 uncompressed entries do not use this disk cache. Windows native restart,
 invalidation and performance acceptance is pending.
 

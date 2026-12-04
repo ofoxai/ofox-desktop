@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::providers;
-use super::providers::codex::CodexSpawns;
+use super::providers::codex::{header_cache, CodexSpawns};
 use super::source_cache::{self, map_only, present_part, MapOnly, Part, SourceStamp};
 use super::title::{titled, TitleCandidates};
 use super::SessionMeta;
@@ -43,6 +43,18 @@ pub(crate) fn stamp(path: &Path) -> Option<String> {
     serde_json::to_string(&SourceStamp::at(path).ok()?).ok()
 }
 
+fn uses_ntfs_header_stamp(provider: &str, path: &Path) -> bool {
+    cfg!(windows) && provider == "codex" && header_cache::compressed(path)
+}
+
+fn metadata_stamp(provider: &str, path: &Path) -> Option<String> {
+    if uses_ntfs_header_stamp(provider, path) {
+        let proof = header_cache::stamp(path).filter(|stamp| stamp.change_ns.is_some())?;
+        return serde_json::to_string(&proof).ok();
+    }
+    stamp(path)
+}
+
 /// Read a whole session file for its details.
 fn parse(provider: &str, path: &Path) -> Option<SessionDetails> {
     match provider {
@@ -56,7 +68,7 @@ struct File {
     provider: String,
     session_id: String,
     path: PathBuf,
-    stamp: String,
+    stamp: Option<String>,
     expected: Option<String>,
 }
 
@@ -69,10 +81,16 @@ pub(crate) fn enrich(listing: &mut [SessionMeta], db: Option<&Database>) {
         .filter(|meta| PROVIDERS.contains(&meta.provider_id.as_str()))
         .filter_map(|meta| {
             let path = PathBuf::from(meta.source_path.as_deref()?);
+            let stamp = metadata_stamp(&meta.provider_id, &path);
+            // A freshly changed or unsupported Windows rollout still provides
+            // details for this listing, but cannot read or publish a receipt.
+            if stamp.is_none() && !uses_ntfs_header_stamp(&meta.provider_id, &path) {
+                return None;
+            }
             Some(File {
                 provider: meta.provider_id.clone(),
                 session_id: meta.session_id.clone(),
-                stamp: stamp(&path)?,
+                stamp,
                 path,
                 expected: None,
             })
@@ -87,7 +105,7 @@ pub(crate) fn enrich(listing: &mut [SessionMeta], db: Option<&Database>) {
         let cell = cached.remove(key.as_ref());
         file.expected = cell.as_ref().and_then(|cell| cell.token.clone());
         match cell.and_then(|cell| cell.valid) {
-            Some((stamp, found)) if stamp == file.stamp => {
+            Some((stamp, found)) if file.stamp.as_deref() == Some(stamp.as_str()) => {
                 details.insert(file.path.clone(), found);
             }
             _ => missing.push(&*file),
@@ -397,10 +415,13 @@ fn store(db: &Database, fresh: &[(&File, SessionDetails)]) -> Result<(), AppErro
     let mut conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
     let mut first_error = None;
     for (file, found) in fresh {
+        let Some(stamp) = file.stamp.as_deref() else {
+            continue;
+        };
         let result = (|| -> Result<(), AppError> {
             let tx = conn.transaction()?;
             // A changed source cannot publish stale details after parsing.
-            if stamp(&file.path).as_deref() != Some(&file.stamp) {
+            if metadata_stamp(&file.provider, &file.path).as_deref() != Some(stamp) {
                 return Err(AppError::Database("metadata source changed; retry".into()));
             }
             source_cache::merge_on(
@@ -411,7 +432,7 @@ fn store(db: &Database, fresh: &[(&File, SessionDetails)]) -> Result<(), AppErro
                 Part::Metadata,
                 &file.expected,
                 Some(serde_json::json!({"parserVersion":PARSER_VERSION,
-                "stamp":file.stamp,"sourceStamp":serde_json::from_str::<serde_json::Value>(&file.stamp).ok(),"details":found})),
+                "stamp":stamp,"sourceStamp":serde_json::from_str::<serde_json::Value>(stamp).ok(),"details":found})),
             )?;
             tx.commit()?;
             Ok(())
