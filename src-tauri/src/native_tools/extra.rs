@@ -14,6 +14,51 @@ const PROVIDER: &str = "ofox-desktop";
 const COPILOT_MODEL: &str = "default";
 const CLAUDE_PROFILE: &str = "7f8ab401-1b57-4e39-a81a-20e8bac01979";
 const CLAUDE_CONFIG: &str = "claude_desktop_config.json";
+const CLAUDE_KEY: &str = "inferenceGatewayApiKey";
+const CLAUDE_UNVERIFIED: &str = "claude_desktop_credential_unverified";
+
+pub(super) fn claude_sealed_key(path: &[String], value: Option<&Value>) -> bool {
+    use base64::Engine;
+    path == [CLAUDE_KEY]
+        && value
+            .and_then(Value::as_str)
+            .and_then(|value| value.strip_prefix("__sealed__:v1:"))
+            .filter(|sealed| (44..=65_536).contains(&sealed.len()))
+            .and_then(|sealed| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(sealed)
+                    .ok()
+            })
+            .is_some_and(|sealed| sealed.len() >= 32)
+}
+
+pub(super) fn require_claude_credential(file: &FileRecord, doc: &Value) -> Result<(), String> {
+    if file.owned.iter().any(|field| {
+        field.path == [CLAUDE_KEY]
+            && get(doc, &field.path).is_some_and(|value| Some(value) != field.written.as_ref())
+    }) {
+        return Err(CLAUDE_UNVERIFIED.into());
+    }
+    Ok(())
+}
+
+pub(super) fn set_claude_model(record: &Record, model_id: &str) -> Result<Record, String> {
+    let mut record = record.clone();
+    let target = primary_path(ClaudeDesktop, &record.directory)?;
+    let file = record
+        .files
+        .iter_mut()
+        .find(|file| file.path == target)
+        .ok_or("The OFox Claude Desktop profile is missing")?;
+    *file = plan(
+        target,
+        file.format,
+        file.secret,
+        vec![leaf(&["inferenceModels"], json!([{"name": model_id}]))],
+        Some(file),
+    )?;
+    Ok(record)
+}
 type Change = (Vec<String>, Option<Value>, bool);
 
 pub(super) const TOOLS: [BindableTool; 6] = [Grok, Mcode, Kimi, Omp, Copilot, ClaudeDesktop];
@@ -114,6 +159,30 @@ fn claude_dirs() -> Result<(PathBuf, PathBuf), String> {
         return Err("Claude Desktop binding is available on macOS and Windows".into());
     };
     Ok((base.join("Claude"), base.join("Claude-3p")))
+}
+
+pub(super) fn claude_profile_state() -> Result<Value, String> {
+    let (normal, third_party) = claude_dirs()?;
+    let read_mode = |dir: PathBuf| {
+        let text = read(&dir.join(CLAUDE_CONFIG))?;
+        let value = parse(text.as_deref(), Format::Json)?;
+        Ok::<_, String>(value["deploymentMode"].as_str().map(str::to_owned))
+    };
+    let normal_mode = read_mode(normal)?;
+    let third_party_mode = read_mode(third_party.clone())?;
+    let mode = match (normal_mode.as_deref(), third_party_mode.as_deref()) {
+        (Some("3p"), Some("3p") | None) | (None, Some("3p")) => "thirdParty",
+        (None, None) => "unset",
+        _ => "other",
+    };
+    let meta = read(&third_party.join("configLibrary/_meta.json"))?;
+    let meta = parse(meta.as_deref(), Format::ClaudeMeta)?;
+    let active_profile = match meta["appliedId"].as_str() {
+        Some(CLAUDE_PROFILE) => "ofox",
+        Some(_) => "other",
+        None => "unset",
+    };
+    Ok(json!({"mode": mode, "activeProfile": active_profile}))
 }
 
 pub(super) fn primary_path(tool: BindableTool, dir: &Path) -> Result<PathBuf, String> {
@@ -384,7 +453,7 @@ pub(super) fn make_plan(
                         leaf(&["inferenceProvider"], json!("gateway")),
                         leaf(&["inferenceGatewayBaseUrl"], json!(url)),
                         leaf(&["inferenceGatewayAuthScheme"], json!("bearer")),
-                        leaf(&["inferenceGatewayApiKey"], json!(key)),
+                        leaf(&[CLAUDE_KEY], json!(key)),
                         leaf(&["inferenceModels"], json!([{"name":id}])),
                     ],
                     prior,

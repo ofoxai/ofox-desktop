@@ -63,6 +63,28 @@ beforeEach(async () => {
   localStorage.clear();
 });
 
+it("keeps Claude Desktop launch available while reporting an opaque credential", async () => {
+  const input = props();
+  render(
+    <BoundToolRow
+      {...input}
+      tool={{
+        ...input.tool,
+        id: "claude-desktop",
+        label: "Claude Desktop",
+        binding: {
+          ...input.tool.binding,
+          status: "credentialUnverified",
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText("凭据待核验")).toBeVisible();
+  expect(screen.queryByText("配置冲突")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "打开" }));
+  expect(input.onAction).toHaveBeenCalledWith("open", expect.anything());
+});
+
 it.each([
   ["zh", "配置"],
   ["en", "Configure"],

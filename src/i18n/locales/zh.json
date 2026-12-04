@@ -2852,6 +2852,7 @@
     "binding": {
       "missing": "绑定配置缺失",
       "modified": "配置冲突",
+      "credentialUnverified": "凭据待核验",
       "envOverride": "环境变量冲突",
       "unknown": "配置读取失败",
       "paused": "Key 已暂停"
@@ -2890,6 +2891,7 @@
       "loading": "正在检查绑定配置…",
       "missing": "绑定配置缺失。保存和测试已暂停，可主动恢复绑定。",
       "modified": "绑定配置已被修改。请检查配置冲突后再操作。",
+      "credentialUnverified": "Claude Desktop 已封装保存网关密钥。可以打开应用和切换模型。更换密钥或解绑前，请先在 Claude Desktop 核验凭据。",
       "currentProvider": "当前服务商已切换为其它服务商",
       "unknown": "无法读取绑定配置。你仍可解除绑定或稍后重试。"
     },
@@ -5756,9 +5758,29 @@
       "fullMessage": "全自动只对当前请求范围内的本地操作跳过逐项确认，例如修复启动器或 Ofox 绑定。此设置仅在当前对话中生效，重启应用后恢复为「默认」。",
       "fullConfirm": "开启全自动",
       "toolEntry": "用不了？让助手看看",
-      "toolPrompt": "帮我诊断并修复 {{tool}}。",
-      "shortcutModel": "此诊断对话使用支持工具的 {{model}}。",
-      "shortcutNeedsTools": "请选择支持工具的聊天模型来诊断这台电脑。",
+      "diagnostic": {
+        "title": "本机诊断 · {{tool}}",
+        "readOnly": "本机诊断只读",
+        "installation": "安装状态",
+        "installed": "已安装",
+        "unknown": "无法确认",
+        "binding": "绑定状态",
+        "configured": "受管配置匹配",
+        "modeLabel": "部署模式",
+        "profileLabel": "活动档案",
+        "mode": {
+          "thirdParty": "第三方（3P）",
+          "other": "其他模式",
+          "unset": "未设置"
+        },
+        "profile": {
+          "ofox": "Ofox",
+          "other": "其他档案",
+          "unset": "未选择"
+        },
+        "differences": "检测到 {{changed}} 处差异，{{missing}} 项配置缺失。",
+        "tools": "查看工具"
+      },
       "enable": "开启本机配置",
       "modes": {
         "default": "默认",
@@ -5766,7 +5788,7 @@
         "fullAuto": "全自动"
       },
       "modeNotes": {
-        "default": "修复启动器或 Ofox 绑定前询问",
+        "default": "明确请求修复本机工具时生效。写入配置前询问",
         "autoEdit": "自动执行修复，签发新密钥前询问",
         "fullAuto": "跳过每次请求范围内的本地操作确认"
       },

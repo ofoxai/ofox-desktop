@@ -22,6 +22,7 @@ import type {
   ModelSelection,
   ToolModelSnapshot,
 } from "@/lib/api/modelSelection";
+import { allowsBindingModelEdit } from "@/lib/api/ofoxBind";
 import { useModelCatalog } from "@/hooks/useModelSelection";
 import type {
   ModelProfilesController,
@@ -235,7 +236,7 @@ function ProfileTargetEditor({
         >
           {targetLabel(target, t("modelExperience.profiles.sharedCodex"))}
         </label>
-        {snapshot?.binding.status !== "configured" && (
+        {!allowsBindingModelEdit(snapshot?.binding.status) && (
           <span className="text-note text-ink-muted">
             {t("modelExperience.profiles.unavailableTarget")}
           </span>

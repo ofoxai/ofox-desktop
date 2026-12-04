@@ -954,7 +954,14 @@ function calendarContext(params) {
 // follow as standing instructions; blank ones add nothing.
 function systemPrompt(
   tools,
-  { instructions = "", calendar, skills, localEligible, modelSupportsTools },
+  {
+    instructions = "",
+    calendar,
+    skills,
+    localEligible,
+    localReadOnly,
+    modelSupportsTools,
+  },
 ) {
   const capabilities = tools.length
     ? [
@@ -974,10 +981,9 @@ function systemPrompt(
     );
   } else if (modelSupportsTools) {
     role.push(
-      "Mention local diagnostic capabilities only if the user asks you to inspect or repair a tool on their own computer. For that diagnosis request, suggest a direct request for one supported tool. Examples: 检查本机 Codex 当前模型 | Check my local Codex configuration | このパソコンの Codex の設定を確認してください。 If they already made a supported request, report that the requested local check could not be performed.",
-      "For a requested local repair, give one direct single-tool repair example: 帮我诊断并修复 Codex | Help me diagnose and fix Codex | Codex の問題を診断して修正してください。",
+      "When asked to inspect or repair a local tool, explain that local inspection was unavailable for this turn. Direct the user to the tool's diagnostic entry on the Tools page when available. Do not infer which tools are supported or suggest replacing the requested tool with a different one.",
     );
-    if (!localEligible)
+    if (!localEligible && !localReadOnly)
       role.push(
         "When offering a local repair, include [[enable_local_config]] so the user can enable repairs before sending that request.",
       );
@@ -2392,6 +2398,7 @@ export class AssistantRuntime {
         calendar: calendarContext(params),
         skills: skillPrompt(context),
         localEligible: params.localEligible === true,
+        localReadOnly: params.localReadOnly === true,
         modelSupportsTools: params.model?.tools !== false,
       };
       const roleText = systemPrompt(customTools, promptOptions);

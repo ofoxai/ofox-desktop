@@ -4,7 +4,6 @@ use crate::model_profiles::*;
 use crate::model_selection::{
     canonical_tool, ExpectedWrite, ProfileTarget, EXPECTED_WRITE, SELECTION_LOCK, TOOLS,
 };
-use crate::services::ofox_bind::status::BindingStatus;
 use crate::store::AppState;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -238,9 +237,7 @@ pub async fn model_profiles_preview(
             }
             Some("installed")
                 if !has_binding
-                    && snapshot.is_none_or(|snapshot| {
-                        snapshot.binding.status != BindingStatus::Configured
-                    }) =>
+                    && snapshot.is_none_or(|snapshot| !snapshot.binding.allows_model_edit()) =>
             {
                 item.status = PreviewStatus::Skipped;
                 item.reason = Some("modelProfiles.reasonNotBound".into());
@@ -250,7 +247,7 @@ pub async fn model_profiles_preview(
                     item.status = PreviewStatus::Skipped;
                     item.reason = Some("modelProfiles.reasonDesktopManaged".into());
                 }
-                Some(snapshot) if snapshot.binding.status != BindingStatus::Configured => {
+                Some(snapshot) if !snapshot.binding.allows_model_edit() => {
                     item.status = PreviewStatus::Blocked;
                     item.reason = Some("modelProfiles.reasonBinding".into());
                 }

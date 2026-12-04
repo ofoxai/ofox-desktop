@@ -77,6 +77,91 @@ fn catalog() -> Vec<FetchedModel> {
     ]
 }
 const KEY: &str = "sk-of-ISOLATED-NATIVE-TEST";
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+#[serial]
+async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_writes() {
+    use base64::Engine;
+
+    let home = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let tool = BindableTool::ClaudeDesktop;
+    let first = model("anthropic/claude-haiku-5.5", "/anthropic/v1/messages");
+    let second = model("anthropic/claude-sonnet-5", "/anthropic/v1/messages");
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let path = extra::primary_path(tool, &config_dir(tool).unwrap()).unwrap();
+    #[cfg(windows)]
+    assert!(path.starts_with(home.home().join("AppData").join("Local").join("Claude-3p")));
+    #[cfg(target_os = "macos")]
+    assert!(path.starts_with(home.home().join("Library/Application Support/Claude-3p")));
+    assert_eq!(
+        extra::claude_profile_state().unwrap(),
+        json!({"mode":"thirdParty","activeProfile":"ofox"})
+    );
+    let mut data = common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap();
+    let sealed = format!(
+        "__sealed__:v1:{}",
+        base64::engine::general_purpose::STANDARD.encode([42; 96])
+    );
+    let original_url = data["inferenceGatewayBaseUrl"].clone();
+    data["inferenceGatewayApiKey"] = json!(sealed);
+    data["unmanaged"] = json!(true);
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(binding_status(&db, tool).await).unwrap()["status"],
+        "credentialUnverified"
+    );
+    set_model(&db, tool, KEY, &second).await.unwrap();
+    data["inferenceModels"] = json!([{"name": second.id}]);
+    assert_eq!(
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap(),
+        data
+    );
+    let bytes = fs::read(&path).unwrap();
+    assert!(replace_key(&db, tool, KEY, "replacement").await.is_err());
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert!(reconcile_tool_endpoint(&db, tool).await.is_err());
+    assert!(unbind(&db, tool, true).await.is_err());
+    assert!(unbind(&db, tool, false).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let meta = path.with_file_name("_meta.json");
+    let registry = fs::read(&meta).unwrap();
+    fs::remove_file(&meta).unwrap();
+    let incomplete = binding_status(&db, tool).await;
+    assert_eq!(incomplete.status, BindingStatus::Modified);
+    assert!(!incomplete.missing_files.is_empty());
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(&meta, registry).unwrap();
+
+    data["inferenceGatewayBaseUrl"] = json!("https://fixture.invalid");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Modified
+    );
+    data["inferenceGatewayBaseUrl"] = original_url;
+    data["inferenceGatewayApiKey"] = json!("__sealed__:v1:broken");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Modified
+    );
+    data.as_object_mut()
+        .unwrap()
+        .remove("inferenceGatewayApiKey");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Missing
+    );
+}
+
 const PROFILE:&str="# Your patch layer for this dsh profile.\n- id: llm-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    thinking: enabled\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      mine:\n        displayName: Mine\n        apiKeyEnv: MINE_API_KEY\n        api: openai-completions\n        baseURL: https://mine.example/v1\n        models:\n          - id: m1\n";
 
 #[test]

@@ -41,6 +41,11 @@ function summary(
     return { text: t("modelExperience.pausedShort"), warn: true };
   if (binding.status === "unknown")
     return { text: t("tray.readFailed"), warn: true };
+  if (binding.status === "credentialUnverified")
+    return {
+      text: t("toolLifecycle.binding.credentialUnverified"),
+      faint: true,
+    };
   if (binding.status !== "configured")
     return { text: t(`toolLifecycle.binding.${binding.status}`), warn: true };
   if (selection.kind === "models")

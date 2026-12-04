@@ -49,6 +49,7 @@ import {
 import { readBoundTools, unbindTool } from "@/lib/bindTools";
 import {
   ofoxBindApi,
+  allowsBindingModelEdit,
   type ToolBindingStatus,
   type UnbindReport,
 } from "@/lib/api/ofoxBind";
@@ -260,7 +261,10 @@ export default function ManageToolDialog({
   const [workBuddyTestLoading, setWorkBuddyTestLoading] = useState(false);
   const workBuddyTestRequest = useRef(0);
   const configurationReady = bindingStatus?.status === "configured";
-  const modelWritable = configurationReady && editSnapshot?.canWrite !== false;
+  const credentialUnverified = bindingStatus?.status === "credentialUnverified";
+  const modelWritable =
+    allowsBindingModelEdit(bindingStatus?.status) &&
+    editSnapshot?.canWrite !== false;
   const operationBusy =
     saving || restoring || unbindLoading || pingLoading || workBuddyTestLoading;
 
@@ -759,6 +763,7 @@ export default function ManageToolDialog({
   const compatibilityReady =
     multiModel ||
     codexModels ||
+    credentialUnverified ||
     (!compatibilityLoading &&
       !hasIncompatible &&
       (!draftModel ||
@@ -919,7 +924,11 @@ export default function ManageToolDialog({
                     <code key={field} className="block break-all text-[11px]">
                       {field === "current-provider"
                         ? t("toolLifecycle.configuration.currentProvider")
-                        : field}
+                        : field === "claude-credential-unverified"
+                          ? t(
+                              "toolLifecycle.configuration.credentialUnverified",
+                            )
+                          : field}
                     </code>
                   ))}
                   {bindingStatus?.status === "missing" && (
@@ -1371,7 +1380,7 @@ export default function ManageToolDialog({
                     variant="secondary"
                     size="sm"
                     onClick={handleUnbind}
-                    disabled={operationBusy}
+                    disabled={operationBusy || credentialUnverified}
                   >
                     {unbindLoading && (
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />

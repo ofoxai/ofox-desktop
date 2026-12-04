@@ -51,6 +51,7 @@ import {
   LocalApprovalCard,
   LocalChangesLine,
   PermissionControl,
+  LocalDiagnosticCard,
 } from "./AssistantLocalConfig";
 import { MediaBlock } from "./MediaBlock";
 import { VideoBlock } from "./VideoBlock";
@@ -246,7 +247,7 @@ function AssistantWorkspaceView({
     if (
       !entry ||
       !interactionActive ||
-      !assistant.bootstrap ||
+      !assistant.bootstrap?.owner ||
       assistant.busy ||
       assistant.loading ||
       localEntryPending.current === entry.request
@@ -254,26 +255,19 @@ function AssistantWorkspaceView({
       return;
     localEntryPending.current = entry.request;
     void assistant
-      .startLocalConfig(t("assistant.local.toolPrompt", { tool: entry.tool }))
-      .then((result) => {
-        if (!result) return;
+      .createLocalDiagnostic(entry.tool, i18n.resolvedLanguage)
+      .then(() => {
         shell?.consumeAssistantLocation(entry.request);
-        if (result.modelName)
-          toast(
-            t("assistant.local.shortcutModel", { model: result.modelName }),
-          );
-        if (result.needsToolModel)
-          toast.warning(t("assistant.local.shortcutNeedsTools"));
       });
   }, [
     entry,
     interactionActive,
-    assistant.bootstrap,
+    assistant.bootstrap?.owner,
     assistant.busy,
     assistant.loading,
-    assistant.startLocalConfig,
+    assistant.createLocalDiagnostic,
     shell,
-    t,
+    i18n.resolvedLanguage,
   ]);
   const { detail, bootstrap, run, busy } = assistant;
   const [audioDialog, setAudioDialog] =
@@ -356,6 +350,7 @@ function AssistantWorkspaceView({
   const focusStarter = useRef(false);
   const focusSoon = usePendingFocus();
   const session = detail?.session;
+  const diagnostic = session?.localDiagnostic;
   const available = Boolean(
     bootstrap?.runtime.available &&
     bootstrap.models.length > 0 &&
@@ -521,7 +516,7 @@ function AssistantWorkspaceView({
       { ...liveMessage, runId: liveRunId },
     ]);
   }, [turns, liveMessage, liveRunId]);
-  const emptyTranscript = !messages.length && !assistant.stream;
+  const emptyTranscript = !messages.length && !assistant.stream && !diagnostic;
   // The newest reply keeps its actions in view; only a reply has them there.
   const newest =
     assistant.stream?.role === "assistant"
@@ -1354,7 +1349,10 @@ function AssistantWorkspaceView({
     return (
       <AssistantMessageView
         onEnableLocal={
-          !assistant.localConfig && !settingsLocked && !assistant.run
+          !diagnostic &&
+          !assistant.localConfig &&
+          !settingsLocked &&
+          !assistant.run
             ? () => void assistant.setLocalConfig(true)
             : undefined
         }
@@ -1935,6 +1933,14 @@ function AssistantWorkspaceView({
                         wide ? column : "max-w-[760px]",
                       )}
                     >
+                      {diagnostic && (
+                        <LocalDiagnosticCard
+                          report={diagnostic}
+                          onOpenTools={
+                            shell ? () => shell.setActive("tools") : undefined
+                          }
+                        />
+                      )}
                       {transcriptGroups.map((group) =>
                         group.length === 1 ? (
                           renderMessage(group[0])
@@ -2370,14 +2376,23 @@ function AssistantWorkspaceView({
                             {searchNote}
                           </span>
                         )}
-                        {composerModel?.tools !== false && (
-                          <PermissionControl
-                            key={`${assistant.selectedId ?? "new"}:${bootstrap?.authorityGeneration ?? 0}`}
-                            mode={assistant.localMode}
-                            disabled={settingsLocked || !!assistant.run}
-                            onMode={assistant.setLocalPermission}
-                          />
+                        {diagnostic && (
+                          <span className="px-2 text-ctl text-ink-muted">
+                            {t("assistant.local.diagnostic.readOnly")}
+                          </span>
                         )}
+                        {!diagnostic &&
+                          composerModel &&
+                          composerModel.tools !== false &&
+                          (assistant.localConfig ||
+                            (!session && localDefinition)) && (
+                            <PermissionControl
+                              key={`${assistant.selectedId ?? "new"}:${bootstrap?.authorityGeneration ?? 0}`}
+                              mode={assistant.localMode}
+                              disabled={settingsLocked || !!assistant.run}
+                              onMode={assistant.setLocalPermission}
+                            />
+                          )}
                         {/* A reply under way goes on as it began: the choice is
                       for the next message. */}
                         {

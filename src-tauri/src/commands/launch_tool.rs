@@ -20,6 +20,9 @@ use tauri::{AppHandle, Manager};
 use crate::app_config::AppType;
 use crate::commands::misc::launch_terminal_running_with_env;
 
+#[cfg(any(windows, test))]
+mod claude_windows;
+
 #[derive(Default)]
 struct CliSystemProxy {
     http: Option<String>,
@@ -699,9 +702,9 @@ pub async fn launch_tool(app: AppHandle, tool_id: String) -> Result<(), String> 
 /// Return the native launch target rather than inferring installation from config.
 pub(crate) async fn claude_desktop_target(
 ) -> Result<Option<(std::path::PathBuf, Option<String>)>, String> {
-    use std::path::PathBuf;
     #[cfg(target_os = "macos")]
     {
+        use std::path::PathBuf;
         let user = crate::config::get_home_dir().join("Applications/Claude.app");
         for path in [user, PathBuf::from("/Applications/Claude.app")] {
             if !path
@@ -724,59 +727,8 @@ pub(crate) async fn claude_desktop_target(
         }
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let result = tokio::task::spawn_blocking(|| {
-            let output = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", r#"
-                  $ErrorActionPreference = 'Stop'
-                  $app = Get-StartApps | Where-Object { $_.Name -eq 'Claude' -and $_.AppID -like '*!*' } | Select-Object -First 1
-                  if ($app) {
-                      $family = ($app.AppID -split '!')[0]
-                      $pkg = Get-AppxPackage | Where-Object PackageFamilyName -eq $family | Select-Object -First 1
-                      Write-Output ('shell:AppsFolder\' + $app.AppID)
-                      if ($pkg) { Write-Output $pkg.Version }
-                  }
-                "#])
-                .creation_flags(0x08000000)
-                .output()
-                .map_err(|_| "Cannot inspect Windows Start apps")?;
-            if !output.status.success() {
-                return Err("Cannot inspect Windows Start apps");
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut lines = stdout.lines().map(str::trim).filter(|line| !line.is_empty());
-            Ok(lines.next().map(|target| (PathBuf::from(target), lines.next().map(str::to_string))))
-        }).await.map_err(|_| "Cannot inspect Claude Desktop")??;
-        if result.is_some() {
-            return Ok(result);
-        }
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::config::get_home_dir().join("AppData/Local"));
-        let install = base.join("AnthropicClaude");
-        if let Ok(entries) = std::fs::read_dir(install) {
-            let candidate = entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().ok()?;
-                    let version: Vec<u64> = name
-                        .strip_prefix("app-")?
-                        .split('.')
-                        .map(str::parse)
-                        .collect::<Result<_, _>>()
-                        .ok()?;
-                    let exe = entry.path().join("claude.exe");
-                    exe.is_file().then_some((version, exe, name))
-                })
-                .max_by(|a, b| a.0.cmp(&b.0));
-            if let Some((_, exe, version)) = candidate {
-                return Ok(Some((exe, Some(version.trim_start_matches("app-").into()))));
-            }
-        }
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = PathBuf::new();
+    return claude_windows::target().await;
+    #[cfg(not(windows))]
     Ok(None)
 }
 
