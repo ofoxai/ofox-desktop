@@ -214,7 +214,7 @@ mod tests {
                 time::{Duration, Instant},
             };
             let deadline = Instant::now() + Duration::from_secs(4);
-            while !stamp(&path).is_some_and(|stamp| stamp.change_ns.is_some()) {
+            while stamp(&path).is_none_or(|stamp| stamp.change_ns.is_none()) {
                 assert!(
                     Instant::now() < deadline,
                     "local NTFS fixture never became cacheable"
