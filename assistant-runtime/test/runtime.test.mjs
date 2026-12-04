@@ -2025,12 +2025,19 @@ async function systemPreamble(t, extra) {
   return preamble;
 }
 
-test("a repair suggestion offers enablement only while repairs are unavailable", async (t) => {
-  for (const localEligible of [false, true]) {
-    const prompt = await systemPreamble(t, { localEligible });
-    assert.match(prompt, /Check my local Codex configuration/);
-    assert.match(prompt, /Help me diagnose and fix Codex/);
-    assert.equal(prompt.includes("[[enable_local_config]]"), !localEligible);
+test("diagnostic guidance uses the Tools entry without misidentifying a supported tool", async (t) => {
+  for (const [localEligible, localReadOnly] of [
+    [false, false],
+    [true, false],
+    [false, true],
+  ]) {
+    const prompt = await systemPreamble(t, { localEligible, localReadOnly });
+    assert.match(prompt, /tool's diagnostic entry on the Tools page/);
+    assert.doesNotMatch(prompt, /Codex/);
+    assert.equal(
+      prompt.includes("[[enable_local_config]]"),
+      !localEligible && !localReadOnly,
+    );
   }
 });
 

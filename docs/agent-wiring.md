@@ -121,6 +121,10 @@ The tool picker supports Grok Build, MiniMax Code, Kimi Code, Oh My Pi, GitHub C
 | Kimi Code | `~/.kimi-code/config.toml`: OpenAI Chat Completions provider and default alias. Legacy profiles use `~/.kimi` and the legacy provider type. |
 | Oh My Pi | `~/.omp/agent/models.yml` and `config.yml`: OFox provider and default model role. |
 | Copilot CLI | `~/.copilot/providers.json` and `settings.json`: BYOK provider, wire model and default selector for new sessions. |
-| Claude Desktop | Local `Claude` and `Claude-3p` application directories: deployment mode, OFox gateway profile and active profile entry. OFox connects directly over Anthropic Messages. Fully quit and reopen Claude Desktop after a change. |
+| Claude Desktop | Local `Claude` and `Claude-3p` application directories: deployment mode, OFox gateway profile and active profile entry. A vendor-sealed credential can be reported as unverified while the app remains launchable. Model-only writes preserve the sealed value. Credential changes and automatic cleanup require a matching managed credential. Fully quit and reopen Claude Desktop after a change. |
 
 Antigravity CLI appears in the installation catalog after `agy` is detected. Open with OFox launches it with a separate settings directory and passes the current regional Gemini endpoint and OFox key to that session. The key is delivered from a one-time loopback listener and does not go into the launcher or the profile. Starting `agy` elsewhere uses its own configuration.
+
+The Tools page opens a read-only diagnostic conversation using the detected tool ID. It saves the local results without a model request. Saved results contain the installation and binding status, version, and counts of differences. Claude Desktop also reports the detected deployment mode and whether the active profile is OFox's. Repair permissions apply only to explicit supported repair requests in an eligible conversation.
+
+Windows uses the same Claude Desktop installation probe for the Tools page, launcher and assistant. A detected Start app remains launchable when its package version is unavailable. An empty or failed Start-app lookup falls back to the newest versioned EXE under `%LOCALAPPDATA%\AnthropicClaude`. If neither source confirms an installation and either source was unreadable, the probe reports an unknown installation status.

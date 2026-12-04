@@ -274,7 +274,14 @@ export default function BoundToolRow({
             </Button>
           )}
           {stateKey && (
-            <span className="inline-flex h-5 flex-none items-center whitespace-nowrap rounded-full bg-warn-soft px-2 text-note font-medium text-warn">
+            <span
+              className={cn(
+                "inline-flex h-5 flex-none items-center whitespace-nowrap rounded-full px-2 text-note font-medium",
+                stateKey === "binding.credentialUnverified"
+                  ? "bg-card-2 text-ink-muted"
+                  : "bg-warn-soft text-warn",
+              )}
+            >
               {t(`toolLifecycle.${stateKey}`)}
             </span>
           )}

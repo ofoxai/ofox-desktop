@@ -11,6 +11,7 @@ import {
   useSaveModelSelection,
 } from "@/hooks/useModelSelection";
 import type { ToolModelSnapshot } from "@/lib/api/modelSelection";
+import { allowsBindingModelEdit } from "@/lib/api/ofoxBind";
 import { cn } from "@/lib/utils";
 
 interface QuickModelPickerProps {
@@ -84,7 +85,7 @@ export function QuickModelPicker({
   const catalog = useModelCatalog(
     toolId,
     !!snapshot &&
-      snapshot.binding.status === "configured" &&
+      allowsBindingModelEdit(snapshot.binding.status) &&
       snapshot.canWrite !== false &&
       !disabled,
   );
@@ -98,7 +99,7 @@ export function QuickModelPicker({
   const multi = snapshot?.managedSelection.kind === "models";
   const writable =
     !!snapshot &&
-    snapshot.binding.status === "configured" &&
+    allowsBindingModelEdit(snapshot.binding.status) &&
     snapshot.canWrite !== false &&
     !disabled;
   const selection = snapshot?.managedSelection;

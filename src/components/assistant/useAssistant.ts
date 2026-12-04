@@ -3416,45 +3416,22 @@ export function useAssistant(enabled: boolean) {
     }
   }, [busy, loading, showError]);
 
-  const startLocalConfig = useCallback(
-    async (prompt: string) => {
+  const createLocalDiagnostic = useCallback(
+    async (tool: string, uiLanguage?: string) => {
       if (busy || loading || transferInFlight.current) return false;
       const generation = epoch.current;
-      const catalog = bootstrapRef.current;
-      const identity = requireIdentity(catalog);
-      const { models = [], localConfigDefinition } = catalog ?? {};
-      const preferred = models.find(({ id }) => id === newModelId);
-      const nonChat = (preferred?.kind ?? "chat") !== "chat";
-      const needsTools = nonChat || preferred?.tools === false;
-      const compatible = needsTools
-        ? models.filter(
-            (model) =>
-              (model.kind ?? "chat") === "chat" && model.tools !== false,
-          )
-        : [];
-      const alternative =
-        compatible.find(
-          ({ id }) => id === localConfigDefinition?.recommendedModel,
-        ) ?? compatible[0];
-      if (nonChat && !alternative) return { needsToolModel: true };
+      const selection = selectionSequence.current;
       try {
-        const session = await assistantApi.createSession({
-          modelId: alternative?.id ?? (newModelId || undefined),
-          webSearch: false,
-          capabilities: [{ id: "local_config", version: 1 }],
-        });
-        await assistantApi.updateSession({
-          sessionId: session.id,
-          draft: prompt,
-          ...identity,
+        const session = await assistantApi.createLocalDiagnostic({
+          tool,
+          uiLanguage,
+          modelId: newModelId || undefined,
+          ...requireIdentity(bootstrapRef.current),
         });
         if (generation !== epoch.current) return false;
-        drafts.current.set(session.id, prompt);
-        select(session.id);
-        return {
-          modelName: alternative?.name,
-          needsToolModel: needsTools && !alternative,
-        };
+        if (selection === selectionSequence.current) select(session.id);
+        void refreshSessionsRef.current(generation);
+        return true;
       } catch (reason) {
         if (generation === epoch.current) showError(reason);
         return false;
@@ -4743,7 +4720,7 @@ export function useAssistant(enabled: boolean) {
     chooseWebSearch,
     localConfig,
     setLocalConfig,
-    startLocalConfig,
+    createLocalDiagnostic,
     localMode: selectedId ? (localModes[selectedId] ?? "default") : "default",
     localApprovals: localApprovals.map((e) => e.data),
     localChanges,

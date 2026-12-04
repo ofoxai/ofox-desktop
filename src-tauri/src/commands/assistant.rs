@@ -112,6 +112,14 @@ pub async fn assistant_create_session(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_create_local_diagnostic(
+    host: Host<'_>,
+    request: crate::services::assistant::types::LocalDiagnosticRequest,
+) -> Result<Session, String> {
+    host.inner().create_local_diagnostic(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn assistant_get_session(host: Host<'_>, session_id: String) -> Result<Detail, String> {
     host.get_session(&session_id).await
 }
@@ -608,6 +616,12 @@ impl Environment for AssistantEnvironment {
     ) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             let state = self.app.state::<crate::store::AppState>();
+            if tool == crate::app_config::BindableTool::ClaudeDesktop {
+                return Ok(crate::native_tools::claude_diagnostic_status(&state.db).await);
+            }
+            if tool == crate::app_config::BindableTool::Agy {
+                return Ok(serde_json::json!({"status":"unknown"}));
+            }
             let status = if crate::app_config::BindableTool::native(tool.as_str()).is_some() {
                 crate::native_tools::binding_status(&state.db, tool).await
             } else if tool == crate::app_config::BindableTool::WorkBuddy {
@@ -626,6 +640,12 @@ impl Environment for AssistantEnvironment {
                 .await
             };
             serde_json::to_value(status).map_err(|_| "assistant_local_unavailable".into())
+        })
+    }
+    fn inspect_local_tool(&self, tool: crate::app_config::BindableTool) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let home = crate::config::get_home_dir();
+            crate::services::assistant::tools::diagnostics::probe(tool, &home, &home).await
         })
     }
     fn local_key_cached(&self, tool: crate::app_config::BindableTool) -> bool {

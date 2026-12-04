@@ -1,5 +1,8 @@
 use super::{files, scope::Scope};
-use crate::{app_config::BindableTool, commands::tool_update};
+use crate::{
+    app_config::BindableTool, commands::tool_update, services::ofox_bind::status::BindingStatus,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -60,6 +63,26 @@ pub async fn probe(tool: BindableTool, folder: &Path, home: &Path) -> Value {
 
 async fn probe_once(tool: BindableTool, folder: &Path, home: &Path) -> Value {
     let name = tool.as_str();
+    let desktop = match tool {
+        BindableTool::ClaudeDesktop => Some(crate::commands::claude_desktop_target().await),
+        BindableTool::WorkBuddy => Some(
+            crate::commands::find_workbuddy_app()
+                .await
+                .map(|app| app.map(|app| (app.path, app.version))),
+        ),
+        _ => None,
+    };
+    if let Some(desktop) = desktop {
+        return match desktop {
+            Ok(Some((path, version))) => {
+                json!({"tool":name,"installed":true,"path":path,"version":version,"verified":version.is_some()})
+            }
+            Ok(None) => json!({"tool":name,"installed":false,"verified":false}),
+            Err(_) => {
+                json!({"tool":name,"installed":null,"verified":false,"error":"assistant_local_unavailable"})
+            }
+        };
+    }
     match tool_update::probe_executable_in(name, folder).await {
         Ok(install) => {
             let node_manager =
@@ -86,9 +109,132 @@ async fn probe_once(tool: BindableTool, folder: &Path, home: &Path) -> Value {
     }
 }
 
+/// Persist only the diagnosis, without the live paths, file excerpts, or credentials.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDiagnostic {
+    pub tool: BindableTool,
+    pub checked_at: i64,
+    pub installed: Option<bool>,
+    #[serde(default, deserialize_with = "read_diagnostic_version")]
+    pub version: Option<String>,
+    pub binding: BindingStatus,
+    pub changed_count: usize,
+    pub missing_count: usize,
+    pub claude_profile: Option<ClaudeProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeProfile {
+    pub mode: ClaudeMode,
+    pub active_profile: ClaudeProfileSelection,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeMode {
+    ThirdParty,
+    Other,
+    Unset,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeProfileSelection {
+    Ofox,
+    Other,
+    Unset,
+}
+
+fn diagnostic_version(text: &str) -> Option<String> {
+    for token in text.split_ascii_whitespace() {
+        let token = token.trim_end_matches('.').trim_start_matches('v');
+        let (core, qualifier) = token.split_once('-').unwrap_or((token, ""));
+        let segments = core.split('.').collect::<Vec<_>>();
+        if !(2..=4).contains(&segments.len())
+            || !segments.iter().all(|part| {
+                (1..=6).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
+            })
+        {
+            continue;
+        }
+        let valid_qualifier = ["rc", "beta", "alpha"].iter().any(|prefix| {
+            qualifier.strip_prefix(prefix).is_some_and(|tail| {
+                tail.is_empty()
+                    || tail.strip_prefix('.').is_some_and(|number| {
+                        (1..=4).contains(&number.len())
+                            && number.bytes().all(|c| c.is_ascii_digit())
+                    })
+            })
+        });
+        return if valid_qualifier {
+            Some(token.to_owned())
+        } else {
+            Some(core.to_owned())
+        };
+    }
+    None
+}
+
+fn read_diagnostic_version<'de, D>(input: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(input)?
+        .as_deref()
+        .and_then(diagnostic_version))
+}
+
+impl LocalDiagnostic {
+    pub(in crate::services::assistant) fn from_observations(
+        tool: BindableTool,
+        checked_at: i64,
+        installation: &Value,
+        binding: &Value,
+    ) -> Self {
+        let count = |key: &str| binding[key].as_array().map_or(0, Vec::len);
+        let version = installation["version"]
+            .as_str()
+            .and_then(diagnostic_version);
+        Self {
+            tool,
+            checked_at,
+            installed: installation["installed"].as_bool(),
+            version,
+            binding: serde_json::from_value(binding["status"].clone())
+                .unwrap_or(BindingStatus::Unknown),
+            changed_count: count("modifiedFields"),
+            missing_count: count("missingFiles"),
+            claude_profile: serde_json::from_value(binding["claudeProfile"].clone()).ok(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_history_contains_status_and_counts_without_paths_or_credentials() {
+        let report = LocalDiagnostic::from_observations(
+            BindableTool::ClaudeDesktop,
+            1,
+            &json!({"installed":true,"version":"6.28899.6","path":"/private/local"}),
+            &json!({
+                "status":"credentialUnverified",
+                "message":"test-opaque-secret",
+                "modifiedFields":["/private/local · inferenceGatewayApiKey"],
+                "missingFiles":[],
+                "claudeProfile":{"mode":"thirdParty","activeProfile":"ofox"}
+            }),
+        );
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["version"], "6.28899.6");
+        assert_eq!(value["binding"], "credentialUnverified");
+        assert_eq!(value["changedCount"], 1);
+        assert!(!value.to_string().contains("/private"));
+        assert!(!value.to_string().contains("test-opaque-secret"));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn a_probe_timeout_in_a_protected_folder_points_at_the_macos_permission_prompt() {

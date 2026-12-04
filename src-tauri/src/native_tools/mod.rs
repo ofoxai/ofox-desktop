@@ -156,8 +156,8 @@ fn require_current_key(record: &Record, key: &str) -> Result<(), String> {
 }
 
 fn health(record: &Record, tool: BindableTool) -> Result<ToolBindingStatus, String> {
-    let mut status = common::status(record, &config_dir(tool)?)?;
-    if status.status == BindingStatus::Configured {
+    let mut status = common::status(record, &config_dir(tool)?, tool)?;
+    if status.allows_model_edit() {
         let selected = match tool {
             BindableTool::Pi => pi::scopes(record),
             BindableTool::Dsh => dsh::scopes(record),
@@ -177,6 +177,21 @@ pub(crate) async fn binding_status(db: &Database, tool: BindableTool) -> ToolBin
         .and_then(|r| r.ok_or_else(|| "尚未绑定".to_string()))
         .and_then(|r| health(&r, tool))
         .unwrap_or_else(|_| ToolBindingStatus::unknown())
+}
+
+pub(crate) async fn claude_diagnostic_status(db: &Database) -> Value {
+    let _guard = BIND_LOCK.lock().await;
+    let tool = BindableTool::ClaudeDesktop;
+    let binding = common::load(db, tool.as_str())
+        .ok()
+        .flatten()
+        .and_then(|record| health(&record, tool).ok())
+        .unwrap_or_else(ToolBindingStatus::unknown);
+    let mut result = json!(binding);
+    if let Ok(profile) = extra::claude_profile_state() {
+        result["claudeProfile"] = profile;
+    }
+    result
 }
 pub(crate) async fn is_bound(db: &Database, tool: BindableTool) -> bool {
     let _guard = BIND_LOCK.lock().await;
@@ -320,18 +335,25 @@ pub(crate) async fn set_model(
     let _guard = BIND_LOCK.lock().await;
     crate::model_selection::check_write_revision(db, tool.as_str())?;
     let record = require_record(db, tool)?;
-    if health(&record, tool)?.status != BindingStatus::Configured {
+    let previous = (tool == BindableTool::ClaudeDesktop)
+        .then(|| common::revision(&record))
+        .transpose()?;
+    if !health(&record, tool)?.allows_model_edit() {
         return Err("接入配置已改变，请先检查或恢复绑定".into());
     }
     require_current_key(&record, key)?;
     let next = match tool {
+        BindableTool::ClaudeDesktop => {
+            model_api(tool, model)?;
+            extra::set_claude_model(&record, &model.id)?
+        }
         BindableTool::Pi => pi::set_model(&record, key, model)?,
         BindableTool::Dsh => {
             dsh::set_models(&record, key, &[], std::slice::from_ref(model), Some(model))?
         }
         _ => extra::make_plan(tool, &record.directory, key, model, Some(&record))?,
     };
-    common::commit(db, tool.as_str(), &next)?;
+    common::commit_checked(db, tool.as_str(), &next, previous.as_ref())?;
     snapshot_unlocked(db, tool)
 }
 
@@ -394,19 +416,24 @@ pub(crate) async fn restore_missing(
         return Err("配置未缺失或已被用户修改".into());
     }
     for file in &mut record.files {
-        let current = common::parse(common::read(&file.path)?.as_deref(), file.format)?;
+        let text = common::read(&file.path)?;
+        let current = common::parse(text.as_deref(), file.format)?;
+        if tool == BindableTool::ClaudeDesktop {
+            extra::require_claude_credential(file, &current)?;
+        }
         let changes = file
             .owned
             .iter()
             .filter(|owned| common::get(&current, &owned.path).is_none())
             .map(|owned| (owned.path.clone(), owned.written.clone(), owned.connection))
             .collect();
-        *file = common::plan(
+        *file = common::plan_from_text(
             file.path.clone(),
             file.format,
             file.secret,
             changes,
             Some(file),
+            text,
         )?;
     }
     replace_record_key(&mut record, key, true)?;

@@ -171,8 +171,9 @@ test("the Fizzy question answers in one request with a previously enabled local 
   );
   assert.match(
     f.requests[0].messages[0].content,
-    /Mention local diagnostic capabilities only if the user asks/i,
+    /Direct the user to the tool's diagnostic entry on the Tools page/i,
   );
+  assert.doesNotMatch(f.requests[0].messages[0].content, /Codex/);
   assert.equal(
     f.events.some((event) => event.type === "task_plan"),
     false,

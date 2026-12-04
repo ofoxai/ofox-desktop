@@ -146,6 +146,9 @@ pub trait Environment: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async { Ok(json!({"status":"unknown"})) })
     }
+    fn inspect_local_tool(&self, _tool: crate::app_config::BindableTool) -> BoxFuture<'_, Value> {
+        Box::pin(async { json!({"installed":null}) })
+    }
     /// Whether the tool's Ofox key is already stored locally. Rebinding without
     /// one issues a new account key, which no journal restore can undo.
     fn local_key_cached(&self, _tool: crate::app_config::BindableTool) -> bool {
@@ -3211,6 +3214,44 @@ mod tests {
             serde_json::to_value(&saved.messages[2]).unwrap()["taskProgress"]["steps"][0]["step"],
             "Second task"
         );
+    }
+
+    #[tokio::test]
+    async fn local_diagnostic_is_saved_without_catalog_or_model_access() {
+        use crate::services::assistant::tools::policy::PermissionMode;
+        let (_tmp, env, host) = fixture_with_env();
+        let request = LocalDiagnosticRequest {
+            tool: "claude-desktop".into(),
+            model_id: Some("test/model".into()),
+            expected_owner: identity().owner,
+            expected_generation: host.generation(),
+            ui_language: Some("en".into()),
+        };
+        let mut stale = request.clone();
+        stale.expected_generation += 1;
+        assert!(host.create_local_diagnostic(stale).await.is_err());
+        let session = host.create_local_diagnostic(request).await.unwrap();
+        let detail = host.get_session(&session.id).await.unwrap();
+        assert_eq!(detail.session.title, "Local diagnosis · Claude Desktop");
+        assert!(detail.messages.is_empty());
+        assert!(detail.session.capabilities.is_empty());
+        assert!(detail.session.model_id.is_empty());
+        assert_eq!(
+            detail.session.local_diagnostic.unwrap().tool,
+            crate::app_config::BindableTool::ClaudeDesktop
+        );
+        assert_eq!(env.fetches.load(Ordering::SeqCst), 0);
+        assert_eq!(env.anthropic_fetches.load(Ordering::SeqCst), 0);
+        let elevated = host
+            .set_permission(super::local::PermissionRequest {
+                session_id: session.id,
+                expected_owner: identity().owner,
+                expected_generation: host.generation(),
+                mode: PermissionMode::FullAuto,
+                confirmed_full_access: true,
+            })
+            .await;
+        assert_eq!(elevated.unwrap_err(), "assistant_capability_disabled");
     }
 
     #[tokio::test]

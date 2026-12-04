@@ -221,7 +221,7 @@ pub(crate) async fn save_one(
     if before.revision != expected_revision {
         return Err("模型配置已变化，请刷新后重试。".into());
     }
-    if before.binding.status != BindingStatus::Configured {
+    if !before.binding.allows_model_edit() {
         return Err(before
             .binding
             .message

@@ -2349,6 +2349,16 @@ use their official npm packages with Node preflight. The app checks the CLI
 version before treating an installation as ready to bind. The macOS Oh My Pi
 probe and launcher also find the vendor's default binary outside the shell PATH.
 Claude Desktop and Antigravity retain their upstream installation paths.
+
+Claude Desktop 3P can seal its gateway credential after startup. Ofox can
+identify the storage format but cannot verify the enclosed credential or infer
+which key paid for an inference. When the rest of the managed profile matches,
+the app remains launchable and model edits preserve the credential. Key changes,
+region reconciliation, recovery and unbinding require evidence of ownership.
+On Windows, the Claude Desktop probe checks the Start app and the standard
+versioned EXE directory. An installation outside those sources may be missed.
+The Windows PowerShell and AppData regression fixtures do not certify a
+vendor-installed Claude Desktop version or its live credential.
 Grok Build loads the selected transport when its process starts. After upgrading
 an existing OFox binding, reopen the CLI to pick up the change. Automatic
 migration needs a current model catalog for the configured region and leaves

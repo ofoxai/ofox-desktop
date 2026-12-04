@@ -561,7 +561,21 @@ pub(super) fn plan_from_text(
 }
 
 pub(super) fn commit(db: &Database, tool: &str, record: &Record) -> Result<(), String> {
+    commit_checked(db, tool, record, None)
+}
+
+pub(super) fn commit_checked(
+    db: &Database,
+    tool: &str,
+    record: &Record,
+    expected: Option<&Value>,
+) -> Result<(), String> {
     let _io = crate::config_io::lock();
+    if let Some(expected) = expected {
+        if &revision(record)? != expected {
+            return Err("配置在规划后已改变，请刷新后重试".to_string());
+        }
+    }
     let _journal = crate::services::assistant::tools::transaction::begin(
         Some(db),
         tool,
@@ -641,7 +655,11 @@ pub(super) fn replan_pending(
     Ok(next)
 }
 
-pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingStatus, String> {
+pub(super) fn status(
+    record: &Record,
+    directory: &Path,
+    tool: crate::app_config::BindableTool,
+) -> Result<ToolBindingStatus, String> {
     if record.directory != directory {
         return Ok(ToolBindingStatus::modified(vec![
             "configuration-directory".into()
@@ -649,6 +667,7 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
     }
     let mut missing = Vec::new();
     let mut changed = Vec::new();
+    let mut sealed_credential = false;
     for file in &record.files {
         let text = read(&file.path)?;
         if text.is_none() {
@@ -662,7 +681,12 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
         for owned in &file.owned {
             let now = get(&value, &owned.path);
             if now != owned.written.as_ref() {
-                if now.is_none() && owned.written.is_some() {
+                if tool == crate::app_config::BindableTool::ClaudeDesktop
+                    && file.secret
+                    && super::extra::claude_sealed_key(&owned.path, now)
+                {
+                    sealed_credential = true;
+                } else if now.is_none() && owned.written.is_some() {
                     missing.push(file.path.display().to_string());
                 } else if owned.connection {
                     changed.push(format!(
@@ -674,12 +698,21 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
             }
         }
     }
+    if sealed_credential && !missing.is_empty() {
+        changed.push("claude-credential-unverified".into());
+    }
     if !changed.is_empty() {
-        Ok(ToolBindingStatus::modified(changed))
+        let mut status = ToolBindingStatus::modified(changed);
+        missing.sort();
+        missing.dedup();
+        status.missing_files = missing;
+        Ok(status)
     } else if !missing.is_empty() {
         missing.sort();
         missing.dedup();
         Ok(ToolBindingStatus::missing(missing))
+    } else if sealed_credential {
+        Ok(ToolBindingStatus::credential_unverified())
     } else {
         Ok(ToolBindingStatus::configured())
     }
@@ -697,6 +730,12 @@ pub(super) fn unbind(
     dry_run: bool,
 ) -> Result<UnbindReport, String> {
     let _io = crate::config_io::lock();
+    if tool == "claude-desktop" {
+        for file in record.files.iter().filter(|file| file.secret) {
+            let live = read(&file.path)?;
+            super::extra::require_claude_credential(file, &parse(live.as_deref(), file.format)?)?;
+        }
+    }
     let mut report = UnbindReport::new(tool, dry_run);
     let mut txn = FileTxn::new();
     let result = (|| {
@@ -709,6 +748,9 @@ pub(super) fn unbind(
                 continue;
             };
             let before = parse(Some(&text), file.format)?;
+            if tool == "claude-desktop" {
+                super::extra::require_claude_credential(file, &before)?;
+            }
             let mut after = before.clone();
             let mut kept_owned_field = false;
             for owned in &file.owned {

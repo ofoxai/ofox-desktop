@@ -17,13 +17,16 @@ const UNKNOWN_KEY: &str = "__ofox_saved_key_unavailable__";
 /// `modified_fields` 里表示「当前服务商已不是 Ofox」，前端翻译成文案。
 pub(crate) const CURRENT_PROVIDER_FIELD: &str = "current-provider";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BindingStatus {
     Configured,
     Missing,
     Modified,
     Unknown,
+    /// The active Claude 3P profile holds a vendor-sealed credential.
+    #[serde(rename = "credentialUnverified")]
+    CredentialUnverified,
     /// Its Ofox key was stopped at logout; signing in issues a new one.
     Paused,
 }
@@ -41,6 +44,20 @@ pub struct ToolBindingStatus {
 }
 
 impl ToolBindingStatus {
+    pub(crate) fn allows_model_edit(&self) -> bool {
+        matches!(
+            self.status,
+            BindingStatus::Configured | BindingStatus::CredentialUnverified
+        )
+    }
+
+    pub(crate) fn credential_unverified() -> Self {
+        Self {
+            status: BindingStatus::CredentialUnverified,
+            ..Self::configured()
+        }
+    }
+
     pub(crate) fn configured() -> Self {
         Self {
             status: BindingStatus::Configured,

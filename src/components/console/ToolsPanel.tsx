@@ -151,7 +151,8 @@ export function ToolsPanel({
     (tool) =>
       tool.installationStatus === "unknown" ||
       tool.installationError ||
-      tool.binding.status !== "configured" ||
+      (tool.binding.status !== "configured" &&
+        tool.binding.status !== "credentialUnverified") ||
       tool.binding.envOverrides.length > 0,
   ).length;
 
