@@ -407,6 +407,8 @@ pnpm assistant:prepare
 cargo test --offline --manifest-path src-tauri/Cargo.toml --lib session_manager::providers::codex::header_cache::tests
 ```
 
+刚改写的 NTFS 会话在一秒内直接读取，避免两次写入共享同一 ChangeTime 时误用缓存。夹具等初始文件可缓存后再复验重读和失效路径。
+
 装机验收使用独立的测试 HOME 和同一批压缩 Codex 会话。分别启动全新进程，
 记录空缓存和磁盘缓存复用的会话首屏耗时及压缩头读取次数。修改或移除输入后，
 核对会话列表和原文，另检查缓存目录 junction、损坏缓存和无原生变更标记时的回退。
