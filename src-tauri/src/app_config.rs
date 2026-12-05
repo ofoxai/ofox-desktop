@@ -330,6 +330,14 @@ pub enum BindableTool {
     WorkBuddy,
     Dsh,
     Pi,
+    Grok,
+    Mcode,
+    Kimi,
+    Omp,
+    Copilot,
+    #[serde(rename = "claude-desktop")]
+    ClaudeDesktop,
+    Agy,
 }
 
 impl BindableTool {
@@ -344,6 +352,13 @@ impl BindableTool {
             Self::WorkBuddy => "workbuddy",
             Self::Dsh => "dsh",
             Self::Pi => "pi",
+            Self::Grok => "grok",
+            Self::Mcode => "mcode",
+            Self::Kimi => "kimi",
+            Self::Omp => "omp",
+            Self::Copilot => "copilot",
+            Self::ClaudeDesktop => "claude-desktop",
+            Self::Agy => "agy",
         }
     }
 
@@ -351,6 +366,13 @@ impl BindableTool {
         match value.trim().to_ascii_lowercase().as_str() {
             "dsh" => Some(Self::Dsh),
             "pi" => Some(Self::Pi),
+            "grok" => Some(Self::Grok),
+            "mcode" => Some(Self::Mcode),
+            "kimi" => Some(Self::Kimi),
+            "omp" => Some(Self::Omp),
+            "copilot" => Some(Self::Copilot),
+            "claude-desktop" => Some(Self::ClaudeDesktop),
+            "agy" => Some(Self::Agy),
             _ => None,
         }
     }

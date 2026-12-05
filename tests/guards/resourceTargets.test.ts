@@ -11,7 +11,7 @@ import { skillColumns } from "@/components/library/skillCells";
 import { MCP_TABLE_TOOLS } from "@/components/library/mcpTableCells";
 
 describe("resource target catalogue parity", () => {
-  it("gives every bindable client one MCP and Skills target in the Rust registry", () => {
+  it("uses native resource clients for MCP and Skills and keeps tool-page order", () => {
     const rust = readFileSync(
       new URL(
         "../../src-tauri/src/services/library/extension_targets.rs",
@@ -23,8 +23,14 @@ describe("resource target catalogue parity", () => {
       (match) => match[1],
     );
     expect(new Set(targetIds)).toEqual(new Set(RESOURCE_TARGET_IDS));
-    expect(TOOL_ORDER).toHaveLength(10);
-    expect(resourceClientIds).toEqual(TOOL_ORDER);
+    expect(TOOL_ORDER.filter((id) => resourceClientIds.includes(id))).toEqual(
+      resourceClientIds,
+    );
+    expect(RESOURCE_TARGET_IDS).toEqual([
+      ...new Set(resourceClientIds.map(resourceTargetId)),
+    ]);
+    expect(TOOL_ORDER).toContain("claude-desktop");
+    expect(RESOURCE_TARGET_IDS).not.toContain("claude-desktop");
     expect(RESOURCE_TARGET_IDS).toHaveLength(9);
     expect(MCP_TABLE_TOOLS).toEqual([...RESOURCE_TARGET_IDS, "ofox-assistant"]);
     expect(RESOURCE_TARGET_IDS).not.toContain("ofox-assistant");

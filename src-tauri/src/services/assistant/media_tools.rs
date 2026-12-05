@@ -3,6 +3,7 @@
 //! conversation (the tool's arguments) wins over a default; a default the
 //! chosen model does not offer is left out rather than refused.
 pub(super) mod host;
+mod speech_intent;
 pub use host::RegenerateRequest;
 
 use super::{
@@ -48,8 +49,8 @@ pub struct MediaDefaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<SpeechDefaults>,
     /// The generation chips shown beside "+": `image`, `video`, `speech`.
-    /// They tell the model what the user is about to ask for; the tools are
-    /// there without them.
+    /// Speech requires a current-turn request or an explicitly selected chip;
+    /// saved voice/model preferences alone never authorize a paid call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<String>,
 }
@@ -509,7 +510,7 @@ pub struct SpeechChoice {
 
 /// What a run tells the model about the generation tools: the default model
 /// and what it offers, so the model passes only what the user asked for.
-pub fn run_params(models: &[Model], defaults: &MediaDefaults) -> Value {
+pub fn run_params(models: &[Model], defaults: &MediaDefaults, speech_allowed: bool) -> Value {
     let ids = |kind| {
         models
             .iter()
@@ -556,14 +557,21 @@ pub fn run_params(models: &[Model], defaults: &MediaDefaults) -> Value {
         None,
         speech.and_then(|d| d.model.as_deref()),
     ) {
-        let caps = model.audio.as_ref().expect("usable speech model");
-        params.insert(
-            "speech".into(),
-            json!({"model":model.id,"models":ids(Kind::Speech),
-                "voices":caps.suggested_voices,"style":caps.instructions}),
-        );
+        if speech_allowed {
+            let caps = model.audio.as_ref().expect("usable speech model");
+            params.insert(
+                "speech".into(),
+                json!({"model":model.id,"models":ids(Kind::Speech),
+                    "voices":caps.suggested_voices,"style":caps.instructions}),
+            );
+        }
     }
-    params.insert("hints".into(), json!(defaults.hints));
+    let hints: Vec<_> = defaults
+        .hints
+        .iter()
+        .filter(|hint| speech_allowed || hint.as_str() != "speech")
+        .collect();
+    params.insert("hints".into(), json!(hints));
     Value::Object(params)
 }
 
@@ -997,7 +1005,7 @@ mod tests {
             hints: vec!["video".into()],
             ..Default::default()
         };
-        let params = run_params(&models, &defaults);
+        let params = run_params(&models, &defaults, false);
         assert_eq!(params["image"]["model"], "b");
         assert_eq!(params["image"]["models"], json!(["a", "b"]));
         assert_eq!(params["video"]["model"], "v");

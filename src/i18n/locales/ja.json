@@ -11,6 +11,8 @@
     "notInstalled": "{{tool}} が見つかりません。インストールするか、インストール先を確認してください。"
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "コマンドラインツールのインストールが完了していません。macOS のインストーラーで完了してから再試行してください。",
+    "versionCheckFailed": "インストーラーは終了しましたが、Ofox が CLI のバージョンを確認できませんでした。インストールログを確認して再試行してください。",
     "exitCode": "インストールが完了しませんでした（終了コード {{code}}）。再試行してください",
     "nodeUpgrade": {
       "title": "{{tool}} には新しい Node.js が必要です",
@@ -122,6 +124,9 @@
     "otherVendor": "その他"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "応答テキストに Grok が必要とする annotations 配列がありません",
+    "claudeDesktopRelaunch": "Claude Desktop を完全に終了してから開き直すと、サードパーティ接続が有効になります。",
+    "agyNextLaunch": "次回 Ofox から Antigravity CLI を起動すると、保存したモデルが使われます。",
     "title": "ストリーミング互換性",
     "checking": "ストリーミング互換性を確認中…",
     "checkingModel": "このモデルが使えるか確認しています…",
@@ -2848,6 +2853,7 @@
     "binding": {
       "missing": "連携設定がありません",
       "modified": "設定の競合",
+      "credentialUnverified": "認証情報は未確認",
       "envOverride": "環境変数の競合",
       "unknown": "設定の確認に失敗",
       "paused": "Key 一時停止中"
@@ -2886,6 +2892,7 @@
       "loading": "連携設定を確認中…",
       "missing": "連携設定がありません。保存とテストは停止中です。連携を復元できます。",
       "modified": "連携設定が変更されています。設定の競合を確認してください。",
+      "credentialUnverified": "Claude Desktop がゲートウェイキーを暗号化しました。アプリの起動とモデルの切り替えは可能です。キーの交換や連携の解除前に Claude Desktop で認証情報を確認してください。",
       "currentProvider": "現在のプロバイダーが Ofox 以外に切り替わっています",
       "unknown": "連携設定を読み取れません。連携解除または後で再試行できます。"
     },
@@ -3308,6 +3315,7 @@
     "open": "コンソールを開く →"
   },
   "toolCatalog": {
+    "agyBind": "Ofox と連携",
     "title": "ツールのインストール",
     "installedFold": "その他のインストール済みツール",
     "installFold": "その他のツールをインストール",
@@ -5750,9 +5758,29 @@
       "fullMessage": "全自動では、ランチャーや Ofox 連携の修復など、現在の依頼範囲内のローカル操作に限り、個別の確認を省略します。この設定は現在の会話でのみ有効で、アプリを再起動すると「デフォルト」に戻ります。",
       "fullConfirm": "全自動にする",
       "toolEntry": "動かない？アシスタントに相談",
-      "toolPrompt": "{{tool}} の問題を診断して修正してください。",
-      "shortcutModel": "この診断用チャットでは、ツールを使える {{model}} を使用します。",
-      "shortcutNeedsTools": "このコンピュータを診断するには、ツールに対応したチャットモデルを選んでください。",
+      "diagnostic": {
+        "title": "ローカル診断 · {{tool}}",
+        "readOnly": "ローカル診断は読み取り専用",
+        "installation": "インストール",
+        "installed": "インストール済み",
+        "unknown": "確認できません",
+        "binding": "連携状態",
+        "configured": "管理対象の設定は一致しています",
+        "modeLabel": "デプロイモード",
+        "profileLabel": "有効なプロファイル",
+        "mode": {
+          "thirdParty": "サードパーティー（3P）",
+          "other": "その他のモード",
+          "unset": "未設定"
+        },
+        "profile": {
+          "ofox": "Ofox",
+          "other": "その他のプロファイル",
+          "unset": "未選択"
+        },
+        "differences": "変更された項目が {{changed}} 件、見つからない設定が {{missing}} 件あります。",
+        "tools": "ツールを開く"
+      },
       "enable": "ローカル設定を有効にする",
       "modes": {
         "default": "デフォルト",
@@ -5760,7 +5788,7 @@
         "fullAuto": "全自動"
       },
       "modeNotes": {
-        "default": "ランチャーや Ofox 連携の修復前に確認",
+        "default": "明示的なローカル修復依頼に適用され、設定の変更前に確認します",
         "autoEdit": "修復は自動で適用し、新しいキーの発行前に確認",
         "fullAuto": "依頼範囲内のローカル操作は確認を省略"
       },

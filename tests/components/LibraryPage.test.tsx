@@ -1583,10 +1583,11 @@ describe("library sub-pages in the sidebar of a wide window", () => {
   });
 });
 
-it("greets the first load of a library page with the fox", async () => {
+it("uses a list placeholder during the first resource read", async () => {
   vi.spyOn(libraryApi, "list").mockReturnValue(new Promise(() => undefined));
   mount();
   expect(
     await screen.findByRole("status", { name: zh.pages.library.loading }),
   ).toBeVisible();
+  expect(screen.queryByTestId("fox-bar")).toBeNull();
 });

@@ -324,18 +324,48 @@ impl AssistantStore {
         assistant_id: &str,
         capabilities: &[super::capabilities::CapabilityRef],
     ) -> Result<Detail, String> {
+        self.create_record(model_id, web_search, assistant_id, capabilities, None)
+    }
+
+    pub(super) fn create_local_diagnostic(
+        &self,
+        model_id: &str,
+        title: String,
+        diagnostic: super::tools::diagnostics::LocalDiagnostic,
+    ) -> Result<Detail, String> {
+        self.create_record(model_id, false, "ofox", &[], Some((title, diagnostic)))
+    }
+
+    fn create_record(
+        &self,
+        model_id: &str,
+        web_search: bool,
+        assistant_id: &str,
+        capabilities: &[super::capabilities::CapabilityRef],
+        diagnostic: Option<(String, super::tools::diagnostics::LocalDiagnostic)>,
+    ) -> Result<Detail, String> {
         super::capabilities::validate(assistant_id, capabilities)?;
         let at = now();
+        let title_source = if diagnostic.is_some() {
+            TitleSource::User
+        } else {
+            TitleSource::Auto
+        };
+        let (title, local_diagnostic) = diagnostic.map_or_else(
+            || (String::new(), None),
+            |(title, report)| (title, Some(report)),
+        );
         let mut record = SessionRecord {
             session: Session {
                 assistant_id: assistant_id.into(),
                 capabilities: capabilities.to_vec(),
+                local_diagnostic,
                 audio_only: None,
                 context_usage: None,
                 compacting: None,
                 id: id(),
-                title: String::new(),
-                title_source: Some(TitleSource::Auto),
+                title,
+                title_source: Some(title_source),
                 model_id: model_id.into(),
                 web_search,
                 media: self.remembered_media_defaults(),
@@ -1351,6 +1381,7 @@ fn parse_record(bytes: &[u8], sid: &str) -> Result<SessionRecord, String> {
 fn derive_local_config(session: &mut Session) {
     if session.assistant_id == super::capabilities::default_assistant_id()
         && session.capabilities.is_empty()
+        && session.local_diagnostic.is_none()
     {
         session
             .capabilities
@@ -2831,6 +2862,7 @@ mod tests {
         SessionRecord {
             session: Session {
                 assistant_id: "ofox".into(),
+                local_diagnostic: None,
                 capabilities: vec![],
                 audio_only: None,
                 context_usage: None,

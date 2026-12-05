@@ -1,4 +1,5 @@
-import { FoxLoader } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
+import { libraryListOptions } from "@/lib/query/libraryQueries";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSettingsQuery } from "@/lib/query/queries";
@@ -117,21 +118,11 @@ export function LibraryMcpTable({
   const routingSettings = routingQuery.data;
   const routingReadError =
     routingSettings === undefined && routingQuery.isError;
-  const routingKey = JSON.stringify([
-    routingSettings?.claudeConfigDir,
-    routingSettings?.codexConfigDir,
-    routingSettings?.geminiConfigDir,
-    routingSettings?.opencodeConfigDir,
-    routingSettings?.hermesConfigDir,
-    routingSettings?.openclawConfigDir,
-  ]);
+  const listOptions = libraryListOptions("mcp", routingSettings);
+  const routingKey = listOptions.queryKey[2];
   const query = useQuery({
-    queryKey: ["library", "mcp", routingKey],
-    queryFn: () => libraryApi.list("mcp"),
-    retry: false,
+    ...listOptions,
     enabled: active && routingSettings !== undefined,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
   });
   const data = query.data;
   const rows = data?.servers ?? [];
@@ -437,7 +428,7 @@ export function LibraryMcpTable({
           {libraryError(routingReadError ? routingQuery.error : query.error, t)}
         </p>
       ) : query.isPending ? (
-        <FoxLoader label={t("pages.library.loading")} />
+        <LoadingRows label={t("pages.library.loading")} />
       ) : !rows.length && !query.isLoading ? (
         <p className="rounded-list border border-dashed border-line px-4 py-10 text-center text-ctl text-ink-muted">
           {t("library.mcpTable.empty")}

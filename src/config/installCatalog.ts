@@ -50,6 +50,23 @@ const CORE_INSTALL_COMMANDS: Partial<
     "curl -fsSL https://claude.ai/install.sh | bash",
     "irm https://claude.ai/install.ps1 | iex",
   ),
+  grok: nativeInstaller(
+    "curl -fsSL https://x.ai/cli/install.sh | bash",
+    "irm https://x.ai/cli/install.ps1 | iex",
+  ),
+  mcode: nativeInstaller(
+    "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
+    "irm https://filecdn.minimax.chat/public/install.ps1 | iex",
+  ),
+  kimi: nativeInstaller(
+    "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+    "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+  ),
+  copilot: { command: "npm install -g @github/copilot", dependency: "node22" },
+  omp: nativeInstaller(
+    "curl -fsSL https://omp.sh/install | sh",
+    "irm https://omp.sh/install.ps1 | iex",
+  ),
   codex: { command: "npm install -g @openai/codex@latest", dependency: "node" },
   opencode: { command: "npm install -g opencode-ai", dependency: "node" },
   openclaw: nativeInstaller(
@@ -93,17 +110,8 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     officialUrl: TOOL_META[toolId].downloadUrl ?? TOOL_META[toolId].projectUrl,
     downloadOnly: TOOL_META[toolId].launchKind === "desktopApp",
     ...CORE_INSTALL_COMMANDS[toolId],
-    platformVerified: true,
+    platformVerified: toolId !== "agy",
   })),
-  {
-    toolId: "copilot",
-    label: "GitHub Copilot CLI",
-    officialUrl:
-      "https://docs.github.com/en/copilot/get-started/cli-quickstart",
-    command: "npm install -g @github/copilot",
-    platformVerified: true,
-    dependency: "node22",
-  },
   {
     toolId: "cline",
     label: "Cline CLI",
@@ -119,14 +127,6 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     command: "npm install -g @charmland/crush",
     platformVerified: true,
     dependency: "node",
-  },
-  {
-    toolId: "omp",
-    label: "oh-my-pi (omp)",
-    officialUrl: "https://github.com/can1357/oh-my-pi",
-    command: "bun install -g @oh-my-pi/pi-coding-agent",
-    platformVerified: true,
-    dependency: "bun",
   },
   {
     toolId: "codebuddy",

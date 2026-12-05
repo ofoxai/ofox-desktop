@@ -336,7 +336,18 @@ impl LocalDetection {
     }
 }
 
-const VALID_TOOLS: [&str; 10] = [
+pub(crate) fn managed_copilot() -> Option<(String, String)> {
+    let copy = crate::services::catalog_lifecycle::operation::inventory()?;
+    if copy["state"] != "managed" {
+        return None;
+    }
+    Some((
+        copy["path"].as_str()?.into(),
+        copy["version"].as_str()?.into(),
+    ))
+}
+
+const VALID_TOOLS: [&str; 17] = [
     "claude",
     "codex",
     "chatgpt",
@@ -347,6 +358,13 @@ const VALID_TOOLS: [&str; 10] = [
     "workbuddy",
     "dsh",
     "pi",
+    "grok",
+    "mcode",
+    "kimi",
+    "omp",
+    "copilot",
+    "claude-desktop",
+    "agy",
 ];
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -683,6 +701,91 @@ async fn get_single_tool_version_impl(
         VALID_TOOLS.contains(&tool),
         "unexpected tool name in get_single_tool_version_impl: {tool}"
     );
+
+    if tool == "claude-desktop" {
+        let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
+        return match super::launch_tool::claude_desktop_target().await {
+            Ok(Some((path, version))) => ToolVersion {
+                name: tool.into(),
+                version,
+                error: None,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "desktopApp".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "appManaged".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(path.to_string_lossy().into_owned()),
+            },
+            Ok(None) => unavailable_tool_version(
+                tool,
+                "desktopApp",
+                LocalDetection::missing(),
+                env_type,
+                wsl_distro,
+            ),
+            Err(err) => unavailable_tool_version(
+                tool,
+                "desktopApp",
+                LocalDetection::failed(err),
+                env_type,
+                wsl_distro,
+            ),
+        };
+    }
+    if matches!(tool, "grok" | "mcode" | "kimi" | "omp" | "copilot" | "agy") {
+        let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
+        let managed = (tool == "copilot").then(managed_copilot).flatten();
+        return match (super::tool_update::probe_executable(tool).await, managed) {
+            (Ok(app), _) => ToolVersion {
+                name: tool.into(),
+                version: (!app.version.is_empty()).then_some(app.version),
+                error: app.error,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "cli".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "manual".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(app.path.to_string_lossy().into_owned()),
+            },
+            (Err(ProbeError::NotFound), Some((path, version))) => ToolVersion {
+                name: tool.into(),
+                version: Some(version),
+                error: None,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "cli".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "manual".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(path),
+            },
+            (Err(ProbeError::NotFound), None) => unavailable_tool_version(
+                tool,
+                "cli",
+                LocalDetection::missing(),
+                env_type,
+                wsl_distro,
+            ),
+            (Err(err), _) => unavailable_tool_version(
+                tool,
+                "cli",
+                LocalDetection::failed(err.to_string()),
+                env_type,
+                wsl_distro,
+            ),
+        };
+    }
 
     if tool == "workbuddy" {
         let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
@@ -2427,7 +2530,7 @@ pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result
     launch_terminal_running_with_env(command_line, label, &[])
 }
 
-fn write_terminal_launcher(
+pub(crate) fn write_terminal_launcher(
     label: &str,
     suffix: &str,
     content: &str,

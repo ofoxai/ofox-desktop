@@ -240,9 +240,58 @@ export default function AddToolsDialog({
     };
   }, [open, detect]);
 
-  // 装完一个 missing 工具就重扫，让卡片自动从 missing 翻 unselected/selected。
-  // 注意：在 stagger 期间装完也安全——detect() 会重置 entries 和 scanDone，
-  // 用户体验是"哦原来这个工具装好了，自动选中给我了"。
+  // An install should add its tool without reselecting other cards.
+  const refreshInstalledTool = async (toolId: string) => {
+    const generation = scanGeneration.current;
+    setEntries((previous) =>
+      previous.map((entry) =>
+        entry.id === toolId && !boundRef.current.has(toolId)
+          ? { ...entry, status: "scanning" }
+          : entry,
+      ),
+    );
+    try {
+      const rows = await invoke<ToolInstallationInfo[]>("get_tool_versions", {
+        tools: [toolId],
+        wslShellByTool: null,
+        includeLatest: false,
+      });
+      if (generation !== scanGeneration.current) return;
+      const info = rows.find((row) => row.name === toolId);
+      const status = getInstallationStatus(info);
+      setEntries((previous) =>
+        previous.map((entry) => {
+          if (entry.id !== toolId) return entry;
+          const bound = boundRef.current.has(toolId);
+          const ready = status === "installed" && !info?.error;
+          return {
+            ...entry,
+            status: bound
+              ? status === "notInstalled"
+                ? "boundMissing"
+                : "bound"
+              : ready
+                ? "selected"
+                : "detectionFailed",
+            version: info?.version ?? null,
+            autoSelectTick:
+              ready && !bound ? entry.autoSelectTick + 1 : entry.autoSelectTick,
+          };
+        }),
+      );
+    } catch (error) {
+      if (generation !== scanGeneration.current) return;
+      console.error("[AddToolsDialog] post-install detection failed", error);
+      setEntries((previous) =>
+        previous.map((entry) =>
+          entry.id === toolId && !boundRef.current.has(toolId)
+            ? { ...entry, status: "detectionFailed" }
+            : entry,
+        ),
+      );
+    }
+  };
+
   const {
     installing,
     install,
@@ -253,7 +302,7 @@ export default function AddToolsDialog({
     dismissNodePrompt,
   } = useToolInstall((toolId, code) => {
     if (code === 0 && open) {
-      void detect();
+      void refreshInstalledTool(toolId);
     } else if (code !== 0) {
       console.warn(`[AddToolsDialog] install_tool(${toolId}) exit=${code}`);
     }

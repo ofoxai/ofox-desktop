@@ -6585,6 +6585,58 @@ fn wav(seconds: u32) -> Vec<u8> {
 }
 
 #[test]
+fn unrequested_speech_is_absent_and_never_reaches_the_paid_endpoint_on_both_apexes() {
+    let bundle =
+        runtime_dir().expect("prepared runtime is required for speech admission regressions");
+    for apex in ["ofox.ai", "ofox.io"] {
+        for (prompt, hints) in [
+            ("Summarize Transformer in text.", json!([])),
+            ("制作 Transformer 的 PPT，不生成音频。", json!([])),
+            ("Make a PPT. Do not generate audio.", json!(["speech"])),
+            (
+                "Transformer を説明してください。音声は不要です。",
+                json!(["speech"]),
+            ),
+        ] {
+            runtime().block_on(async {
+                let config = tempfile::tempdir().unwrap();
+                let gateway = Gateway::start();
+                let env = TestEnv::new(config.path(), &bundle, &[(apex, &gateway)]);
+                env.catalog.lock().unwrap().push(parse_models(json!({"data":[{
+                    "id":"elevenlabs/eleven_v4","supported_endpoints":["/v1/audio/speech"],
+                    "pricing":{"input_text_per_character":"0.0002"}
+                }]}), Source::V1).remove(0));
+                let host = AssistantHost::new(env.clone());
+                let sid = create(&host).await;
+                host.update_session(serde_json::from_value(json!({"sessionId":sid,
+                    "media":{"speech":{"model":"elevenlabs/eleven_v4","voice":"21m00Tcm4TlvDq8ikWAM","format":"wav"},"hints":hints}
+                })).unwrap()).await.unwrap();
+                // The provider ignores the user's intent and attempts a paid call.
+                gateway.reply(Reply::ToolCalls(vec![("generate_speech", json!({"text":"Unrequested narration"}))]));
+                gateway.reply(Reply::Answer(|call| {
+                    if call.path == "/v1/audio/speech" {
+                        Reply::Bytes("audio/wav", wav(1))
+                    } else {
+                        Reply::Stream("Text-only answer.".into())
+                    }
+                }));
+                gateway.reply(Reply::Stream("Text-only answer.".into()));
+                let (_, end) = turn(&host, &env, request(&sid, prompt, json!({}))).await;
+                assert_eq!(end.data["status"], "completed", "{apex}: {prompt}");
+                let calls = gateway.requests();
+                assert!(!calls.iter().any(|call| call.path == "/v1/audio/speech"),
+                    "unrequested speech reached the paid endpoint on {apex}: {prompt}");
+                assert!(!calls[0].body["tools"].to_string().contains("generate_speech"),
+                    "the speech tool must be absent without current-turn authorization: {prompt}");
+                let detail = host.get_session(&sid).await.unwrap();
+                assert!(detail.messages.iter().all(|message| message.generations.iter().all(|made| made.kind != "speech")));
+                host.shutdown().await;
+            });
+        }
+    }
+}
+
+#[test]
 fn a_chat_model_reads_text_aloud_into_a_file_on_its_reply() {
     let Some(bundle) = runtime_dir() else { return };
     runtime().block_on(async {
@@ -6606,7 +6658,7 @@ fn a_chat_model_reads_text_aloud_into_a_file_on_its_reply() {
         gateway.reply(Reply::ToolCalls(vec![("generate_speech", json!({"text":"Welcome in"}))]));
         gateway.reply(Reply::Bytes("audio/wav", wav(1)));
         gateway.reply(Reply::Stream("Here is the voice-over.".into()));
-        let (_, end) = turn(&host, &env, request(&sid, "Read: Welcome in", json!({}))).await;
+        let (_, end) = turn(&host, &env, request(&sid, "Read aloud: Welcome in", json!({}))).await;
         assert_eq!(end.data["status"], "completed", "{:?}", gateway.requests().iter().map(tool_results).collect::<Vec<_>>());
         let calls = gateway.requests();
         assert_eq!(calls[1].path, "/v1/audio/speech");
@@ -6623,6 +6675,21 @@ fn a_chat_model_reads_text_aloud_into_a_file_on_its_reply() {
         assert_eq!(reply.attachments[0].mime_type, "audio/wav");
         assert_eq!(reply.attachments[0].source_message_id.as_deref(), Some(reply.id.as_str()));
         assert_eq!(spoken.outputs, vec![reply.attachments[0].id.clone()]);
+        let before_followup = gateway.requests().len();
+        gateway.reply(Reply::ToolCalls(vec![("generate_speech", json!({"text":"Do not speak this follow-up"}))]));
+        gateway.reply(Reply::Answer(|call| {
+            if call.path == "/v1/audio/speech" {
+                Reply::Bytes("audio/wav", wav(1))
+            } else {
+                Reply::Stream("A written summary.".into())
+            }
+        }));
+        gateway.reply(Reply::Stream("A written summary.".into()));
+        let (_, end) = turn(&host, &env, request(&sid, "Now summarize Transformer in text", json!({}))).await;
+        assert_eq!(end.data["status"], "completed");
+        let calls = gateway.requests();
+        assert!(!calls[before_followup].body["tools"].to_string().contains("generate_speech"), "old speech history and saved voice must not grant new-turn consent");
+        assert_eq!(calls.iter().filter(|call| call.path == "/v1/audio/speech").count(), 1, "only the explicitly requested first turn can synthesize audio");
         host.shutdown().await;
     });
 }
@@ -10448,7 +10515,8 @@ fn ofox_key_slot_mcp_scrub_credentials_never_authenticate_video_or_speech_on_bot
                     gateway.reply(Reply::Bytes("audio/wav", wav(1)));
                 }
                 gateway.reply(Reply::Stream("Synthetic media finished.".into()));
-                let run = host.send(request(&sid, "Make synthetic media", json!({}))).await.unwrap();
+                let prompt = if kind == "speech" { "Synthesize speech: Synthetic welcome" } else { "Make synthetic media" };
+                let run = host.send(request(&sid, prompt, json!({}))).await.unwrap();
                 if kind == "video" {
                     let approval = wait_for(&env, &run.run_id, "approval").await;
                     assert_eq!(approval.data["name"], "generate_video");

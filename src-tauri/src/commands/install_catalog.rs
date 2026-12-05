@@ -13,10 +13,8 @@ pub struct InventoryEntry {
 
 fn catalog_binary(tool: &str) -> Option<&'static str> {
     match tool {
-        "copilot" => Some("copilot"),
         "cline" => Some("cline"),
         "crush" => Some("crush"),
-        "omp" => Some("omp"),
         "codebuddy" => Some("codebuddy"),
         "aider" => Some("aider"),
         "goose-cli" => Some("goose"),
@@ -55,10 +53,8 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
         .map(super::misc::ToolVersion::into_catalog_inventory)
         .collect::<Vec<_>>();
     let futures = [
-        "copilot",
         "cline",
         "crush",
-        "omp",
         "codebuddy",
         "deveco-code",
         "deveco-cli",
@@ -84,6 +80,16 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
     rows.extend(futures::future::join_all(futures).await);
     if let Some(row) = rows.iter_mut().find(|row| row.tool_id == "copilot") {
         row.managed_copy = crate::services::catalog_lifecycle::operation::inventory();
+        if row.path.as_deref().is_some_and(|path| {
+            row.managed_copy
+                .as_ref()
+                .and_then(|copy| copy["path"].as_str())
+                == Some(path)
+        }) {
+            row.status = "notInstalled".into();
+            row.version = None;
+            row.path = None;
+        }
     }
     Ok(rows)
 }
@@ -126,7 +132,6 @@ mod tests {
 
     #[test]
     fn product_identity_is_not_a_guessed_binary_or_bind_target() {
-        assert_eq!(catalog_binary("omp"), Some("omp"));
         assert_eq!(catalog_binary("goose-cli"), Some("goose"));
         assert_eq!(catalog_binary("deveco-code"), None);
         assert_eq!(catalog_binary("deveco-cli"), None);

@@ -260,6 +260,20 @@ pub async fn fetch_ofox_catalog(
         "gemini" => ofox_gemini_models_url(),
         _ => return Err(format!("Unsupported protocol: {protocol}")),
     };
+    fetch_catalog_from(protocol, url, access_token, force_refresh).await
+}
+
+pub(crate) async fn public_openai_catalog_at(apex: &str) -> Result<OfoxCatalog, String> {
+    let base = crate::ofox_apex::models_catalog_base_for(apex).ok_or("Unknown OFox region")?;
+    fetch_catalog_from("openai", format!("{base}/v1/models"), None, false).await
+}
+
+async fn fetch_catalog_from(
+    protocol: &str,
+    url: String,
+    access_token: Option<&str>,
+    force_refresh: bool,
+) -> Result<OfoxCatalog, String> {
     if !force_refresh {
         if let Some(catalog) = cached_catalog(&url, CATALOG_FRESH_FOR) {
             return Ok(catalog);

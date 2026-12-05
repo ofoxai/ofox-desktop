@@ -35,11 +35,11 @@ pub(crate) fn runtime_event(
     at_ms: i64,
 ) -> NativeActivityEvent {
     NativeActivityEvent {
-        session_key: key(tool, sid),
-        event_key: activity_key(tool, native_identity),
+        session_key: key(tool, sid).into(),
+        event_key: activity_key(tool, native_identity).into(),
         at_ms,
         main: true,
-        stream_key: key(&format!("{tool}-activity-stream"), sid),
+        stream_key: key(&format!("{tool}-activity-stream"), sid).into(),
     }
 }
 
@@ -52,7 +52,10 @@ pub(crate) fn merge_activity_stream(
     events: Vec<NativeActivityEvent>,
 ) -> Result<usize, AppError> {
     let invalid = || AppError::InvalidInput("usage.analytics.sourceReadFailed".into());
-    if events.iter().any(|event| event.session_key != session_key) {
+    if events
+        .iter()
+        .any(|event| event.session_key.as_ref() != session_key.as_str())
+    {
         return Err(invalid());
     }
     match streams.entry(session_key) {

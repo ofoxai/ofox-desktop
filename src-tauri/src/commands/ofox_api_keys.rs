@@ -100,7 +100,7 @@ pub async fn ofox_refresh_api_key_for_tool(
 
     let manager: Arc<RwLock<OfoxAuthManager>> = ofox_manager.0.clone();
 
-    if matches!(tool, BindableTool::Pi | BindableTool::Dsh)
+    if BindableTool::native(tool.as_str()).is_some()
         && crate::native_tools::is_bound(&state.db, tool).await
     {
         let store = crate::ofox_secret::default_store();

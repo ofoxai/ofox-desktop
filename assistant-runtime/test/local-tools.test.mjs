@@ -6,7 +6,7 @@ import { localTools } from "../src/local-tools.mjs";
 
 const HOST_ROOT = path.join(os.tmpdir(), "host-only-folder");
 
-function fixture(access) {
+function fixture(access, target = "codex") {
   const calls = [];
   const runtime = {
     hostTool: async (_context, name, args, _signal, toolCallId) => {
@@ -25,7 +25,7 @@ function fixture(access) {
     tools: localTools(runtime, {
       localConfig: {
         cwd: HOST_ROOT,
-        task: { tool: "codex", access },
+        task: { tool: target, access },
       },
     }),
   };
@@ -81,5 +81,15 @@ test("bundled local config skill loads in a private agent workspace", async () =
     assert.equal(skills[0].name, "local-config");
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a missing read-only target uses the authorized dsh target", async () => {
+  const { calls, tools } = fixture("diagnose", "dsh");
+  for (const tool of tools) {
+    assert.ok(!tool.parameters.required?.includes("tool"));
+    await tool.execute("inspect", {});
+    assert.equal(calls.at(-1).args.tool, "dsh");
+    await assert.rejects(tool.execute("wrong", { tool: "codex" }));
   }
 });

@@ -337,6 +337,7 @@ export function useAssistant(enabled: boolean) {
   const [search, setSearch] = useState("");
   const [showTrash, setShowTrash] = useState(false);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
+  const [initialListPending, setInitialListPending] = useState(true);
   const [unreadable, setUnreadable] = useState<AssistantUnreadableSession[]>(
     [],
   );
@@ -502,9 +503,11 @@ export function useAssistant(enabled: boolean) {
     >;
   }>({ identity: "", revision: 0, times: {}, models: {}, choices: {} });
   const [error, setErrorCode] = useState<AssistantError | null>(null);
+  const [errorRunId, setErrorRunId] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const setError = useCallback((value: AssistantError | null) => {
     setErrorCode(value);
+    setErrorRunId(null);
     setErrorDetail(null);
   }, []);
   const [loading, setLoading] = useState(false);
@@ -1191,6 +1194,13 @@ export function useAssistant(enabled: boolean) {
       } catch (reason) {
         if (sequence === listSequence.current && generation === epoch.current)
           showError(reason);
+      } finally {
+        if (
+          mounted.current &&
+          sequence === listSequence.current &&
+          generation === epoch.current
+        )
+          setInitialListPending(false);
       }
     },
     [search, showTrash, showError],
@@ -1379,6 +1389,7 @@ export function useAssistant(enabled: boolean) {
       setSelectedId(null);
       setDetail(null);
       setSessions([]);
+      setInitialListPending(true);
       setShowTrash(false);
       setTrashCount(0);
       transferInFlight.current = false;
@@ -2391,6 +2402,7 @@ export function useAssistant(enabled: boolean) {
             messageQueue.pause(event.sessionId);
             endThinking(event.runId);
             showError(event.data);
+            setErrorRunId(event.runId);
             return;
           case "run_end": {
             closePreparation();
@@ -3404,45 +3416,22 @@ export function useAssistant(enabled: boolean) {
     }
   }, [busy, loading, showError]);
 
-  const startLocalConfig = useCallback(
-    async (prompt: string) => {
+  const createLocalDiagnostic = useCallback(
+    async (tool: string, uiLanguage?: string) => {
       if (busy || loading || transferInFlight.current) return false;
       const generation = epoch.current;
-      const catalog = bootstrapRef.current;
-      const identity = requireIdentity(catalog);
-      const { models = [], localConfigDefinition } = catalog ?? {};
-      const preferred = models.find(({ id }) => id === newModelId);
-      const nonChat = (preferred?.kind ?? "chat") !== "chat";
-      const needsTools = nonChat || preferred?.tools === false;
-      const compatible = needsTools
-        ? models.filter(
-            (model) =>
-              (model.kind ?? "chat") === "chat" && model.tools !== false,
-          )
-        : [];
-      const alternative =
-        compatible.find(
-          ({ id }) => id === localConfigDefinition?.recommendedModel,
-        ) ?? compatible[0];
-      if (nonChat && !alternative) return { needsToolModel: true };
+      const selection = selectionSequence.current;
       try {
-        const session = await assistantApi.createSession({
-          modelId: alternative?.id ?? (newModelId || undefined),
-          webSearch: false,
-          capabilities: [{ id: "local_config", version: 1 }],
-        });
-        await assistantApi.updateSession({
-          sessionId: session.id,
-          draft: prompt,
-          ...identity,
+        const session = await assistantApi.createLocalDiagnostic({
+          tool,
+          uiLanguage,
+          modelId: newModelId || undefined,
+          ...requireIdentity(bootstrapRef.current),
         });
         if (generation !== epoch.current) return false;
-        drafts.current.set(session.id, prompt);
-        select(session.id);
-        return {
-          modelName: alternative?.name,
-          needsToolModel: needsTools && !alternative,
-        };
+        if (selection === selectionSequence.current) select(session.id);
+        void refreshSessionsRef.current(generation);
+        return true;
       } catch (reason) {
         if (generation === epoch.current) showError(reason);
         return false;
@@ -4731,7 +4720,7 @@ export function useAssistant(enabled: boolean) {
     chooseWebSearch,
     localConfig,
     setLocalConfig,
-    startLocalConfig,
+    createLocalDiagnostic,
     localMode: selectedId ? (localModes[selectedId] ?? "default") : "default",
     localApprovals: localApprovals.map((e) => e.data),
     localChanges,
@@ -4819,6 +4808,7 @@ export function useAssistant(enabled: boolean) {
     retryAttempt,
     error,
     errorDetail,
+    errorRunId,
     setError,
     loading,
     busy,
@@ -4832,6 +4822,7 @@ export function useAssistant(enabled: boolean) {
     forkSession,
     compact,
     refreshSessions,
+    initialListPending,
     refreshDetail,
     loadBootstrap,
     showError,

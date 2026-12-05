@@ -281,9 +281,12 @@ pub async fn bind_tool_to_ofox_internal(
             .get_valid_access_token()
             .await
             .ok();
-        let catalog =
-            crate::services::model_fetch::fetch_ofox_catalog("openai", access.as_deref(), false)
-                .await?;
+        let catalog = crate::services::model_fetch::fetch_ofox_catalog(
+            crate::native_tools::catalog_protocol(tool),
+            access.as_deref(),
+            false,
+        )
+        .await?;
         let model = catalog
             .models
             .iter()
@@ -312,8 +315,13 @@ pub async fn bind_tool_to_ofox_internal(
                     .iter()
                     .find(|m| crate::native_tools::model_api(tool, m).is_ok())
             })
-            .ok_or_else(|| "当前目录没有 Pi/dsh 可用的模型".to_string())?;
-        crate::native_tools::validate_bind(tool, model, &catalog.models)?;
+            .ok_or_else(|| {
+                format!(
+                    "No compatible OFox model is available for {}",
+                    tool.as_str()
+                )
+            })?;
+        crate::native_tools::validate_bind(db, tool, model, &catalog.models).await?;
         let key = acquire_bind_token(tool, ofox_manager).await?;
         crate::native_tools::bind_with_catalog(db, tool, &key, model, &catalog.models).await?;
         crate::ofox_api_keys::mark_key_used(tool);
@@ -393,6 +401,7 @@ pub async fn ofox_bind_tool(
     model_selection: Option<crate::workbuddy_config::WorkBuddyModelSelection>,
     model_selections: Option<Vec<crate::workbuddy_config::WorkBuddyModelSelection>>,
 ) -> Result<(), String> {
+    crate::agent_env::ready().await;
     let settings = crate::settings::get_settings();
     if native_bind_needs_apex_probe(&app, &settings) {
         // New native configurations must use the completed region decision.

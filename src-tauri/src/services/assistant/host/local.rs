@@ -35,6 +35,19 @@ fn local_task_key(run: &RunControl) -> LocalTaskKey {
         .map(|(task, folder)| (task.tool, folder.clone()))
 }
 
+fn scoped_grant(
+    task: super::super::tools::task::Task,
+    folder: &Path,
+    operation: &str,
+    category_grant: &str,
+    signature: &str,
+) -> String {
+    format!(
+        "{}:{folder:?}:{operation}:{category_grant}:{signature}",
+        task.tool.as_str(),
+    )
+}
+
 #[derive(Default)]
 struct LocalTaskState {
     task: Option<Value>,
@@ -553,7 +566,9 @@ impl AssistantHost {
             move || store.load_record(&sid)
         })
         .await?;
-        if !capabilities::enabled(&record.session.capabilities) {
+        if record.session.local_diagnostic.is_some()
+            || !capabilities::enabled(&record.session.capabilities)
+        {
             return Err("assistant_capability_disabled".into());
         }
         self.ensure_current(&identity, request.expected_generation)
@@ -936,6 +951,10 @@ impl AssistantHost {
             policy::Category::Exec => format!("exec:{}", tool.name),
             policy::Category::Read => signature.to_string(),
         };
+        let grant = match &run.local_task {
+            Some((task, folder)) => scoped_grant(*task, folder, tool.name, &grant, signature),
+            None => grant,
+        };
         self.authorize_local(
             run,
             tool,
@@ -1172,10 +1191,11 @@ impl AssistantHost {
                         .await?;
                     } else {
                         result["binding"] = self.env.local_binding_status(tool).await?;
-                        result["configPath"] = json!(crate::commands::get_tool_config_file_path(
-                            tool.as_str().into()
-                        )
-                        .map_err(|_| "assistant_local_unavailable")?);
+                        if let Ok(path) =
+                            crate::commands::get_tool_config_file_path(tool.as_str().into())
+                        {
+                            result["configPath"] = json!(path);
+                        }
                     }
                     Ok(result)
                 }
@@ -1454,6 +1474,35 @@ impl AssistantHost {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn scoped_repair_approval_does_not_carry_to_key_issuance_or_another_target() {
+        use crate::app_config::BindableTool;
+        use crate::services::assistant::tools::task::{Access, Task};
+        use std::path::Path;
+
+        let task = Task {
+            tool: BindableTool::Dsh,
+            access: Access::Configure,
+        };
+        let same_operation = |task, folder: &str, grant| {
+            super::scoped_grant(task, Path::new(folder), "rebind_tool", grant, "same-args")
+        };
+        let write = same_operation(task, "/home", "write_config");
+        assert_ne!(write, same_operation(task, "/home", "exec:rebind_tool"));
+        assert_ne!(write, same_operation(task, "/other", "write_config"));
+        assert_ne!(
+            write,
+            same_operation(
+                Task {
+                    tool: BindableTool::Claude,
+                    ..task
+                },
+                "/home",
+                "write_config"
+            )
+        );
+    }
 
     #[test]
     fn local_task_state_keeps_only_a_pending_verification() {

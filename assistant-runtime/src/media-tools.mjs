@@ -58,7 +58,7 @@ function guidelines(media) {
     );
   if (media.speech)
     lines.push(
-      `generate_speech reads text aloud with ${media.speech.model}. For a video with dialogue or a given voice, make the speech first and pass its attachment id to generate_video in material_ids.`,
+      `generate_speech reads text aloud with ${media.speech.model} only when the user explicitly requests audio or selects speech generation. Do not add narration to a document, turn speaker notes into audio, or make a separate speech file just because a video has dialogue. Respect any instruction not to generate audio.`,
     );
   for (const hint of media.hints ?? [])
     lines.push(

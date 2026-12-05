@@ -26,17 +26,32 @@ import type { ToolInstallationInfo } from "@/lib/api/toolUpdates";
 import * as tauri from "@tauri-apps/api/core";
 import { useState } from "react";
 
+const installer = vi.hoisted(() => ({
+  install: vi.fn(),
+  onDone: null as ((toolId: string, code: number) => void) | null,
+}));
+
 vi.mock("@/lib/bindTools", () => ({ bindTools: vi.fn() }));
 vi.mock("@/hooks/useToolInstall", () => ({
-  useToolInstall: () => ({
-    installing: new Set(),
-    install: vi.fn(),
-    error: null,
-    progress: {},
-  }),
+  useToolInstall: (onDone: (toolId: string, code: number) => void) => {
+    installer.onDone = onDone;
+    return {
+      installing: new Set(),
+      install: installer.install,
+      error: null,
+      progress: {},
+    };
+  },
 }));
 vi.mock("@/hooks/useToolInstallCapabilities", () => ({
-  useToolInstallCapabilities: () => ["claude"],
+  useToolInstallCapabilities: () => [
+    "claude",
+    "grok",
+    "mcode",
+    "kimi",
+    "omp",
+    "copilot",
+  ],
 }));
 
 beforeAll(() => i18n.addResourceBundle("zh", "translation", zh, true, true));
@@ -78,6 +93,38 @@ describe("AddToolsDialog binding lifecycle", () => {
     expect(manage).toHaveBeenCalledWith("workbuddy");
     expect(close).toHaveBeenCalledWith(false);
     expect(bindTools).not.toHaveBeenCalled();
+  });
+
+  it("selects the newly installed CLI without reselecting another tool", async () => {
+    const codex = { installationStatus: "installed" as const, version: "1.0" };
+    scan({ codex });
+    vi.mocked(bindTools).mockResolvedValue(["omp"]);
+    render(
+      <AddToolsDialog
+        open
+        alreadyBound={[]}
+        onAdded={vi.fn()}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const initial = await screen.findByRole("button", { name: "确认（1）" });
+    await waitFor(() => expect(initial).toBeEnabled());
+    fireEvent.click(screen.getByText("Codex"));
+    const card = screen
+      .getByText("Oh My Pi")
+      .closest("div.relative") as HTMLElement;
+    await waitFor(() =>
+      expect(within(card).getByRole("button", { name: "安装" })).toBeEnabled(),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "安装" }));
+    expect(installer.install).toHaveBeenCalledWith("omp");
+    scan({ codex, omp: { installationStatus: "installed", version: "2.0" } });
+    act(() => installer.onDone?.("omp", 0));
+
+    const confirm = await screen.findByRole("button", { name: "确认（1）" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(bindTools).toHaveBeenCalledWith(["omp"]));
   });
 
   it("submits only newly selected tools and returns the merged retained list", async () => {
@@ -254,16 +301,14 @@ describe("AddToolsDialog binding lifecycle", () => {
   });
 
   it("ignores a late scan from a previous opening instead of reselecting a cancelled tool", async () => {
-    const current = TOOL_ORDER.map(
-      (name): ToolInstallationInfo => ({
-        name,
-        version: ["claude", "codex"].includes(name) ? "1.0" : null,
-        error: null,
-        installationStatus: ["claude", "codex"].includes(name)
-          ? "installed"
-          : "notInstalled",
-      }),
-    );
+    const current = TOOL_ORDER.map((name): ToolInstallationInfo => ({
+      name,
+      version: ["claude", "codex"].includes(name) ? "1.0" : null,
+      error: null,
+      installationStatus: ["claude", "codex"].includes(name)
+        ? "installed"
+        : "notInstalled",
+    }));
     let finishFirst!: (tools: ToolInstallationInfo[]) => void;
     const firstScan = new Promise<ToolInstallationInfo[]>((resolve) => {
       finishFirst = resolve;

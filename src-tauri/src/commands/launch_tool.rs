@@ -20,6 +20,9 @@ use tauri::{AppHandle, Manager};
 use crate::app_config::AppType;
 use crate::commands::misc::launch_terminal_running_with_env;
 
+#[cfg(any(windows, test))]
+mod claude_windows;
+
 #[derive(Default)]
 struct CliSystemProxy {
     http: Option<String>,
@@ -374,6 +377,11 @@ fn resolve_cli_bin(tool_id: &str) -> Option<&'static str> {
         "opencode" => Some("opencode"),
         "dsh" => Some("dsh"),
         "pi" => Some("pi"),
+        "grok" => Some("grok"),
+        "mcode" => Some("mcode"),
+        "kimi" => Some("kimi"),
+        "omp" => Some("omp"),
+        "copilot" => Some("copilot"),
         _ => None,
     }
 }
@@ -477,6 +485,16 @@ pub async fn launch_tool_cli(app: AppHandle, tool_id: String) -> Result<(), Stri
     // Codex and Claude may live in CODEX_HOME / CLAUDE_CONFIG_DIR.
     crate::agent_env::ready().await;
 
+    if tool_id == "grok" {
+        let state = app.state::<crate::store::AppState>();
+        if crate::native_tools::repair_grok_backend(&state.db)
+            .await
+            .is_err()
+        {
+            log::warn!("Could not refresh the Grok model backend before launch");
+        }
+    }
+
     // Self-heal bindings created by older Ofox versions. Gemini CLI otherwise
     // stops at its first-run auth chooser despite GEMINI_API_KEY being present.
     if tool_id == "gemini" {
@@ -526,6 +544,24 @@ pub async fn launch_tool_cli(app: AppHandle, tool_id: String) -> Result<(), Stri
         None
     };
 
+    #[cfg(target_os = "macos")]
+    let resolved = match tool_id.as_str() {
+        "copilot"
+            if matches!(
+                super::tool_update::probe_executable("copilot").await,
+                Err(super::tool_update::ProbeError::NotFound)
+            ) =>
+        {
+            super::misc::managed_copilot().map(|(path, _)| path)
+        }
+        "omp" => super::tool_update::probe_executable("omp")
+            .await
+            .ok()
+            .map(|installation| installation.path.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    #[cfg(target_os = "macos")]
+    let bin = resolved.as_deref().unwrap_or(bin);
     let args = cli_args(&tool_id, bin, selection.as_deref());
 
     // `$SHELL -l -i -c "…"`：交给用户的 login shell 处理 rc 加载，
@@ -563,7 +599,12 @@ pub async fn launch_tool_cli(app: AppHandle, tool_id: String) -> Result<(), Stri
 /// Launch with the same native config directory used by binding and sessions,
 /// even when the login shell's profile changes an inherited override.
 pub(crate) fn native_config_env(tool: &str) -> Result<Option<(String, String)>, String> {
-    let Some(tool) = crate::app_config::BindableTool::native(tool) else {
+    let Some(tool) = crate::app_config::BindableTool::native(tool).filter(|tool| {
+        matches!(
+            tool,
+            crate::app_config::BindableTool::Pi | crate::app_config::BindableTool::Dsh
+        )
+    }) else {
         return Ok(None);
     };
     let directory = crate::native_tools::config_dir(tool)?;
@@ -616,6 +657,13 @@ pub async fn launch_tool(app: AppHandle, tool_id: String) -> Result<(), String> 
         return Err("ChatGPT App 目前仅支持 macOS / Windows".to_string());
     }
 
+    if tool_id == "agy" {
+        return launch_antigravity_cli(&app).await;
+    }
+    if tool_id == "claude-desktop" {
+        return launch_claude_desktop().await;
+    }
+
     if tool_id != "workbuddy" {
         return launch_tool_cli(app, tool_id).await;
     }
@@ -648,6 +696,247 @@ pub async fn launch_tool(app: AppHandle, tool_id: String) -> Result<(), String> 
     {
         let _ = path;
         Err("WorkBuddy 首版仅支持 macOS 和 Windows".to_string())
+    }
+}
+
+/// Return the native launch target rather than inferring installation from config.
+pub(crate) async fn claude_desktop_target(
+) -> Result<Option<(std::path::PathBuf, Option<String>)>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::path::PathBuf;
+        let user = crate::config::get_home_dir().join("Applications/Claude.app");
+        for path in [user, PathBuf::from("/Applications/Claude.app")] {
+            if !path
+                .join("Contents/MacOS/Claude")
+                .try_exists()
+                .map_err(|_| "Cannot inspect Claude Desktop")?
+            {
+                continue;
+            }
+            let output = tokio::process::Command::new("/usr/libexec/PlistBuddy")
+                .args(["-c", "Print CFBundleShortVersionString"])
+                .arg(path.join("Contents/Info.plist"))
+                .output()
+                .await
+                .ok();
+            let version = output
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            return Ok(Some((path, version)));
+        }
+    }
+    #[cfg(windows)]
+    return claude_windows::target().await;
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+async fn launch_claude_desktop() -> Result<(), String> {
+    let (target, _) = claude_desktop_target()
+        .await?
+        .ok_or("TOOL_NOT_INSTALLED|claude-desktop")?;
+    #[cfg(target_os = "macos")]
+    let result = tokio::process::Command::new("/usr/bin/open")
+        .arg(target)
+        .status()
+        .await;
+    #[cfg(windows)]
+    return if target.is_absolute() {
+        std::process::Command::new(target).spawn()
+    } else {
+        std::process::Command::new("explorer.exe")
+            .arg(target)
+            .spawn()
+    }
+    .map(|_| ())
+    .map_err(|_| "Could not open Claude Desktop".into());
+    #[cfg(target_os = "macos")]
+    return if result.is_ok_and(|status| status.success()) {
+        Ok(())
+    } else {
+        Err("Could not open Claude Desktop".into())
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = target;
+        Err("Claude Desktop is available on macOS and Windows".into())
+    }
+}
+
+async fn launch_antigravity_cli(app: &AppHandle) -> Result<(), String> {
+    use crate::app_config::BindableTool::Agy;
+    use crate::commands::ofox_auth::{acquire_bind_token, OfoxAuthState};
+
+    let install =
+        super::tool_update::probe_executable("agy")
+            .await
+            .map_err(|error| match error {
+                super::tool_update::ProbeError::NotFound => "TOOL_NOT_INSTALLED|agy".into(),
+                _ => "Could not detect Antigravity CLI".to_string(),
+            })?;
+    if install.error.is_some() {
+        return Err("Could not detect Antigravity CLI".into());
+    }
+    let settings = crate::settings::get_settings();
+    if !settings.ofox_apex_resolved.unwrap_or(false) && !settings.ofox_apex_pinned.unwrap_or(false)
+    {
+        crate::ofox_apex::probe_apex_on_startup(app, &crate::proxy::http_client::get()).await;
+    }
+
+    let auth = app.state::<OfoxAuthState>();
+    let state = app.state::<crate::AppState>();
+    let apex = crate::ofox_apex::current_apex();
+    {
+        let _guard = crate::services::ofox_bind::BIND_LOCK.lock().await;
+        crate::native_tools::agy_launch_args(&state.db)?;
+    }
+    let base = crate::ofox_endpoints::gemini_base_url_for(apex)
+        .ok_or("Cannot resolve the OFox Antigravity endpoint")?;
+    let key = acquire_bind_token(Agy, &auth.0).await?;
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err("Invalid OFox key for Antigravity CLI".into());
+    }
+
+    let proxy = terminal_proxy_env(app)?;
+    let (handoff, receiver) = agy_key_handoff(key).await?;
+    let launched = {
+        let _guard = crate::services::ofox_bind::BIND_LOCK.lock().await;
+        if crate::ofox_apex::current_apex() != apex {
+            Err("Ofox 地区已改变，请重新打开 Antigravity CLI".into())
+        } else {
+            crate::native_tools::agy_launch_args(&state.db).and_then(|args| {
+                let launcher = agy_launcher(&install, &args, &handoff, &base)?;
+                launch_terminal_running_with_env(&launcher, "launch_agy", &proxy)
+            })
+        }
+    };
+    if let Err(error) = launched {
+        receiver.abort();
+        return Err(error);
+    }
+    crate::ofox_api_keys::mark_key_used(Agy);
+    Ok(())
+}
+
+/// The terminal loads the key exactly once from loopback. Only a random,
+/// expiring capability appears in launch arguments and scripts.
+async fn agy_key_handoff(key: String) -> Result<(String, tokio::task::JoinHandle<()>), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{timeout, Duration};
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|_| "Cannot start the Antigravity credential handoff")?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "Cannot start the Antigravity credential handoff")?
+        .port();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let expected = format!("GET /{nonce} HTTP/1.");
+    let task = tokio::spawn(async move {
+        let serve = async {
+            for _ in 0..16 {
+                let (mut conn, _) = listener.accept().await?;
+                let matched = timeout(Duration::from_secs(2), async {
+                    let mut request = Vec::new();
+                    for _ in 0..4096 {
+                        request.push(conn.read_u8().await?);
+                        if request.ends_with(b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Ok::<bool, std::io::Error>(
+                        request.starts_with(expected.as_bytes()) && request.ends_with(b"\r\n\r\n"),
+                    )
+                })
+                .await;
+                if matches!(matched, Ok(Ok(true))) {
+                    let header = format!("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", key.len());
+                    conn.write_all(header.as_bytes()).await?;
+                    conn.write_all(key.as_bytes()).await?;
+                    break;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let _ = timeout(Duration::from_secs(120), serve).await;
+    });
+    Ok((format!("http://127.0.0.1:{port}/{nonce}"), task))
+}
+
+fn agy_launcher(
+    install: &super::tool_update::Installation,
+    args: &[String],
+    handoff: &str,
+    base: &str,
+) -> Result<String, String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let script = format!(
+            r#"#!/bin/bash
+trap 'rm -f -- "$0"' EXIT
+set +x
+key="$(/usr/bin/curl -q --noproxy '*' -fsS --max-time 5 -- {})" || exit 1
+[ -n "$key" ] || exit 1
+PATH={} GEMINI_API_KEY="$key" GOOGLE_GEMINI_BASE_URL={} {} {}
+"#,
+            shell_single_quote(handoff),
+            shell_single_quote(&install.search_path),
+            shell_single_quote(base),
+            shell_single_quote(&install.path.to_string_lossy()),
+            args.iter()
+                .map(|arg| shell_single_quote(arg))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let script = super::misc::write_terminal_launcher("agy_session", ".sh", &script)?;
+        Ok(format!(
+            "/bin/bash {}",
+            shell_single_quote(&script.to_string_lossy())
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use base64::Engine as _;
+        let ps_literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let exe = ps_literal(&install.path.to_string_lossy());
+        let shell_path = ps_literal(&install.search_path);
+        let url = ps_literal(handoff);
+        let endpoint = ps_literal(base);
+        let arguments = args
+            .iter()
+            .map(|arg| ps_literal(arg))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$key = & (Join-Path $env:SystemRoot 'System32/curl.exe') -q --noproxy '*' -fsS --max-time 5 {url}
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($key)) {{
+    Write-Error 'Could not receive the OFox credential. Reopen Antigravity CLI from OFox.'
+}}
+$env:PATH = {shell_path}
+$env:GEMINI_API_KEY = $key
+$env:GOOGLE_GEMINI_BASE_URL = {endpoint}
+$agyArgs = @({arguments})
+& {exe} @agyArgs
+exit $LASTEXITCODE
+"#
+        );
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(format!(
+            "powershell.exe -NoLogo -NoProfile -EncodedCommand {encoded}"
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (install, args, handoff, base);
+        Err("Antigravity CLI launch is unavailable on this platform".into())
     }
 }
 

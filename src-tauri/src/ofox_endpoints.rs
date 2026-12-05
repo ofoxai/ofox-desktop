@@ -26,3 +26,7 @@ pub fn anthropic_base_url() -> String {
 pub fn gemini_base_url() -> String {
     format!("{}/gemini", crate::ofox_apex::gateway_base())
 }
+
+pub(crate) fn gemini_base_url_for(apex: &str) -> Option<String> {
+    crate::ofox_apex::gateway_base_for(apex).map(|base| format!("{base}/gemini"))
+}

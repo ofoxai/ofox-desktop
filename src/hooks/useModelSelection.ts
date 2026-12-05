@@ -12,6 +12,7 @@ import { TOOL_PROTOCOL } from "@/lib/api/manageTool";
 import {
   fetchOfoxModels,
   filterOfoxModelsByProtocol,
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   type FetchedModel,
@@ -111,13 +112,15 @@ export function useModelCatalog(tool: string, enabled = true) {
         ? "/v1/chat/completions"
         : undefined;
   const models =
-    tool === "workbuddy"
-      ? filterOfoxModelsForWorkBuddy(all)
-      : tool === "pi" || tool === "dsh"
-        ? filterModelsForNativeTool(all)
-        : tool === "opencode"
-          ? filterOfoxModelsForOpenCode(all)
-          : filterOfoxModelsByProtocol(all, protocol, endpoint);
+    tool === "agy"
+      ? filterOfoxModelsForAntigravity(all)
+      : tool === "workbuddy"
+        ? filterOfoxModelsForWorkBuddy(all)
+        : tool === "pi" || tool === "dsh"
+          ? filterModelsForNativeTool(all)
+          : tool === "opencode"
+            ? filterOfoxModelsForOpenCode(all)
+            : filterOfoxModelsByProtocol(all, protocol, endpoint);
   return {
     models,
     loading: apex.isPending || catalog.isFetching,

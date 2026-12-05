@@ -31,6 +31,23 @@ const ALLOWED_TOOLS: &[&str] = &[
     "claude", "codex", "gemini", "opencode", "openclaw", "hermes", "dsh", "pi",
 ];
 
+pub(crate) const ADDITIONAL_CLI_INSTALL_TOOLS: &[&str] =
+    &["grok", "mcode", "kimi", "omp", "copilot"];
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) const CLI_VERSION_CHECK_FAILED: &str = "CLI_VERSION_CHECK_FAILED";
+
+fn script_install_allowed(tool: &str) -> bool {
+    ALLOWED_TOOLS.contains(&tool) || ADDITIONAL_CLI_INSTALL_TOOLS.contains(&tool)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) async fn installed_cli_ready(tool: &str) -> bool {
+    super::tool_update::probe_executable(tool)
+        .await
+        .is_ok_and(|installation| installation.error.is_none() && !installation.version.is_empty())
+}
+
 /// 走 Rust 原生下载 + DMG 安装，不经过 Python installer / osascript Terminal。
 /// 与 `ALLOWED_TOOLS` 互斥——同一个 tool_id 不会两条路径都命中。
 const NATIVE_INSTALL_TOOLS: &[&str] = &["chatgpt"];
@@ -43,7 +60,12 @@ pub fn get_tool_install_capabilities() -> Vec<String> {
         all(target_os = "macos", target_arch = "aarch64"),
         target_os = "windows"
     )) {
-        tools.extend(ALLOWED_TOOLS.iter().map(|tool| (*tool).to_string()));
+        tools.extend(
+            ALLOWED_TOOLS
+                .iter()
+                .chain(ADDITIONAL_CLI_INSTALL_TOOLS)
+                .map(|tool| (*tool).to_string()),
+        );
     }
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) || cfg!(target_os = "windows") {
         tools.extend(NATIVE_INSTALL_TOOLS.iter().map(|tool| (*tool).to_string()));
@@ -60,7 +82,7 @@ pub async fn install_tool(
     skip_env: Option<bool>,
     upgrade_node: Option<bool>,
 ) -> Result<i32, String> {
-    let is_script_tool = ALLOWED_TOOLS.contains(&tool_id.as_str());
+    let is_script_tool = script_install_allowed(&tool_id);
     let is_native_tool = NATIVE_INSTALL_TOOLS.contains(&tool_id.as_str());
     if !is_script_tool && !is_native_tool {
         return Err(format!("不支持的工具: {tool_id}"));
@@ -141,6 +163,11 @@ fn cli_label(tool_id: &str) -> &'static str {
         "opencode" => "OpenCode",
         "openclaw" => "OpenClaw",
         "hermes" => "Hermes",
+        "grok" => "Grok Build",
+        "mcode" => "MiniMax Code",
+        "kimi" => "Kimi Code",
+        "omp" => "Oh My Pi",
+        "copilot" => "GitHub Copilot CLI",
         _ => "CLI",
     }
 }
@@ -259,10 +286,21 @@ async fn run_installer(
     spawn_stream_pump(&app, child.stderr.take(), tool_id.clone(), "stderr");
 
     let status = child.wait().await.map_err(|e| e.to_string())?;
-    let code = status.code().unwrap_or(-1);
+    let mut code = status.code().unwrap_or(-1);
     // npm 工具装在 fnm/nvm 的某个 Node 版本里时，写启动脚本（fizzy #1351）。
     if code == 0 && super::tool_update::npm_package(&tool_id).is_some() {
         super::node_launcher::reconcile(&tool_id).await;
+    }
+    if code == 0
+        && ADDITIONAL_CLI_INSTALL_TOOLS.contains(&tool_id.as_str())
+        && !installed_cli_ready(&tool_id).await
+    {
+        let _ = app.emit(
+            "install-tool-log",
+            json!({ "tool": &tool_id, "stream": "stdout",
+                "line": format!("错误: {CLI_VERSION_CHECK_FAILED}") }),
+        );
+        code = 1;
     }
 
     let _ = app.emit(
@@ -348,6 +386,25 @@ fn resolve_init_sh(app: &AppHandle) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use crate::commands::node_requirement::NodeUpgrade;
+
+    #[test]
+    fn new_cli_routes_are_admitted_only_as_script_tools() {
+        let capabilities = get_tool_install_capabilities();
+        let available = cfg!(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            target_os = "windows"
+        ));
+        for tool in ["grok", "mcode", "kimi", "omp", "copilot"] {
+            assert!(script_install_allowed(tool), "{tool}");
+            assert!(!NATIVE_INSTALL_TOOLS.contains(&tool));
+            assert_eq!(
+                capabilities.iter().any(|capability| capability == tool),
+                available
+            );
+        }
+        assert!(!script_install_allowed("claude-desktop"));
+        assert!(!script_install_allowed("agy"));
+    }
 
     #[test]
     fn the_installer_gets_the_upgrade_and_the_version_it_must_reach() {

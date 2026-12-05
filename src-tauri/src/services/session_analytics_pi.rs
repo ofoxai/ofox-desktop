@@ -132,6 +132,7 @@ pub(crate) fn read(db: &Database, roots: &[PathBuf]) -> Result<ParsedSource, App
                 .inherited_entries
                 .iter()
                 .map(|id| native::activity_key("pi", &serde_json::json!(["entry", id]).to_string()))
+                .map(crate::services::session_native_activity::EventKey::from)
                 .collect::<BTreeSet<_>>();
             let events = read
                 .native_activity
@@ -321,7 +322,7 @@ mod tests {
             parsed
                 .native_activity
                 .iter()
-                .filter(|event| event.session_key == key("pi", "child"))
+                .filter(|event| event.session_key.as_ref() == key("pi", "child"))
                 .count(),
             2
         );

@@ -1,4 +1,5 @@
-import { FoxLoader } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
+import { libraryListOptions } from "@/lib/query/libraryQueries";
 import {
   useEffect,
   useLayoutEffect,
@@ -219,22 +220,12 @@ export function LibrarySkillsPage({
   const routingSettings = routingQuery.data;
   const routingReadError =
     routingSettings === undefined && routingQuery.isError;
-  const routingKey = JSON.stringify([
-    routingSettings?.claudeConfigDir,
-    routingSettings?.codexConfigDir,
-    routingSettings?.geminiConfigDir,
-    routingSettings?.opencodeConfigDir,
-    routingSettings?.hermesConfigDir,
-    routingSettings?.openclawConfigDir,
-  ]);
+  const listOptions = libraryListOptions("skills", routingSettings);
+  const routingKey = listOptions.queryKey[2];
   const settings = routingSettings;
   const query = useQuery({
-    queryKey: ["library", "skills", routingKey],
-    queryFn: () => libraryApi.list("skills"),
-    retry: false,
+    ...listOptions,
     enabled: active && routingSettings !== undefined,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
   });
   const data = query.data;
   const rows = data?.skills ?? [];
@@ -1565,7 +1556,7 @@ export function LibrarySkillsPage({
           )}
         </div>
         {query.isPending && !routingReadError && (
-          <FoxLoader label={t("pages.library.loading")} />
+          <LoadingRows label={t("pages.library.loading")} />
         )}
 
         {data?.assistantSkillsError && (

@@ -7,16 +7,20 @@
 use super::session_analytics_core::{Activity, DayBoundary, Window};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+#[path = "session_activity_key.rs"]
+mod key;
+pub use key::EventKey;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeActivityEvent {
-    pub session_key: String,
-    pub event_key: String,
+    pub session_key: Arc<str>,
+    pub event_key: EventKey,
     pub at_ms: i64,
     pub main: bool,
     /// A distinct native source stream. Empty preserves older cache readers.
     #[serde(default)]
-    pub stream_key: String,
+    pub stream_key: Arc<str>,
 }
 
 pub fn activity(
@@ -50,7 +54,7 @@ pub fn activity(
             return Err("missingNativeActivityIdentity".into());
         }
         let duplicate = match seen.insert(
-            (event.session_key.as_str(), event.event_key.as_str()),
+            (event.session_key.as_ref(), &event.event_key),
             (event.at_ms, event.main),
         ) {
             Some(prior) if prior != (event.at_ms, event.main) => {
@@ -65,7 +69,7 @@ pub fn activity(
         // A copied prefix can establish a continuation stream's baseline, but
         // cannot charge an already-seen event again. Clock rollback never
         // lowers this source stream's high-water mark.
-        let prior = match highmarks.entry((event.session_key.as_str(), event.stream_key.as_str())) {
+        let prior = match highmarks.entry((event.session_key.as_ref(), event.stream_key.as_ref())) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let prior = *entry.get();
                 if event.at_ms > prior {
@@ -93,7 +97,7 @@ pub fn activity(
             .ok_or("missingActivityDayBoundary")?;
         let session_amount = result
             .by_session
-            .entry(event.session_key.clone())
+            .entry(event.session_key.to_string())
             .or_default();
         let Some(prior) = prior else {
             continue;
@@ -106,7 +110,7 @@ pub fn activity(
             .daily_sessions
             .entry(day.date.clone())
             .or_default()
-            .insert(event.session_key.clone());
+            .insert(event.session_key.to_string());
         active_dates.insert(day.date.as_str());
         let amount = gap as u64;
         checked_add(&mut result.active_ms, amount)?;

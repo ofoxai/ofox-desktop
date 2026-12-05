@@ -230,7 +230,8 @@ fn read_pi_raw(path: &Path) -> Result<PiRead, AppError> {
                         event.stream_key = super::session_analytics_index::key(
                             "pi-activity-stream",
                             &json!([sid, runtime_generation]).to_string(),
-                        );
+                        )
+                        .into();
                     }
                     read.native_activity.push(event);
                 }

@@ -115,6 +115,13 @@ impl AssistantHost {
             record.messages.push(next.clone());
             Ok(json!({"messageId":mid,"messages":[old,user,next]}))
         })).await?;
+        if let Some(media) = &run.media {
+            // The queued user's stored content is authoritative; runtime
+            // event text or an old generation chip cannot authorize speech.
+            media.observe_user_steering(
+                shown["messages"][1]["content"].as_str().unwrap_or_default(),
+            );
+        }
         *run.live_reply
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(reply_id);

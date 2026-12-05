@@ -7,18 +7,26 @@ import { AssistantLoginRequired, AssistantPage } from "./AssistantPage";
  * Backend IPC still derives the authenticated owner independently. */
 export function AccountAssistantPanel(props: {
   enabled: boolean;
+  opened?: boolean;
   onLoginRequested?: () => void;
 }) {
   if (!props.enabled)
     return <AssistantLoginRequired onLoginRequested={props.onLoginRequested} />;
-  return <SignedInAssistantPanel onLoginRequested={props.onLoginRequested} />;
+  return (
+    <SignedInAssistantPanel
+      opened={props.opened}
+      onLoginRequested={props.onLoginRequested}
+    />
+  );
 }
 
 /** Mounted only within one verified sign-in lifetime. Unknown profile fields
  * can arrive later without replacing the workspace the user already opened. */
 function SignedInAssistantPanel({
+  opened,
   onLoginRequested,
 }: {
+  opened?: boolean;
   onLoginRequested?: () => void;
 }) {
   const { user } = useOfoxAccount();
@@ -81,6 +89,7 @@ function SignedInAssistantPanel({
   return (
     <AssistantPage
       key={boundary.generation}
+      opened={opened}
       onLoginRequested={onLoginRequested}
     />
   );

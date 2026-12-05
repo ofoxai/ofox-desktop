@@ -2335,3 +2335,98 @@ credential slots. With `CC_SWITCH_TEST_HOME` set, OFox's OS-backed credentials
 use a separate service derived from the test profile path. Use the same
 absolute path when checking credential persistence across restarts. The Tauri
 app-config directory override is configured separately from the test home.
+
+## Additional Desktop binding preview
+
+- Grok Build, MiniMax Code, Kimi Code, Oh My Pi, Copilot CLI, Claude Desktop 3P and Antigravity CLI await user acceptance on native macOS and Windows. This preview adds configuration and launch support. Session and usage readers for the seven additions are still unavailable. Library MCP and Skills retain their native adapter list. Local usage filters follow the reported reader capabilities, with the existing nine readers available when capabilities are missing.
+- Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
+- Claude Desktop initially exposes compatible Claude models in 3P mode. The saved Antigravity binding applies to `agy` launched from its bound row in OFox. Antigravity App, IDE and CLI sessions started outside OFox keep their own configuration.
+- The installed macOS candidate bound `agy` 1.5.24 from Tools, saved a different model, and kept the binding and selection after reopening OFox. Both launches passed the active regional endpoint and the same OFox key to the process. An isolated replay of each saved profile against a loopback Gemini endpoint used its selected model and fixture credential. Live inference and Windows execution remain unverified.
+
+The Add Tools dialog offers one-click installation of Grok Build, MiniMax Code,
+Kimi Code, Oh My Pi and GitHub Copilot CLI when the host reports a supported
+installer. Grok, MiniMax and Oh My Pi use the vendor installers. Kimi and Copilot
+use their official npm packages with Node preflight. The app checks the CLI
+version before treating an installation as ready to bind. The macOS Oh My Pi
+probe and launcher also find the vendor's default binary outside the shell PATH.
+Claude Desktop and Antigravity retain their upstream installation paths.
+
+Claude Desktop 3P can seal its gateway credential after startup. Ofox can
+identify the storage format but cannot verify the enclosed credential or infer
+which key paid for an inference. When the rest of the managed profile matches,
+the app remains launchable and model edits preserve the credential. Key changes,
+region reconciliation, recovery and unbinding require evidence of ownership.
+On Windows, the Claude Desktop probe checks the Start app and the standard
+versioned EXE directory. An installation outside those sources may be missed.
+The Windows PowerShell and AppData regression fixtures do not certify a
+vendor-installed Claude Desktop version or its live credential.
+Grok Build loads the selected transport when its process starts. After upgrading
+an existing OFox binding, reopen the CLI to pick up the change. Automatic
+migration needs a current model catalog for the configured region and leaves
+user-edited connection fields alone. A Responses-only endpoint must supply an
+annotations array on each output text part for Grok to read its reply.
+The macOS installer bootstrap uses Apple's Command Line Tools and reports a
+timeout if the OS installation has not completed after 15 minutes. The installer
+fixtures do not substitute for live vendor downloads or a Windows client run.
+If MiniMax Code cannot download its SQLite prebuild, the macOS installer uses
+the active Apple toolchain's SDK for the source build when `SDKROOT` is unset.
+The source build still requires a working compiler and SDK.
+
+## Current-turn speech authorization and document receipts (#1701)
+
+Chat speech generation requires an explicitly selected speech chip or a narrow
+current-user TTS command. Saved voice/model preferences, earlier speech turns,
+speaker notes, attachments and Full Auto do not authorize paid narration.
+Explicit no-audio instructions override the chip; steering can only retain
+explicit TTS intent or revoke the existing run permission, never widen it.
+Ambiguous requests (including a written speech, outline, transcription, code or
+pricing question) remain text-only unless the user selects speech generation.
+The language matcher is deliberately conservative in zh/en/ja and does not
+claim universal natural-language intent recognition. A steering input that
+newly asks for speech must start a new turn if the run did not already expose
+the tool. User-clicked read-aloud and direct media regeneration are separate.
+
+Document cards filter the internal `plan-receipt:` marker only when counting
+and displaying issues. Existing saved receipts and the runtime's structural
+validation remain intact; actual warnings and errors still appear, including
+on historical cards. This does not repair the scientific/visual defects in
+the original PPT samples. Verification of these fixes uses offline/local mock
+providers; no new paid-model or Windows acceptance is implied.
+
+## Console startup and first navigation
+
+The console warms the local session list after region resolution. It also
+warms the Library summary and Instructions list against the current routing
+settings, using the same queries as their pages. MCP and Skills still load on
+first visit to those tabs. The signed-in Assistant starts its data controller
+at idle inside the existing account boundary; its view uses that controller
+when first opened. The signed-out path stays idle. These loads send no model
+request. Library summary and Instructions snapshots remain in memory across a
+late first visit; stale snapshots refresh in the background.
+
+Cold lists, transcripts, the tools scan and usage views use placeholders.
+Successful reads replace them immediately, without the former minimum animation
+duration. The first Sessions response contains verified metadata and file
+capabilities with an optional `usagePending` acknowledgement. The visible page
+requests full usage after that response; an early usage event cannot consume
+the acknowledgement. Hidden preloading stays metadata-only. This still leaves
+a native scan on a process's first read, and totals remain absent until their
+verified read completes. Session transcripts verify the native source on open.
+
+Compressed Codex rollout headers have a bounded, app-local disk
+cache scoped to the configured source root. Native enumeration and physical
+file identity, length, mtime and change time are checked before reuse. Thread
+names remain live. Removed or changed sources are not restored from cached
+rows. Cache failures fall back to native reads; private cache files reject
+symlinks and special files. This cache grants no transcript or mutation
+authority. Windows uses handle-based NTFS ChangeTime for compressed Codex
+headers and their database-backed titles and message counts. Recently changed
+files bypass those caches for one second because rapid writes can share a
+ChangeTime. Absent or unsupported change markers fall back to live metadata
+reads and the existing in-process header scan path. Other providers and
+uncompressed entries do not use this disk cache. Windows native restart,
+invalidation and performance acceptance is pending.
+
+For dsh 0.2 profile diagnosis, Ofox preserves root-level plugin inserts when editing model overrides. The resource library cannot edit MCP services defined inside an insert. Retrying a local repair request allows inspection of the selected tool; a new explicit repair request is required to run another mutation.
+
+Assistant request receipts include the observed request-write stage and a bounded network failure category when a model dispatch fails before an HTTP response. Previously saved receipts have no such fields. A pre-write reset alone cannot identify which network hop closed the connection.

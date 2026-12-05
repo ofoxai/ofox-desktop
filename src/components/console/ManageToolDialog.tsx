@@ -42,6 +42,7 @@ import {
 import {
   fetchOfoxModels,
   filterOfoxModelsByProtocol,
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   type FetchedModel,
@@ -49,6 +50,7 @@ import {
 import { readBoundTools, unbindTool } from "@/lib/bindTools";
 import {
   ofoxBindApi,
+  allowsBindingModelEdit,
   type ToolBindingStatus,
   type UnbindReport,
 } from "@/lib/api/ofoxBind";
@@ -158,6 +160,8 @@ const CONFIGURATION_NOTES: Record<string, string[]> = {
     "modelCompatibility.chatgptDefaultHint",
   ],
   claude: ["modelCompatibility.claudeRememberHint"],
+  "claude-desktop": ["modelCompatibility.claudeDesktopRelaunch"],
+  agy: ["modelCompatibility.agyNextLaunch"],
   codex: ["modelCompatibility.codexRememberHint"],
   gemini: ["modelCompatibility.geminiRememberHint"],
   opencode: ["modelCompatibility.openCodeProtocol"],
@@ -259,7 +263,10 @@ export default function ManageToolDialog({
   const [workBuddyTestLoading, setWorkBuddyTestLoading] = useState(false);
   const workBuddyTestRequest = useRef(0);
   const configurationReady = bindingStatus?.status === "configured";
-  const modelWritable = configurationReady && editSnapshot?.canWrite !== false;
+  const credentialUnverified = bindingStatus?.status === "credentialUnverified";
+  const modelWritable =
+    allowsBindingModelEdit(bindingStatus?.status) &&
+    editSnapshot?.canWrite !== false;
   const operationBusy =
     saving || restoring || unbindLoading || pingLoading || workBuddyTestLoading;
 
@@ -370,9 +377,9 @@ export default function ManageToolDialog({
   // 模型之间切换）。OpenCode 的协议由后端按每个模型分别检测，界面不单独检测。
   const multiModel = tool?.id === "workbuddy" || tool?.id === "opencode";
   const requiredEndpoint =
-    tool?.id === "codex" || tool?.id === "chatgpt"
+    tool && ["codex", "chatgpt", "grok"].includes(tool.id)
       ? "/v1/responses"
-      : tool?.id === "openclaw" || tool?.id === "hermes"
+      : tool && ["openclaw", "hermes", "kimi", "copilot"].includes(tool.id)
         ? "/v1/chat/completions"
         : undefined;
   const fetchModels = useCallback(
@@ -387,13 +394,25 @@ export default function ManageToolDialog({
         setModels(
           // 能输出文字且带工具调用的模型都能选（含 Claude、Gemini），图片、视频生成
           // 模型不列出来。WorkBuddy 只走 chat；OpenCode chat、responses 都行。
-          tool?.id === "workbuddy"
-            ? filterOfoxModelsForWorkBuddy(all)
-            : tool?.id === "pi" || tool?.id === "dsh"
-              ? filterModelsForNativeTool(all)
-              : multiModel
-                ? filterOfoxModelsForOpenCode(all)
-                : filterOfoxModelsByProtocol(all, protocol, requiredEndpoint),
+          tool?.id === "agy"
+            ? filterOfoxModelsForAntigravity(all)
+            : tool?.id === "workbuddy"
+              ? filterOfoxModelsForWorkBuddy(all)
+              : tool?.id === "pi" || tool?.id === "dsh"
+                ? filterModelsForNativeTool(all)
+                : multiModel
+                  ? filterOfoxModelsForOpenCode(all)
+                  : filterOfoxModelsByProtocol(
+                      all,
+                      protocol,
+                      requiredEndpoint,
+                    ).filter(
+                      (model) =>
+                        tool?.id !== "claude-desktop" ||
+                        /^(anthropic\/)?claude-(sonnet|opus|haiku)-/.test(
+                          model.id,
+                        ),
+                    ),
         );
       } catch (e) {
         console.error("[ManageToolDialog] fetchOfoxModels failed", e);
@@ -748,6 +767,7 @@ export default function ManageToolDialog({
   const compatibilityReady =
     multiModel ||
     codexModels ||
+    credentialUnverified ||
     (!compatibilityLoading &&
       !hasIncompatible &&
       (!draftModel ||
@@ -908,7 +928,11 @@ export default function ManageToolDialog({
                     <code key={field} className="block break-all text-[11px]">
                       {field === "current-provider"
                         ? t("toolLifecycle.configuration.currentProvider")
-                        : field}
+                        : field === "claude-credential-unverified"
+                          ? t(
+                              "toolLifecycle.configuration.credentialUnverified",
+                            )
+                          : field}
                     </code>
                   ))}
                   {bindingStatus?.status === "missing" && (
@@ -1123,8 +1147,10 @@ export default function ManageToolDialog({
                             model: result.model,
                             tool: tool.label,
                             reason:
-                              result.reason ??
-                              t("modelCompatibility.incompatibleFallback"),
+                              result.reason === "output_text.annotations"
+                                ? t("modelCompatibility.grokMissingAnnotations")
+                                : (result.reason ??
+                                  t("modelCompatibility.incompatibleFallback")),
                           })}
                         </p>
                       ))
@@ -1358,7 +1384,7 @@ export default function ManageToolDialog({
                     variant="secondary"
                     size="sm"
                     onClick={handleUnbind}
-                    disabled={operationBusy}
+                    disabled={operationBusy || credentialUnverified}
                   >
                     {unbindLoading && (
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />

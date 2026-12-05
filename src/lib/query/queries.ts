@@ -1,4 +1,5 @@
 import {
+  queryOptions,
   useQuery,
   type UseQueryResult,
   keepPreviousData,
@@ -87,12 +88,14 @@ export const useProvidersQuery = (
   });
 };
 
-export const useSettingsQuery = (): UseQueryResult<Settings> => {
-  return useQuery({
-    queryKey: ["settings"],
-    queryFn: async () => settingsApi.get(),
-  });
-};
+export const settingsQueryOptions = queryOptions({
+  queryKey: ["settings"] as const,
+  queryFn: () => settingsApi.get(),
+  networkMode: "always",
+});
+
+export const useSettingsQuery = (): UseQueryResult<Settings> =>
+  useQuery(settingsQueryOptions);
 
 export interface UseUsageQueryOptions {
   enabled?: boolean;

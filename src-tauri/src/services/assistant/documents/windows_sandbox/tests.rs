@@ -1981,3 +1981,36 @@ fn warm_public_cache_rejects_changed_cached_bytes() {
     // Clean only this test's known complete public cache, not another task.
     fs::remove_dir_all(&cached.root).unwrap();
 }
+
+#[test]
+fn fixed_probe_reuses_source_proof_but_rechecks_private_cache() {
+    let public = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let resource = format!("fixed probe asset {}", uuid::Uuid::new_v4());
+    fs::write(public.path().join("resource"), &resource).unwrap();
+    fs::write(other.path().join("resource"), &resource).unwrap();
+    let capability = RuntimeCapability::new().unwrap();
+    let user = current_user().unwrap();
+    let cached = cache_runtime(public.path(), &capability, &user).unwrap();
+    let observation = Observer::timings_only();
+
+    recheck_probe_cache(public.path(), &cached, &capability, &user, &observation).unwrap();
+    let timings = observation.timings().unwrap();
+    let timings = timings.as_array().unwrap();
+    for required in ["cache_acl", "cache_digest"] {
+        assert!(timings.iter().any(|entry| entry["stage"] == required));
+    }
+    assert!(!timings
+        .iter()
+        .any(|entry| entry["stage"] == "cache_source_digest"));
+    assert_eq!(
+        recheck_probe_cache(other.path(), &cached, &capability, &user, &observation).unwrap_err(),
+        RUNTIME_CHANGED
+    );
+    fs::write(cached.root.join("resource"), b"corrupt fixed probe asset").unwrap();
+    assert_eq!(
+        recheck_probe_cache(public.path(), &cached, &capability, &user, &observation).unwrap_err(),
+        UNSAFE_FILE
+    );
+    fs::remove_dir_all(&cached.root).unwrap();
+}

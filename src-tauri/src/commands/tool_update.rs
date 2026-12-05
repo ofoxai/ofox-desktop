@@ -45,6 +45,8 @@ pub(crate) fn npm_package(tool: &str) -> Option<&'static str> {
         "openclaw" => Some("openclaw"),
         "dsh" => Some("@deepseek-ai/dsh"),
         "pi" => Some("@earendil-works/pi-coding-agent"),
+        "kimi" => Some("@moonshot-ai/kimi-code"),
+        "copilot" => Some("@github/copilot"),
         _ => None,
     }
 }
@@ -277,12 +279,41 @@ pub(crate) async fn probe_executable_in(
     let home = crate::config::get_home_dir();
     let mut command = Command::new(shell);
     command.args(["-l", "-i", "-c", &format!(
-        "printf '\\n__OFOX_BIN__%s\\n' \"$(command -v {tool})\"; printf '__OFOX_PATH__%s\\n' \"$PATH\""
+        r#"printf '\n__OFOX_BIN__%s\n' "$(command -v {tool})"; printf '__OFOX_PATH__%s\n' "$PATH""#
     )])
     // A new terminal starts in the home folder; fnm/mise would switch Node in a project folder.
     .current_dir(folder);
     let output = bounded_output(command).await?;
-    let (path, search_path) = shell_resolution(&output)?;
+    let resolution = shell_resolution(&output);
+    #[cfg(target_os = "macos")]
+    let resolution = match resolution {
+        Err(ProbeError::NotFound) if tool == "omp" => {
+            // The official installer leaves ~/.local/bin out of PATH on some shells.
+            let standalone = home.join(".local/bin/omp");
+            let metadata = match std::fs::metadata(&standalone) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ProbeError::NotFound);
+                }
+                Err(error) => return Err(format!("Could not inspect Oh My Pi: {error}").into()),
+            };
+            use std::os::unix::fs::PermissionsExt;
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return Err("Oh My Pi's default executable cannot be run".into());
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let search_path = text
+                .lines()
+                .find_map(|line| line.strip_prefix("__OFOX_PATH__"))
+                .ok_or("Could not read launch shell PATH")?;
+            Ok((
+                standalone.to_string_lossy().into_owned(),
+                search_path.to_owned(),
+            ))
+        }
+        other => other,
+    };
+    let (path, search_path) = resolution?;
     let path = PathBuf::from(path);
     if !candidate_exists(&path)? {
         return Err("Executable disappeared after the launch shell lookup".into());

@@ -11,6 +11,7 @@ import {
   type ProfileTarget,
 } from "@/lib/api/modelProfiles";
 import type { ToolModelSnapshot } from "@/lib/api/modelSelection";
+import { allowsBindingModelEdit } from "@/lib/api/ofoxBind";
 import {
   invalidateModelState,
   MODEL_PROFILES_KEY,
@@ -23,7 +24,7 @@ export function captureProfileTargets(
 ): ProfileTarget[] {
   const targets = new Map<string, ProfileTarget>();
   for (const snapshot of snapshots) {
-    if (snapshot.binding.status !== "configured") continue;
+    if (!allowsBindingModelEdit(snapshot.binding.status)) continue;
     const selection = snapshot.managedSelection;
     if (selection.kind === "single" && !selection.model) continue;
     if (selection.kind === "models" && !selection.models.length) continue;

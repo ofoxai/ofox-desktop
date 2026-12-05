@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FoxLoader } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
+import { libraryListOptions } from "@/lib/query/libraryQueries";
 import { useQuery } from "@tanstack/react-query";
 import { useSettingsQuery } from "@/lib/query/queries";
 import { useTranslation } from "react-i18next";
@@ -209,20 +210,11 @@ export function LibrarySection({
   const routingSettings = routingQuery.data;
   const routingReadError =
     routingSettings === undefined && routingQuery.isError;
-  const routingKey = JSON.stringify([
-    routingSettings?.claudeConfigDir,
-    routingSettings?.codexConfigDir,
-    routingSettings?.geminiConfigDir,
-    routingSettings?.opencodeConfigDir,
-    routingSettings?.hermesConfigDir,
-  ]);
+  const listOptions = libraryListOptions(kind, routingSettings);
+  const routingKey = listOptions.queryKey[2];
   const query = useQuery({
-    queryKey: ["library", kind, routingKey],
-    queryFn: () => libraryApi.list(kind),
-    retry: false,
+    ...listOptions,
     enabled: active && routingSettings !== undefined,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
   });
   const [search, setSearch] = useState("");
   const [view, setView] = useState<OpenView | null>(null);
@@ -1326,7 +1318,7 @@ export function LibrarySection({
         </p>
       )}
       {query.isPending && !routingReadError && (
-        <FoxLoader label={t("pages.library.loading")} />
+        <LoadingRows label={t("pages.library.loading")} />
       )}
       {(query.isError || routingReadError) && (
         <div role="alert" className="space-y-2 text-ctl text-danger">

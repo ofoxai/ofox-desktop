@@ -77,6 +77,174 @@ fn catalog() -> Vec<FetchedModel> {
     ]
 }
 const KEY: &str = "sk-of-ISOLATED-NATIVE-TEST";
+
+#[tokio::test]
+#[serial]
+async fn agy_persists_the_model_for_launch_and_restores_the_private_profile_on_unbind() {
+    let sandbox = crate::test_sandbox::sandbox();
+    let db = Database::init().unwrap();
+    let tool = BindableTool::native("agy").unwrap();
+    let first = model("google/gemini-2.5-flash", "/gemini/v1beta/models");
+    let mut second = model("google/gemini-2.5-pro", "/gemini/v1beta/models");
+    second.supported_endpoints = None;
+    let image = model("google/gemini-2.5-flash-image", "/gemini/v1beta/models");
+    assert!(model_api(tool, &image).is_err());
+    let mut no_tools = first.clone();
+    no_tools.supported_parameters = Some(vec!["temperature".into()]);
+    assert!(model_api(tool, &no_tools).is_err());
+    assert!(agy_launch_args(&db).is_err());
+
+    let profile = primary_path(tool).unwrap();
+    assert!(profile.starts_with(sandbox.home()));
+    let original = r#"{"historySize":12,"customModelsConfig":{"customModels":{"personal":{"modelName":"gemini-api://gemini-personal"}}}}"#;
+    write(&profile, original);
+    let legacy = profile
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("ofox.ai/antigravity-cli/settings.json");
+    write(&legacy, "old terminal-only profile");
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Configured
+    );
+    assert_eq!(
+        snapshot(&db, tool).await.unwrap().model_ids.as_slice(),
+        std::slice::from_ref(&first.id)
+    );
+    assert_eq!(agy_launch_args(&db).unwrap()[1], "--model=ofox-gemini");
+
+    set_model(&db, tool, KEY, &second).await.unwrap();
+    drop(db);
+    let db = Database::init().unwrap();
+    validate_bind(&db, tool, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&db, tool).await.unwrap().model_ids, [second.id]);
+    let contents = fs::read_to_string(&profile).unwrap();
+    assert!(!contents.contains(KEY));
+    assert!(!db
+        .get_bind_record("agy")
+        .unwrap()
+        .unwrap()
+        .record
+        .contains(KEY));
+    let doc: Value = serde_json::from_str(&contents).unwrap();
+    let models = &doc["customModelsConfig"]["customModels"];
+    assert_eq!(
+        models["ofox-gemini"]["modelName"],
+        "gemini-api://gemini-2.5-pro"
+    );
+    assert_eq!(doc["model"], models["ofox-gemini"]["label"]);
+    assert_eq!(
+        models["personal"]["modelName"],
+        "gemini-api://gemini-personal"
+    );
+    let foreign = r#"{"customModelsConfig":{"customModels":[{"label":"Personal"}]}}"#;
+    write(&profile, foreign);
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert_eq!(fs::read_to_string(&profile).unwrap(), foreign);
+    write(&profile, &contents);
+    unbind(&db, tool, false).await.unwrap();
+    assert!(agy_launch_args(&db).is_err());
+    let after: Value = serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(after, serde_json::from_str::<Value>(original).unwrap());
+    assert_eq!(
+        fs::read_to_string(legacy).unwrap(),
+        "old terminal-only profile"
+    );
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+#[serial]
+async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_writes() {
+    use base64::Engine;
+
+    let home = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let tool = BindableTool::ClaudeDesktop;
+    let first = model("anthropic/claude-haiku-5.5", "/anthropic/v1/messages");
+    let second = model("anthropic/claude-sonnet-5", "/anthropic/v1/messages");
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let path = extra::primary_path(tool, &config_dir(tool).unwrap()).unwrap();
+    #[cfg(windows)]
+    assert!(path.starts_with(home.home().join("AppData").join("Local").join("Claude-3p")));
+    #[cfg(target_os = "macos")]
+    assert!(path.starts_with(home.home().join("Library/Application Support/Claude-3p")));
+    assert_eq!(
+        extra::claude_profile_state().unwrap(),
+        json!({"mode":"thirdParty","activeProfile":"ofox"})
+    );
+    let mut data = common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap();
+    let sealed = format!(
+        "__sealed__:v1:{}",
+        base64::engine::general_purpose::STANDARD.encode([42; 96])
+    );
+    let original_url = data["inferenceGatewayBaseUrl"].clone();
+    data["inferenceGatewayApiKey"] = json!(sealed);
+    data["unmanaged"] = json!(true);
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(binding_status(&db, tool).await).unwrap()["status"],
+        "credentialUnverified"
+    );
+    set_model(&db, tool, KEY, &second).await.unwrap();
+    data["inferenceModels"] = json!([{"name": second.id}]);
+    assert_eq!(
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap(),
+        data
+    );
+    let bytes = fs::read(&path).unwrap();
+    assert!(replace_key(&db, tool, KEY, "replacement").await.is_err());
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert!(reconcile_tool_endpoint(&db, tool).await.is_err());
+    assert!(unbind(&db, tool, true).await.is_err());
+    assert!(unbind(&db, tool, false).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let meta = path.with_file_name("_meta.json");
+    let registry = fs::read(&meta).unwrap();
+    fs::remove_file(&meta).unwrap();
+    let incomplete = binding_status(&db, tool).await;
+    assert_eq!(incomplete.status, BindingStatus::Modified);
+    assert!(!incomplete.missing_files.is_empty());
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(&meta, registry).unwrap();
+
+    data["inferenceGatewayBaseUrl"] = json!("https://fixture.invalid");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Modified
+    );
+    data["inferenceGatewayBaseUrl"] = original_url;
+    data["inferenceGatewayApiKey"] = json!("__sealed__:v1:broken");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Modified
+    );
+    data.as_object_mut()
+        .unwrap()
+        .remove("inferenceGatewayApiKey");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Missing
+    );
+}
+
 const PROFILE:&str="# Your patch layer for this dsh profile.\n- id: llm-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    thinking: enabled\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      mine:\n        displayName: Mine\n        apiKeyEnv: MINE_API_KEY\n        api: openai-completions\n        baseURL: https://mine.example/v1\n        models:\n          - id: m1\n";
 
 #[test]
@@ -364,7 +532,9 @@ async fn dsh_01_settings_yaml_refuses_bind_without_writing() {
     write(&h.dsh("settings.yaml"), DSH_01_SETTINGS);
 
     assert_eq!(
-        validate_bind(BindableTool::Dsh, &all[0], &all).unwrap_err(),
+        validate_bind(&db, BindableTool::Dsh, &all[0], &all)
+            .await
+            .unwrap_err(),
         dsh::UPGRADE_HINT
     );
     let error = bind_with_catalog(&db, BindableTool::Dsh, KEY, &all[0], &all)
@@ -599,7 +769,7 @@ async fn dsh_duplicate_config_rows_comment_only_and_flow_patches() {
     let db = Database::memory().unwrap();
     let all = catalog();
     let web = h.dsh("profiles/web/cordis.patch.yml");
-    let duplicate="# Duplicate entries are full-field overlays\n- id: llm-pi-ai\n  config:\n    providers:\n      older: {baseURL: https://old.example}\n- id: llm-pi-ai\n  config: # keep my config comment\n    providers:\n      mine: # keep my provider comment\n        baseURL: https://mine.example/v1\n- id: llm-pi-ai\n  disabled: false\n";
+    let duplicate="# Duplicate entries are full-field overlays\n- insert: # keep extension\n    - id: user-extension\n      name: user-plugin\n- id: llm-pi-ai\n  config:\n    providers:\n      older: {baseURL: https://old.example}\n- id: llm-pi-ai\n  config: # keep my config comment\n    providers:\n      mine: # keep my provider comment\n        baseURL: https://mine.example/v1\n- id: llm-pi-ai\n  disabled: false\n";
     write(&web, duplicate);
     let comment = h.dsh("profiles/desktop/cordis.patch.yml");
     write(&comment, "# Your patch layer for this dsh profile.\n");
@@ -609,6 +779,9 @@ async fn dsh_duplicate_config_rows_comment_only_and_flow_patches() {
         .await
         .unwrap();
     let text = fs::read_to_string(&web).unwrap();
+    assert!(text.contains(
+        "- insert: # keep extension\n    - id: user-extension\n      name: user-plugin\n"
+    ));
     assert!(text.contains("# keep my config comment"));
     assert!(text.contains("# keep my provider comment"));
     assert!(text.contains("older: {baseURL: https://old.example}"));
@@ -1168,4 +1341,130 @@ async fn deleted_native_configs_restore_to_the_new_region_in_both_directions() {
             );
         }
     }
+}
+
+#[test]
+fn dsh_insert_cannot_shadow_a_managed_model_plugin() {
+    for inserts in [
+        "[{id: llm-pi-ai, name: custom}]",
+        "[{group: true, config: [{id: agent-default-model, name: custom}]}]",
+    ] {
+        let patch = format!("- insert: {inserts}");
+        assert!(common::parse(Some(&patch), common::Format::Patch).is_err());
+    }
+}
+
+#[test]
+fn dsh_keeps_tagged_flow_inserts_read_only_when_rendering_would_strip_tags() {
+    let patch = "[{insert: [{id: custom, config: {flag: !!js 'ctx.flag'}}]}]";
+    assert!(common::parse(Some(patch), common::Format::Patch).is_err());
+}
+
+#[tokio::test]
+#[serial]
+async fn grok_binds_the_advertised_chat_backend_and_preserves_responses_only_models() {
+    let home = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let path = home.home().join(".grok/config.toml");
+    let original = "[models]\ndefault='personal'\n[model.personal]\nmodel='mine'\n";
+    write(&path, original);
+    let mut dual = model("deepseek/deepseek-v4.1-flash-1017", "/v1/responses");
+    dual.supported_endpoints
+        .as_mut()
+        .unwrap()
+        .push("/v1/chat/completions".into());
+    let responses = model("responses-only", "/v1/responses");
+    let chat = model("chat-only", "/v1/chat/completions");
+    let tool = BindableTool::Grok;
+    let backend = || {
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Toml).unwrap()["model"]
+            ["ofox-desktop"]["api_backend"]
+            .clone()
+    };
+    bind_with_catalog(&db, tool, KEY, &dual, std::slice::from_ref(&dual))
+        .await
+        .unwrap();
+    assert_eq!(backend(), "chat_completions");
+    set_model(&db, tool, KEY, &responses).await.unwrap();
+    assert_eq!(backend(), "responses");
+    set_model(&db, tool, KEY, &chat).await.unwrap();
+    assert_eq!(backend(), "chat_completions");
+    unbind(&db, tool, false).await.unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[tokio::test]
+#[serial]
+async fn grok_repairs_legacy_binding_with_fresh_catalog_and_keeps_user_edits() {
+    let sandbox = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let tool = BindableTool::Grok;
+    let apex = crate::ofox_apex::current_apex();
+    let path = sandbox.home().join(".grok/config.toml");
+    let original = "[models]\ndefault='personal'\n";
+    write(&path, original);
+    let legacy = model("deepseek/deepseek-v4.1-flash-1017", "/v1/responses");
+    bind_with_catalog(&db, tool, KEY, &legacy, std::slice::from_ref(&legacy))
+        .await
+        .unwrap();
+    let record = common::load(&db, tool.as_str()).unwrap().unwrap();
+    let mut old = serde_json::to_value(record).unwrap();
+    old.as_object_mut().unwrap().remove("grok_backend_checked");
+    db.upsert_bind_record(tool.as_str(), &old.to_string())
+        .unwrap();
+    let mut dual = legacy.clone();
+    dual.supported_endpoints
+        .as_mut()
+        .unwrap()
+        .push("/v1/chat/completions".into());
+    // This is the successful Responses probe cached by the previous release.
+    let cache = crate::config::get_app_config_dir().join("model-compat-cache.json");
+    let k = format!(
+        "{}|grok|{}|/v1/chat/completions,/v1/responses",
+        crate::ofox_apex::gateway_base(),
+        dual.id
+    );
+    write(
+        &cache,
+        &json!({"entries":{k:{"protocol":"responses","checked_at":chrono::Utc::now()}}})
+            .to_string(),
+    );
+    let saved = fs::read_to_string(&path).unwrap();
+    let edited = saved.replace("responses", "messages");
+    write(&path, &edited);
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let custom = format!("{saved}\n# local editor settings\n[editor]\ntheme='mine'\n");
+    write(&path, &custom);
+    let other = if apex == "ofox.ai" {
+        "ofox.io"
+    } else {
+        "ofox.ai"
+    };
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), other).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    extra::repair_grok_backend(&db, &[], apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    extra::repair_grok_backend(&db, std::slice::from_ref(&dual), apex).unwrap();
+    let current = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        common::parse(Some(&current), Format::Toml).unwrap()["model"]["ofox-desktop"]
+            ["api_backend"],
+        "chat_completions"
+    );
+    assert!(
+        common::load(&db, tool.as_str())
+            .unwrap()
+            .unwrap()
+            .grok_backend_checked
+    );
+    extra::repair_grok_backend(&db, &[dual], apex).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
+    unbind(&db, tool, false).await.unwrap();
+    let restored = fs::read_to_string(&path).unwrap();
+    assert!(restored.contains("# local editor settings"));
+    let parsed = common::parse(Some(&restored), Format::Toml).unwrap();
+    assert_eq!(parsed["editor"]["theme"], "mine");
+    assert_eq!(parsed["models"]["default"], "personal");
+    assert!(parsed.pointer("/model/ofox-desktop").is_none());
 }

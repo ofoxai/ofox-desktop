@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   listSessions: vi.fn(),
   listSkills: vi.fn(),
   createSession: vi.fn(),
+  createLocalDiagnostic: vi.fn(),
   getSession: vi.fn(),
   updateSession: vi.fn(),
   deleteSession: vi.fn(),
@@ -1501,6 +1502,7 @@ describe("internal records", () => {
 describe("running a reply", () => {
   it("keeps Full auto questions compact before and after a PPT checklist in the same conversation", async () => {
     current.permissionMode = "fullAuto";
+    current.session.capabilities = [{ id: "local_config", version: 1 }];
     mocks.bootstrap.mockResolvedValue({
       ...capabilities,
       runtime: { ...capabilities.runtime, documents: { formats: ["pptx"] } },
@@ -7047,8 +7049,8 @@ describe("scrolling to the end of a conversation", () => {
     });
     await resolveDetail();
     expect(area).toHaveAttribute("aria-busy", "false");
-    expect(loading).toBeInTheDocument();
-    await screen.findByText("Final answer");
+    expect(loading).not.toBeInTheDocument();
+    expect(screen.getByText("Final answer")).toBeVisible();
     expect(area.querySelectorAll("[data-reasoning]")).toHaveLength(5);
     expect(area.scrollTop).toBe(geometry.height - geometry.view);
   });
@@ -7086,11 +7088,11 @@ describe("scrolling to the end of a conversation", () => {
     const loading = await screen.findByRole("status", {
       name: i18n.t("assistant.loading"),
     });
-    await resolveDetail();
-    expect(loading).toBeInTheDocument();
     const scrollToMatch = vi.mocked(Element.prototype.scrollIntoView);
     expect(scrollToMatch).not.toHaveBeenCalled();
-    await screen.findByText("Latest answer");
+    await resolveDetail();
+    expect(loading).not.toBeInTheDocument();
+    expect(screen.getByText("Latest answer")).toBeVisible();
     expect(scrollToMatch).toHaveBeenCalledWith({ block: "center" });
     expect(scrollToMatch.mock.contexts.at(-1)).toHaveAttribute(
       "data-message-id",
@@ -9967,93 +9969,63 @@ it("local permission display uses host memory after a renderer remount and appro
   );
   expect(hook.result.current.localApprovals).toHaveLength(0);
 });
-it("tool-page entry drafts a local task in a general conversation with the current model", async () => {
+it("opens a saved read-only Claude Desktop diagnosis even without chat models", async () => {
   mocks.bootstrap.mockResolvedValue({
     ...capabilities,
-    localConfigDefinition: {
-      id: "local_config",
-      version: 1,
-      recommendedModel: capabilities.models[1].id,
-      suitableModels: [],
-    },
-  });
-  const hook = renderHook(() => useAssistant(true));
-  await waitFor(() => expect(hook.result.current.bootstrap).not.toBeNull());
-  await act(async () => {
-    await hook.result.current.startLocalConfig(
-      "Diagnose codex in the problem folder",
-    );
-  });
-  expect(mocks.createSession).toHaveBeenCalledWith(
-    expect.objectContaining({
-      modelId: capabilities.defaultModelId,
-      capabilities: [{ id: "local_config", version: 1 }],
-    }),
-  );
-  expect(mocks.updateSession).toHaveBeenCalledWith(
-    expect.objectContaining({ draft: "Diagnose codex in the problem folder" }),
-  );
-  expect(mocks.send).not.toHaveBeenCalled();
-});
-
-it.each([
-  ["a chat model without tools", { tools: false }],
-  ["an image model with tools", { kind: "image", tools: true }],
-  ["a video model without tool metadata", { kind: "video" }],
-] as const)(
-  "uses a compatible model for the tool-page shortcut when the preference is %s",
-  async (_label, preferred) => {
-    mocks.bootstrap.mockResolvedValue({
-      ...capabilities,
-      models: [
-        { ...capabilities.models[0], ...preferred },
-        capabilities.models[1],
-      ],
-      localConfigDefinition: {
-        id: "local_config",
-        version: 1,
-        recommendedModel: capabilities.models[1].id,
-        suitableModels: [capabilities.models[1].id],
-      },
-    });
-    const hook = renderHook(() => useAssistant(true));
-    await waitFor(() => expect(hook.result.current.bootstrap).not.toBeNull());
-    await act(async () => {
-      await hook.result.current.startLocalConfig("Diagnose codex");
-    });
-    expect(mocks.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ modelId: capabilities.models[1].id }),
-    );
-    expect(hook.result.current.newModelId).toBe(capabilities.defaultModelId);
-    expect(mocks.send).not.toHaveBeenCalled();
-  },
-);
-
-it("shows a chat model notice without drafting a local task in a media conversation", async () => {
-  mocks.bootstrap.mockResolvedValue({
-    ...capabilities,
-    models: [{ ...capabilities.models[0], kind: "image", tools: true }],
+    models: [],
+    defaultModelId: null,
   });
   function ToolShortcut() {
     const { locateAssistant } = useShell();
     return (
-      <button onClick={() => locateAssistant("codex")}>Diagnose Codex</button>
+      <button onClick={() => locateAssistant("claude-desktop")}>
+        Diagnose Claude Desktop
+      </button>
     );
   }
+  const diagnosis: AssistantSession = {
+    ...session,
+    id: "diagnostic-session",
+    title: "Local diagnosis · Claude Desktop",
+    modelId: "",
+    localDiagnostic: {
+      tool: "claude-desktop",
+      checkedAt: 1796290000000,
+      installed: true,
+      version: "6.28899.6",
+      binding: "credentialUnverified",
+      changedCount: 0,
+      missingCount: 0,
+      claudeProfile: { mode: "thirdParty", activeProfile: "ofox" },
+    },
+  };
+  mocks.createLocalDiagnostic.mockResolvedValue(diagnosis);
+  mocks.getSession.mockResolvedValue({
+    ...current,
+    session: diagnosis,
+    messages: [],
+  });
   render(
     <ShellProvider openSettings={() => undefined}>
       <ToolShortcut />
       <AssistantPage />
     </ShellProvider>,
   );
-  await userEvent.click(screen.getByRole("button", { name: "Diagnose Codex" }));
-  await waitFor(() =>
-    expect(toasts.warning).toHaveBeenCalledWith(
-      "Choose a chat model that supports tools to diagnose this computer.",
-    ),
+  await userEvent.click(
+    screen.getByRole("button", { name: "Diagnose Claude Desktop" }),
+  );
+  const result = await screen.findByRole("region", { name: diagnosis.title });
+  expect(within(result).getByText(/6\.28899\.6/)).toBeVisible();
+  expect(within(result).getByText("Credential unverified")).toBeVisible();
+  expect(screen.queryByRole("combobox", { name: "Permission" })).toBeNull();
+  expect(mocks.createLocalDiagnostic).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      tool: "claude-desktop",
+      expectedOwner: capabilities.owner,
+      expectedGeneration: 1,
+    }),
   );
   expect(mocks.createSession).not.toHaveBeenCalled();
-  expect(mocks.updateSession).not.toHaveBeenCalled();
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
@@ -10086,6 +10058,27 @@ describe("local configuration in the conversation", () => {
     expectedGeneration: 1,
   };
 
+  it("announces a failed network reply once and keeps its retry action in the transcript", async () => {
+    await openConversation();
+    const emit = await startRun();
+    const { runId } = mocks.send.mock.calls.at(-1)![0];
+    emit("message", {
+      message: {
+        id: "reply",
+        role: "assistant",
+        content: "",
+        runId,
+        createdAt: Date.now(),
+        status: "error",
+        errorCode: "assistant_network_error",
+      },
+    });
+    emit("error", { code: "assistant_network_error" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveClass("sr-only");
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
   it("has no panel or folder card above the transcript, only the composer control", async () => {
     localSession();
     await openConversation();
@@ -10103,7 +10096,14 @@ describe("local configuration in the conversation", () => {
     ).toBeVisible();
   });
 
-  it("always offers the three permission modes, with no switch to turn local configuration on or off", async () => {
+  it("hides permission modes for a session without the local capability", async () => {
+    await openConversation();
+    expect(screen.queryByRole("combobox", { name: "Permission" })).toBeNull();
+    expect(mocks.setPermission).not.toHaveBeenCalled();
+  });
+
+  it("offers permission modes when local configuration is available", async () => {
+    localSession();
     await openConversation();
     expect(permission()).toHaveTextContent("Permission: Default");
     expect(
@@ -10338,13 +10338,10 @@ describe("local configuration in the conversation", () => {
     );
   });
 
-  it("asks the tools page's question without a folder", () => {
+  it("uses the same tool placeholder in localized diagnosis titles", () => {
     for (const [lang, data] of Object.entries({ en, zh, ja })) {
-      expect(data.assistant.local.toolPrompt, lang).not.toMatch(
-        /folder|文件夹|フォルダー/,
-      );
+      expect(data.assistant.local.diagnostic.title, lang).toContain("{{tool}}");
     }
-    expect(zh.assistant.local.toolPrompt).toBe("帮我诊断并修复 {{tool}}。");
   });
 });
 

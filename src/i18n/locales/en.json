@@ -11,6 +11,8 @@
     "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed."
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "The Command Line Tools installation did not finish. Complete it in the macOS installer, then try again.",
+    "versionCheckFailed": "The installer finished, but Ofox could not verify the CLI version. Check the installer output and try again.",
     "exitCode": "Installation did not finish (exit code {{code}}); please retry",
     "nodeUpgrade": {
       "title": "Update Node.js to install {{tool}}",
@@ -122,6 +124,9 @@
     "otherVendor": "Other"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "The response text is missing the annotations array Grok requires",
+    "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
+    "agyNextLaunch": "The saved model applies the next time you open Antigravity CLI from Ofox.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",
     "checkingModel": "Checking that this model works…",
@@ -2848,6 +2853,7 @@
     "binding": {
       "missing": "Binding configuration missing",
       "modified": "Configuration conflict",
+      "credentialUnverified": "Credential unverified",
       "envOverride": "Env variable conflict",
       "unknown": "Configuration check failed",
       "paused": "Key paused"
@@ -2886,6 +2892,7 @@
       "loading": "Checking binding configuration…",
       "missing": "Binding configuration is missing. Saving and tests are paused; you can restore the binding.",
       "modified": "Binding configuration was modified. Review the configuration conflict before making changes.",
+      "credentialUnverified": "Claude Desktop sealed the gateway key. You can open the app and switch models. Verify the credential in Claude Desktop before replacing it or unbinding.",
       "currentProvider": "The current provider is no longer Ofox",
       "unknown": "Binding configuration could not be read. You can still unbind or retry later."
     },
@@ -3308,6 +3315,7 @@
     "open": "Open console →"
   },
   "toolCatalog": {
+    "agyBind": "Connect to Ofox",
     "title": "Tool installation",
     "installedFold": "Other installed tools",
     "installFold": "Install other tools",
@@ -5750,9 +5758,29 @@
       "fullMessage": "Full auto skips individual approvals only for local operations within the current request, such as repairing a launcher or an Ofox binding. This setting applies to this conversation and resets to Default when the app restarts.",
       "fullConfirm": "Turn on full auto",
       "toolEntry": "Not working? Ask the assistant",
-      "toolPrompt": "Help me diagnose and fix {{tool}}.",
-      "shortcutModel": "This diagnostic chat uses {{model}} so it can access tools.",
-      "shortcutNeedsTools": "Choose a chat model that supports tools to diagnose this computer.",
+      "diagnostic": {
+        "title": "Local diagnosis · {{tool}}",
+        "readOnly": "Local diagnosis is read-only",
+        "installation": "Installation",
+        "installed": "Installed",
+        "unknown": "Unable to verify",
+        "binding": "Binding",
+        "configured": "Managed settings match",
+        "modeLabel": "Deployment mode",
+        "profileLabel": "Active profile",
+        "mode": {
+          "thirdParty": "Third-party (3P)",
+          "other": "Other mode",
+          "unset": "Unset"
+        },
+        "profile": {
+          "ofox": "Ofox",
+          "other": "Other profile",
+          "unset": "None selected"
+        },
+        "differences": "Found {{changed}} changed fields and {{missing}} missing configuration entries.",
+        "tools": "Open Tools"
+      },
       "enable": "Enable local configuration",
       "modes": {
         "default": "Default",
@@ -5760,7 +5788,7 @@
         "fullAuto": "Full auto"
       },
       "modeNotes": {
-        "default": "Asks before repairing a launcher or an Ofox binding",
+        "default": "Applies to explicit local repair requests. Asks before changing configuration",
         "autoEdit": "Applies repairs automatically and asks before issuing a new key",
         "fullAuto": "Skips approvals for local operations within each request"
       },

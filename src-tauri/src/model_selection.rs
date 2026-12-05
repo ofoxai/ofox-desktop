@@ -27,6 +27,13 @@ pub(crate) const TOOLS: &[&str] = &[
     "workbuddy",
     "dsh",
     "pi",
+    "grok",
+    "mcode",
+    "kimi",
+    "omp",
+    "copilot",
+    "claude-desktop",
+    "agy",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,7 +245,7 @@ pub(crate) fn revision(db: &Database, input: &str) -> Result<String, String> {
     let tool = BindableTool::from_str(&target).map_err(|_| "未知的工具。".to_string())?;
     let key = crate::settings::get_api_key_meta(tool)
         .map(|meta| json!({ "id": meta.key_id, "owner": meta.owner, "revoked": meta.revoked }));
-    let (provider, files, native) = if matches!(target.as_str(), "pi" | "dsh") {
+    let (provider, files, native) = if BindableTool::native(&target).is_some() {
         (
             Value::Null,
             vec![],

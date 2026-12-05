@@ -2,7 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** `paused`: its Ofox key was stopped at logout; signing in issues a new one. */
 export type BindingStatus =
-  "configured" | "missing" | "modified" | "unknown" | "paused";
+  | "configured"
+  | "missing"
+  | "modified"
+  | "unknown"
+  | "paused"
+  | "credentialUnverified";
+
+export function allowsBindingModelEdit(status?: BindingStatus): boolean {
+  return status === "configured" || status === "credentialUnverified";
+}
 
 /** Read-only status of the managed files, with paths and safe diagnostics only. */
 export interface ToolBindingStatus {

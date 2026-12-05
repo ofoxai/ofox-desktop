@@ -3,7 +3,6 @@
 
 use crate::database::dao::model_profiles::ModelProfileRow;
 use crate::model_selection::{ModelSelection, ProfileTarget, ToolModelSnapshot};
-use crate::services::ofox_bind::status::BindingStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
@@ -55,7 +54,7 @@ pub(crate) fn match_targets(
             .iter()
             .find(|snapshot| snapshot.write_target == target.target)
         {
-            if snapshot.binding.status == BindingStatus::Configured {
+            if snapshot.binding.allows_model_edit() {
                 available += 1;
                 if snapshot.managed_selection == target.selection {
                     matches += 1;

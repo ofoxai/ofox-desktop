@@ -45,7 +45,7 @@ pub(crate) async fn read_one(state: &AppState, id: &str) -> Result<ToolModelSnap
     let tool = BindableTool::from_str(&target).map_err(|_| "未知的工具。".to_string())?;
     let mut snapshot = if target == "workbuddy" {
         crate::workbuddy_config::model_snapshot(&state.db).await?
-    } else if matches!(target.as_str(), "pi" | "dsh") {
+    } else if BindableTool::native(&target).is_some() {
         let (binding, native, revision) =
             crate::native_tools::model_snapshot(&state.db, tool).await?;
         let model = if native.model_ids.len() == 1 {
@@ -221,7 +221,7 @@ pub(crate) async fn save_one(
     if before.revision != expected_revision {
         return Err("模型配置已变化，请刷新后重试。".into());
     }
-    if before.binding.status != BindingStatus::Configured {
+    if !before.binding.allows_model_edit() {
         return Err(before
             .binding
             .message
@@ -444,8 +444,13 @@ mod tests {
     #[test]
     fn an_unknown_tool_id_does_not_sink_the_others() {
         assert_eq!(
-            known_tools(vec!["claude".into(), "copilot".into(), "hermes".into()]),
-            vec!["claude".to_string(), "hermes".to_string()]
+            known_tools(vec![
+                "claude".into(),
+                "unknown-test-tool".into(),
+                "copilot".into(),
+                "hermes".into(),
+            ]),
+            vec!["claude", "copilot", "hermes"]
         );
     }
 }

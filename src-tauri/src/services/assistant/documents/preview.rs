@@ -220,6 +220,7 @@ pub(crate) async fn raster(
             Duration::from_secs(60),
             8192,
             deadline,
+            None,
         )
         .await?
     } else {
@@ -234,6 +235,7 @@ pub(crate) async fn raster(
             Duration::from_secs(60),
             8192,
             deadline,
+            None,
         )
         .await?
     };

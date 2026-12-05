@@ -232,7 +232,7 @@ impl LegacySnapshot {
             .retain(|message| !removed.contains(&message.session_key));
         input
             .native_activity
-            .retain(|event| !removed.contains(&event.session_key));
+            .retain(|event| !removed.contains(event.session_key.as_ref()));
         input
             .source_reasons
             .retain(|reason| reason.tool_id != "codex");
@@ -409,8 +409,8 @@ mod tests {
                 .into(),
             native_activity: ["codex", "claude"]
                 .map(|tool| NativeActivityEvent {
-                    session_key: format!("{tool}-native"),
-                    event_key: format!("{tool}-runtime"),
+                    session_key: format!("{tool}-native").into(),
+                    event_key: format!("{tool}-runtime").into(),
                     at_ms: 2000,
                     main: true,
                     stream_key: tool.into(),
@@ -476,7 +476,10 @@ mod tests {
         assert_eq!(input.messages.len(), 1);
         assert_eq!(input.messages[0].session_key, "claude-native");
         assert_eq!(input.native_activity.len(), 1);
-        assert_eq!(input.native_activity[0].session_key, "claude-native");
+        assert_eq!(
+            input.native_activity[0].session_key.as_ref(),
+            "claude-native"
+        );
         assert!(input
             .source_reasons
             .iter()
