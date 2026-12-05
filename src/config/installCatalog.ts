@@ -110,14 +110,8 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     officialUrl: TOOL_META[toolId].downloadUrl ?? TOOL_META[toolId].projectUrl,
     downloadOnly: TOOL_META[toolId].launchKind === "desktopApp",
     ...CORE_INSTALL_COMMANDS[toolId],
-    platformVerified: true,
+    platformVerified: toolId !== "agy",
   })),
-  {
-    toolId: "agy",
-    label: "Antigravity CLI",
-    officialUrl: "https://antigravity.google/docs/install?tab=cli",
-    platformVerified: false,
-  },
   {
     toolId: "cline",
     label: "Cline CLI",

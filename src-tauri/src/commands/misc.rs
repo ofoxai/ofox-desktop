@@ -347,7 +347,7 @@ pub(crate) fn managed_copilot() -> Option<(String, String)> {
     ))
 }
 
-const VALID_TOOLS: [&str; 16] = [
+const VALID_TOOLS: [&str; 17] = [
     "claude",
     "codex",
     "chatgpt",
@@ -364,6 +364,7 @@ const VALID_TOOLS: [&str; 16] = [
     "omp",
     "copilot",
     "claude-desktop",
+    "agy",
 ];
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -735,7 +736,7 @@ async fn get_single_tool_version_impl(
             ),
         };
     }
-    if matches!(tool, "grok" | "mcode" | "kimi" | "omp" | "copilot") {
+    if matches!(tool, "grok" | "mcode" | "kimi" | "omp" | "copilot" | "agy") {
         let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
         let managed = (tool == "copilot").then(managed_copilot).flatten();
         return match (super::tool_update::probe_executable(tool).await, managed) {

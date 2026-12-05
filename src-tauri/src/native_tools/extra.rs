@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::app_config::BindableTool::{self, *};
 use crate::services::model_fetch::FetchedModel;
 
-use super::common::{get, parse, path, plan, read, FileRecord, Format, Record};
+use super::common::{get, parse, path, plan, plan_from_text, read, FileRecord, Format, Record};
 
 const PROVIDER: &str = "ofox-desktop";
 const COPILOT_MODEL: &str = "default";
@@ -16,6 +16,9 @@ const CLAUDE_PROFILE: &str = "7f8ab401-1b57-4e39-a81a-20e8bac01979";
 const CLAUDE_CONFIG: &str = "claude_desktop_config.json";
 const CLAUDE_KEY: &str = "inferenceGatewayApiKey";
 const CLAUDE_UNVERIFIED: &str = "claude_desktop_credential_unverified";
+pub(super) const AGY_MODEL_KEY: &str = "ofox-gemini";
+const AGY_LABEL_PREFIX: &str = "OFox · ";
+const AGY_MODEL_PATH: &[&str] = &["customModelsConfig", "customModels", AGY_MODEL_KEY];
 
 pub(super) fn claude_sealed_key(path: &[String], value: Option<&Value>) -> bool {
     use base64::Engine;
@@ -61,7 +64,7 @@ pub(super) fn set_claude_model(record: &Record, model_id: &str) -> Result<Record
 }
 type Change = (Vec<String>, Option<Value>, bool);
 
-pub(super) const TOOLS: [BindableTool; 6] = [Grok, Mcode, Kimi, Omp, Copilot, ClaudeDesktop];
+pub(super) const TOOLS: [BindableTool; 7] = [Grok, Mcode, Kimi, Omp, Copilot, ClaudeDesktop, Agy];
 
 pub(super) fn is_extended(tool: &str) -> bool {
     TOOLS.iter().any(|candidate| candidate.as_str() == tool)
@@ -109,6 +112,9 @@ pub(super) fn directory(tool: BindableTool) -> Result<PathBuf, String> {
         }
         Copilot => override_path(&["COPILOT_HOME"])?.unwrap_or_else(|| home.join(".copilot")),
         ClaudeDesktop => claude_dirs()?.1,
+        Agy => crate::config::get_app_config_dir()
+            .join("agy")
+            .join("bound"),
         _ => return Err("Unsupported agent directory".into()),
     };
     Ok(dir)
@@ -195,6 +201,7 @@ pub(super) fn primary_path(tool: BindableTool, dir: &Path) -> Result<PathBuf, St
         ClaudeDesktop => dir
             .join("configLibrary")
             .join(format!("{CLAUDE_PROFILE}.json")),
+        Agy => dir.join("antigravity-cli").join("settings.json"),
         _ => return Err("Unsupported agent configuration".into()),
     })
 }
@@ -231,15 +238,42 @@ fn file(
                 }
                 parent = child;
             }
-            if key.iter().any(|part| {
-                part == PROVIDER || part == CLAUDE_PROFILE || part == "ofox-desktop/default"
-            }) && get(&object, key).is_some()
+            if (key.as_slice() == AGY_MODEL_PATH
+                || key.iter().any(|part| {
+                    part == PROVIDER || part == CLAUDE_PROFILE || part == "ofox-desktop/default"
+                }))
+                && get(&object, key).is_some()
             {
                 return Err("An OFox entry already exists in this agent configuration".into());
             }
         }
+        return plan_from_text(target, format, secret, changes, None, text);
+    }
+    if changes
+        .iter()
+        .any(|(key, _, _)| key.as_slice() == AGY_MODEL_PATH)
+    {
+        let text = read(&target)?;
+        let object = parse(text.as_deref(), format)?;
+        if !agy_model_map_is_object(&object)
+            || saved.is_some_and(|file| {
+                file.owned.iter().any(|owned| {
+                    let current = get(&object, &owned.path);
+                    (owned.connection || current.is_none()) && current != owned.written.as_ref()
+                })
+            })
+        {
+            return Err("Antigravity configuration changed before it could be saved".into());
+        }
+        return plan_from_text(target, format, secret, changes, saved, text);
     }
     plan(target, format, secret, changes, saved)
+}
+
+pub(super) fn agy_model_map_is_object(doc: &Value) -> bool {
+    doc.get("customModelsConfig").is_none_or(|config| {
+        config.is_object() && config.get("customModels").is_none_or(Value::is_object)
+    })
 }
 
 pub(super) fn model_allowed(tool: BindableTool, model: &FetchedModel) -> bool {
@@ -275,10 +309,10 @@ fn grok_backend(api: &str) -> Result<&'static str, String> {
 }
 
 pub(super) fn catalog_protocol(tool: BindableTool) -> &'static str {
-    if tool == ClaudeDesktop {
-        "anthropic"
-    } else {
-        "openai"
+    match tool {
+        ClaudeDesktop => "anthropic",
+        Agy => "gemini",
+        _ => "openai",
     }
 }
 
@@ -295,6 +329,24 @@ pub(super) fn make_plan(
     let name = model.name.as_deref().unwrap_or(id);
     let target = primary_path(tool, dir)?;
     let files = match tool {
+        Agy => {
+            let label = format!("{AGY_LABEL_PREFIX}{id}");
+            let wire_model = super::agy_wire_model(id)?;
+            vec![file(
+                target,
+                Format::Json,
+                false,
+                vec![
+                    leaf(&["modelProvider"], json!("gemini")),
+                    default(&["model"], json!(label)),
+                    leaf(
+                        AGY_MODEL_PATH,
+                        json!({"modelName": format!("gemini-api://{wire_model}"), "label": label}),
+                    ),
+                ],
+                prior,
+            )?]
+        }
         Grok => vec![file(
             target,
             Format::Toml,
@@ -568,6 +620,9 @@ pub(super) fn scopes(
         Omp => doc["providers"][PROVIDER]["models"][0]["id"].as_str(),
         Copilot => doc["models"]["ofox-desktop/default"]["wireModel"].as_str(),
         ClaudeDesktop => doc["inferenceModels"][0]["name"].as_str(),
+        Agy => doc["customModelsConfig"]["customModels"][AGY_MODEL_KEY]["label"]
+            .as_str()
+            .and_then(|label| label.strip_prefix(AGY_LABEL_PREFIX)),
         _ => None,
     }
     .ok_or("The OFox model is unavailable in the agent configuration")?;

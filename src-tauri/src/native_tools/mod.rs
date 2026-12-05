@@ -99,7 +99,10 @@ fn endpoint_field(path: &[String]) -> bool {
 
 /// Protocol selection is based on advertised endpoints, never a vendor-name guess.
 pub(crate) fn model_api(tool: BindableTool, model: &FetchedModel) -> Result<&'static str, String> {
-    if extra::is_extended(tool.as_str()) && !extra::model_allowed(tool, model) {
+    if tool != BindableTool::Agy
+        && extra::is_extended(tool.as_str())
+        && !extra::model_allowed(tool, model)
+    {
         return Err("The model does not support this agent".into());
     }
     let protocol = crate::model_compat::native_protocol_for_save(tool, model)?;
@@ -107,15 +110,49 @@ pub(crate) fn model_api(tool: BindableTool, model: &FetchedModel) -> Result<&'st
         "anthropic" => Ok("anthropic-messages"),
         "responses" => Ok("openai-responses"),
         "chatCompletions" => Ok("openai-completions"),
+        "gemini" if tool == BindableTool::Agy => Ok("gemini"),
         _ => Err("模型没有 Pi/dsh 支持的协议".into()),
     }
 }
 
-fn url(api: &str) -> String {
-    if api == "anthropic-messages" {
-        crate::ofox_endpoints::anthropic_base_url()
+pub(crate) fn agy_wire_model(id: &str) -> Result<&str, String> {
+    let model = id.strip_prefix("google/").unwrap_or(id);
+    if model
+        .strip_prefix("gemini-")
+        .is_some_and(|suffix| !suffix.is_empty())
+        && !model.contains("image")
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        Ok(model)
     } else {
-        crate::ofox_endpoints::openai_v1_base_url()
+        Err("Antigravity CLI requires a Gemini text model".into())
+    }
+}
+
+pub(crate) fn agy_model_allowed(model: &FetchedModel) -> bool {
+    agy_wire_model(&model.id).is_ok() && extra::model_allowed(BindableTool::Agy, model)
+}
+
+/// The caller holds BIND_LOCK until Terminal has been opened or the launch aborted.
+pub(crate) fn agy_launch_args(db: &Database) -> Result<[String; 2], String> {
+    let tool = BindableTool::Agy;
+    let record = require_record(db, tool)?;
+    if health(&record, tool)?.status != BindingStatus::Configured {
+        return Err("接入配置已改变，请先检查或恢复绑定".into());
+    }
+    Ok([
+        format!("--gemini_dir={}", record.directory.display()),
+        format!("--model={}", extra::AGY_MODEL_KEY),
+    ])
+}
+
+fn url(api: &str) -> String {
+    match api {
+        "anthropic-messages" => crate::ofox_endpoints::anthropic_base_url(),
+        "gemini" => crate::ofox_endpoints::gemini_base_url(),
+        _ => crate::ofox_endpoints::openai_v1_base_url(),
     }
 }
 
@@ -157,6 +194,15 @@ fn require_current_key(record: &Record, key: &str) -> Result<(), String> {
 
 fn health(record: &Record, tool: BindableTool) -> Result<ToolBindingStatus, String> {
     let mut status = common::status(record, &config_dir(tool)?, tool)?;
+    if tool == BindableTool::Agy && status.status == BindingStatus::Missing {
+        let text = common::read(&primary_path(tool)?)?;
+        let doc = common::parse(text.as_deref(), Format::Json)?;
+        if !extra::agy_model_map_is_object(&doc) {
+            return Ok(ToolBindingStatus::modified(vec![
+                "customModelsConfig".into()
+            ]));
+        }
+    }
     if status.allows_model_edit() {
         let selected = match tool {
             BindableTool::Pi => pi::scopes(record),
@@ -287,11 +333,21 @@ pub(crate) async fn model_snapshot(
     Ok((binding, native, revision))
 }
 
-pub(crate) fn validate_bind(
+pub(crate) async fn validate_bind(
+    db: &Database,
     tool: BindableTool,
     model: &FetchedModel,
     catalog: &[FetchedModel],
 ) -> Result<(), String> {
+    let _guard = BIND_LOCK.lock().await;
+    if tool == BindableTool::Agy {
+        if let Some(record) = common::load(db, tool.as_str())? {
+            if health(&record, tool)?.status != BindingStatus::Configured {
+                return Err("接入配置已改变，请先检查或恢复绑定".into());
+            }
+            return Ok(());
+        }
+    }
     let directory = config_dir(tool)?;
     match tool {
         BindableTool::Pi => pi::plan(&directory, "__ofox_validation_only__", model, catalog, None),
@@ -315,6 +371,9 @@ pub(crate) async fn bind_with_catalog(
     if let Some(record) = &previous {
         if health(record, tool)?.status != BindingStatus::Configured {
             return Err("接入配置已改变，请先检查或恢复绑定".into());
+        }
+        if tool == BindableTool::Agy {
+            return Ok(());
         }
     }
     let directory = config_dir(tool)?;
@@ -418,6 +477,19 @@ pub(crate) async fn restore_missing(
     for file in &mut record.files {
         let text = common::read(&file.path)?;
         let current = common::parse(text.as_deref(), file.format)?;
+        if tool == BindableTool::Agy
+            && (!extra::agy_model_map_is_object(&current)
+                || file
+                    .owned
+                    .iter()
+                    .filter(|owned| owned.connection)
+                    .any(|owned| {
+                        common::get(&current, &owned.path)
+                            .is_some_and(|value| Some(value) != owned.written.as_ref())
+                    }))
+        {
+            return Err("Antigravity configuration changed before it could be restored".into());
+        }
         if tool == BindableTool::ClaudeDesktop {
             extra::require_claude_credential(file, &current)?;
         }
@@ -642,6 +714,10 @@ pub(crate) async fn reconcile_tool_endpoint(
 }
 
 fn reconcile_one(db: &Database, tool: BindableTool) -> Result<bool, String> {
+    // Antigravity receives the currently resolved endpoint when it launches.
+    if tool == BindableTool::Agy {
+        return Ok(false);
+    }
     let Some(mut record) = common::load(db, tool.as_str())? else {
         return Ok(false);
     };

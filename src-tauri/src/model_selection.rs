@@ -33,6 +33,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "omp",
     "copilot",
     "claude-desktop",
+    "agy",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

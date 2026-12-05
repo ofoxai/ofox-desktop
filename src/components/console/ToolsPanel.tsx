@@ -34,6 +34,7 @@ import { useToolInstallCapabilities } from "@/hooks/useToolInstallCapabilities";
 import { useToolLaunch } from "@/hooks/useToolLaunch";
 import { checkToolUpdates } from "@/hooks/useToolUpdates";
 import { settingsApi } from "@/lib/api";
+import { bindTools } from "@/lib/bindTools";
 import { launchErrorMessage } from "@/lib/launchErrors";
 import { ofoxAnalyticsUrl } from "@/lib/ofoxUrls";
 // NOTE: The tools list previously rendered a read-only "已锁定" badge for tools
@@ -115,12 +116,28 @@ export function ToolsPanel({
   const inlineUpdates = useInlineToolUpdates();
   const toolUpdates = inlineUpdates.state;
   const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [bindingAgy, setBindingAgy] = useState(false);
   const addToolTrigger = useRef<HTMLButtonElement>(null);
   const manageTrigger = useRef<HTMLElement | null>(null);
   // null = manage dialog is closed. Holds the snapshot of the tool row that
   // was clicked, so the dialog stays consistent even if `tools` reloads
   // mid-edit (e.g. monthly token refetch).
   const [manageTool, setManageTool] = useState<ManageToolTarget | null>(null);
+
+  async function bindAgy() {
+    if (bindingAgy) return;
+    setBindingAgy(true);
+    try {
+      if ((await bindTools(["agy"])).includes("agy")) {
+        onBoundToolsChanged?.();
+        addToolTrigger.current?.focus();
+      }
+    } catch {
+      toast.error(t("uiCopy.bindFailed"));
+    } finally {
+      setBindingAgy(false);
+    }
+  }
 
   // 「修复」= 用安装器重装这个工具。装完重新检测，卡片自己从「需修复」翻回正常。
   const {
@@ -362,8 +379,8 @@ export function ToolsPanel({
         <OptionalToolsCatalog
           boundTools={boundTools}
           ref={catalog}
-          onLaunchAgy={() => void launchTool("agy")}
-          launchingAgy={launchingTools.has("agy")}
+          onBindAgy={() => void bindAgy()}
+          bindingAgy={bindingAgy}
         />
         <AddToolsDialog
           open={addDialogOpen}

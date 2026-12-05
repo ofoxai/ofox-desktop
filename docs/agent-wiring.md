@@ -112,7 +112,7 @@ The transport boundary scrubs configured credentials from env, headers and remot
 
 ## Additional Desktop bindings
 
-The tool picker supports Grok Build, MiniMax Code, Kimi Code, Oh My Pi, GitHub Copilot CLI and Claude Desktop on macOS and Windows. The native transaction layer tracks OFox fields, restores their previous values on unbind, and reconciles managed gateway addresses when the OFox region changes.
+The tool picker supports Grok Build, MiniMax Code, Kimi Code, Oh My Pi, GitHub Copilot CLI, Claude Desktop and Antigravity CLI on macOS and Windows. The native transaction layer tracks OFox fields, restores their previous values on unbind, and reconciles managed gateway addresses when the OFox region changes.
 
 | Agent | Native configuration at its default location |
 | --- | --- |
@@ -123,7 +123,7 @@ The tool picker supports Grok Build, MiniMax Code, Kimi Code, Oh My Pi, GitHub C
 | Copilot CLI | `~/.copilot/providers.json` and `settings.json`: BYOK provider, wire model and default selector for new sessions. |
 | Claude Desktop | Local `Claude` and `Claude-3p` application directories: deployment mode, OFox gateway profile and active profile entry. A vendor-sealed credential can be reported as unverified while the app remains launchable. Model-only writes preserve the sealed value. Credential changes and automatic cleanup require a matching managed credential. Fully quit and reopen Claude Desktop after a change. |
 
-Antigravity CLI appears in the installation catalog after `agy` is detected. Open with OFox launches it with a separate settings directory and passes the current regional Gemini endpoint and OFox key to that session. The key is delivered from a one-time loopback listener and does not go into the launcher or the profile. Starting `agy` elsewhere uses its own configuration.
+Antigravity CLI can be bound from the installation catalog after `agy` is detected or from Add Tools. The bound row saves model selections in a separate OFox profile. Model compatibility during binding and saving uses only the Gemini catalog. Open launches that profile and passes the current regional Gemini endpoint and OFox key to the process. The profile registers the selected model in the `customModels` map and the launcher selects it explicitly with `--model`. The key is delivered from a one-time loopback listener and stays out of the launcher, profile and binding record. Starting `agy` elsewhere uses its own configuration.
 
 The Tools page opens a read-only diagnostic conversation using the detected tool ID. It saves the local results without a model request. Saved results contain the installation and binding status, version, and counts of differences. Claude Desktop also reports the detected deployment mode and whether the active profile is OFox's. Repair permissions apply only to explicit supported repair requests in an eligible conversation.
 

@@ -130,6 +130,27 @@ export function filterOfoxModelsByProtocol(
   return result;
 }
 
+export function filterOfoxModelsForAntigravity(
+  models: FetchedModel[],
+): FetchedModel[] {
+  return filterOfoxModelsByProtocol(
+    models,
+    "gemini",
+    "/gemini/v1beta/models",
+  ).filter((model) => {
+    const id = model.id.replace(/^google\//, "");
+    const parameters = model.supportedParameters ?? [];
+    return (
+      /^gemini-[A-Za-z0-9_.-]+$/.test(id) &&
+      !id.includes("image") &&
+      (!model.outputModalities || model.outputModalities.includes("text")) &&
+      (parameters.length === 0 ||
+        parameters.includes("tools") ||
+        parameters.includes("tool_choice"))
+    );
+  });
+}
+
 /** WorkBuddy is an OpenAI-compatible agent host, not an OpenAI-vendor-only
  * client. Keep every catalog model that can return text over chat completions
  * and explicitly advertises tool calls. */

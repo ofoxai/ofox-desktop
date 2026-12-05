@@ -139,6 +139,14 @@ export const TOOL_META: Record<
     downloadUrl: "https://claude.com/download",
     launchKind: "desktopApp",
   },
+  agy: {
+    abbr: "AG",
+    label: "Antigravity CLI",
+    color: "bg-blue-700",
+    projectUrl: "https://antigravity.google/docs/install?tab=cli",
+    projectLinkLabel: "官网",
+    cliBin: "agy",
+  },
   workbuddy: {
     abbr: "WB",
     label: "WorkBuddy",
@@ -174,6 +182,7 @@ export const TOOL_ORDER = [
   "omp",
   "copilot",
   "claude-desktop",
+  "agy",
 ];
 
 /** Tool ids in `TOOL_ORDER`, deduplicated; unknown ids keep their order last. */

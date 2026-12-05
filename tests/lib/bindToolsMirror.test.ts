@@ -71,6 +71,25 @@ describe("bindTools.mirrorBoundToolsToSettings", () => {
     expect(legacyReads).toBe(0);
   });
 
+  it("only retains Antigravity after its native binding succeeds", async () => {
+    const bind = vi.fn(async (request: Request) => {
+      const payload = (await request.json()) as { app: string };
+      expect(payload.app).toBe("agy");
+      return new HttpResponse("binding unavailable", { status: 500 });
+    });
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/ofox_bind_tool`, ({ request }) =>
+        bind(request),
+      ),
+      http.post(`${TAURI_ENDPOINT}/save_bound_tools`, () =>
+        HttpResponse.json(true),
+      ),
+    );
+    const { bindTools } = await import("@/lib/bindTools");
+    expect(await bindTools(["agy"])).toEqual([]);
+    expect(bind).toHaveBeenCalledTimes(1);
+  });
+
   it("bindTools writes localStorage AND mirrors boundTools to settings", async () => {
     let savedPayload: Record<string, unknown> | null = null;
     let fullSettingsReads = 0;

@@ -321,7 +321,7 @@ pub async fn bind_tool_to_ofox_internal(
                     tool.as_str()
                 )
             })?;
-        crate::native_tools::validate_bind(tool, model, &catalog.models)?;
+        crate::native_tools::validate_bind(db, tool, model, &catalog.models).await?;
         let key = acquire_bind_token(tool, ofox_manager).await?;
         crate::native_tools::bind_with_catalog(db, tool, &key, model, &catalog.models).await?;
         crate::ofox_api_keys::mark_key_used(tool);

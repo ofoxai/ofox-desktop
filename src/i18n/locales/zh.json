@@ -126,6 +126,7 @@
   "modelCompatibility": {
     "grokMissingAnnotations": "回复的文本缺少 Grok 所需的 annotations 数组",
     "claudeDesktopRelaunch": "完全退出后重新打开 Claude Desktop，第三方连接即可生效。",
+    "agyNextLaunch": "下次从 Ofox 打开 Antigravity CLI 时会使用已保存的模型。",
     "title": "流式兼容性",
     "checking": "正在验证流式兼容性…",
     "checkingModel": "正在确认这个模型能否使用…",
@@ -3314,8 +3315,7 @@
     "open": "打开控制台 →"
   },
   "toolCatalog": {
-    "agyLaunch": "用 Ofox 启动",
-    "agySessionOnly": "Ofox 接入仅在本次终端会话生效",
+    "agyBind": "绑定 Ofox",
     "title": "工具安装",
     "installedFold": "其他已安装工具",
     "installFold": "安装其他工具",

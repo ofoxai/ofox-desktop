@@ -2340,7 +2340,8 @@ app-config directory override is configured separately from the test home.
 
 - Grok Build, MiniMax Code, Kimi Code, Oh My Pi, Copilot CLI, Claude Desktop 3P and Antigravity CLI await user acceptance on native macOS and Windows. This preview adds configuration and launch support. Session and usage readers for the seven additions are still unavailable. Library MCP and Skills retain their native adapter list. Local usage filters follow the reported reader capabilities, with the existing nine readers available when capabilities are missing.
 - Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
-- Claude Desktop initially exposes compatible Claude models in 3P mode. Antigravity is scoped to `agy` started from the OFox tool catalog. Antigravity App and IDE are outside this preview.
+- Claude Desktop initially exposes compatible Claude models in 3P mode. The saved Antigravity binding applies to `agy` launched from its bound row in OFox. Antigravity App, IDE and CLI sessions started outside OFox keep their own configuration.
+- The installed macOS candidate bound `agy` 1.5.24 from Tools, saved a different model, and kept the binding and selection after reopening OFox. Both launches passed the active regional endpoint and the same OFox key to the process. An isolated replay of each saved profile against a loopback Gemini endpoint used its selected model and fixture credential. Live inference and Windows execution remain unverified.
 
 The Add Tools dialog offers one-click installation of Grok Build, MiniMax Code,
 Kimi Code, Oh My Pi and GitHub Copilot CLI when the host reports a supported

@@ -136,6 +136,7 @@ const OFOX_AUTO_BIND_TOOLS: ReadonlySet<string> = new Set([
   "omp",
   "copilot",
   "claude-desktop",
+  "agy",
 ]);
 
 async function selectWorkBuddyDefaults(): Promise<WorkBuddyModelSelection[]> {

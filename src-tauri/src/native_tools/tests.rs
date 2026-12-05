@@ -78,6 +78,89 @@ fn catalog() -> Vec<FetchedModel> {
 }
 const KEY: &str = "sk-of-ISOLATED-NATIVE-TEST";
 
+#[tokio::test]
+#[serial]
+async fn agy_persists_the_model_for_launch_and_restores_the_private_profile_on_unbind() {
+    let sandbox = crate::test_sandbox::sandbox();
+    let db = Database::init().unwrap();
+    let tool = BindableTool::native("agy").unwrap();
+    let first = model("google/gemini-2.5-flash", "/gemini/v1beta/models");
+    let mut second = model("google/gemini-2.5-pro", "/gemini/v1beta/models");
+    second.supported_endpoints = None;
+    let image = model("google/gemini-2.5-flash-image", "/gemini/v1beta/models");
+    assert!(model_api(tool, &image).is_err());
+    let mut no_tools = first.clone();
+    no_tools.supported_parameters = Some(vec!["temperature".into()]);
+    assert!(model_api(tool, &no_tools).is_err());
+    assert!(agy_launch_args(&db).is_err());
+
+    let profile = primary_path(tool).unwrap();
+    assert!(profile.starts_with(sandbox.home()));
+    let original = r#"{"historySize":12,"customModelsConfig":{"customModels":{"personal":{"modelName":"gemini-api://gemini-personal"}}}}"#;
+    write(&profile, original);
+    let legacy = profile
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("ofox.ai/antigravity-cli/settings.json");
+    write(&legacy, "old terminal-only profile");
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    assert_eq!(
+        binding_status(&db, tool).await.status,
+        BindingStatus::Configured
+    );
+    assert_eq!(
+        snapshot(&db, tool).await.unwrap().model_ids.as_slice(),
+        std::slice::from_ref(&first.id)
+    );
+    assert_eq!(agy_launch_args(&db).unwrap()[1], "--model=ofox-gemini");
+
+    set_model(&db, tool, KEY, &second).await.unwrap();
+    drop(db);
+    let db = Database::init().unwrap();
+    validate_bind(&db, tool, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&db, tool).await.unwrap().model_ids, [second.id]);
+    let contents = fs::read_to_string(&profile).unwrap();
+    assert!(!contents.contains(KEY));
+    assert!(!db
+        .get_bind_record("agy")
+        .unwrap()
+        .unwrap()
+        .record
+        .contains(KEY));
+    let doc: Value = serde_json::from_str(&contents).unwrap();
+    let models = &doc["customModelsConfig"]["customModels"];
+    assert_eq!(
+        models["ofox-gemini"]["modelName"],
+        "gemini-api://gemini-2.5-pro"
+    );
+    assert_eq!(doc["model"], models["ofox-gemini"]["label"]);
+    assert_eq!(
+        models["personal"]["modelName"],
+        "gemini-api://gemini-personal"
+    );
+    let foreign = r#"{"customModelsConfig":{"customModels":[{"label":"Personal"}]}}"#;
+    write(&profile, foreign);
+    assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert_eq!(fs::read_to_string(&profile).unwrap(), foreign);
+    write(&profile, &contents);
+    unbind(&db, tool, false).await.unwrap();
+    assert!(agy_launch_args(&db).is_err());
+    let after: Value = serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(after, serde_json::from_str::<Value>(original).unwrap());
+    assert_eq!(
+        fs::read_to_string(legacy).unwrap(),
+        "old terminal-only profile"
+    );
+}
+
 #[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[serial]
@@ -449,7 +532,9 @@ async fn dsh_01_settings_yaml_refuses_bind_without_writing() {
     write(&h.dsh("settings.yaml"), DSH_01_SETTINGS);
 
     assert_eq!(
-        validate_bind(BindableTool::Dsh, &all[0], &all).unwrap_err(),
+        validate_bind(&db, BindableTool::Dsh, &all[0], &all)
+            .await
+            .unwrap_err(),
         dsh::UPGRADE_HINT
     );
     let error = bind_with_catalog(&db, BindableTool::Dsh, KEY, &all[0], &all)

@@ -372,6 +372,7 @@ impl BindableTool {
             "omp" => Some(Self::Omp),
             "copilot" => Some(Self::Copilot),
             "claude-desktop" => Some(Self::ClaudeDesktop),
+            "agy" => Some(Self::Agy),
             _ => None,
         }
     }
@@ -381,9 +382,6 @@ impl FromStr for BindableTool {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.trim().eq_ignore_ascii_case("agy") {
-            return Ok(Self::Agy);
-        }
         if let Some(tool) = Self::native(value) {
             return Ok(tool);
         }

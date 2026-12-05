@@ -619,9 +619,6 @@ impl Environment for AssistantEnvironment {
             if tool == crate::app_config::BindableTool::ClaudeDesktop {
                 return Ok(crate::native_tools::claude_diagnostic_status(&state.db).await);
             }
-            if tool == crate::app_config::BindableTool::Agy {
-                return Ok(serde_json::json!({"status":"unknown"}));
-            }
             let status = if crate::app_config::BindableTool::native(tool.as_str()).is_some() {
                 crate::native_tools::binding_status(&state.db, tool).await
             } else if tool == crate::app_config::BindableTool::WorkBuddy {

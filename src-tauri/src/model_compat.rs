@@ -190,7 +190,13 @@ fn protocols_for(
         }
         BindableTool::ClaudeDesktop => [ANTHROPIC].into_iter().filter(|p| advertised(p)).collect(),
         BindableTool::Claude => vec![ANTHROPIC],
-        BindableTool::Gemini | BindableTool::Agy => vec![GEMINI],
+        BindableTool::Gemini => vec![GEMINI],
+        BindableTool::Agy => {
+            if !crate::native_tools::agy_model_allowed(model) {
+                return Err("需要支持工具调用的 Gemini 文本模型");
+            }
+            [GEMINI].into_iter().filter(|p| advertised(p)).collect()
+        }
     };
     if protocols.is_empty() {
         Err("模型目录未声明该客户端所需的协议端点")
@@ -234,6 +240,9 @@ pub(crate) fn native_protocol_for_save(
     model: &FetchedModel,
 ) -> Result<&'static str, String> {
     let allowed = protocols_for(tool, model).map_err(str::to_string)?;
+    if tool == BindableTool::Agy {
+        return Ok(GEMINI);
+    }
     if let Some(cached) = cached_protocol(&load_cache(), &cache_key(tool, model), Utc::now()) {
         if let Some(protocol) = allowed.iter().find(|p| **p == cached) {
             return Ok(*protocol);
@@ -378,6 +387,19 @@ pub async fn check(
             )
         }
     };
+    // Antigravity binding and model changes use the Gemini catalog. An
+    // automatic compatibility check must never run a billable inference.
+    if tool == BindableTool::Agy && !force_retest {
+        return CompatibilityResult::new(
+            tool,
+            model_id,
+            Some(GEMINI),
+            "compatible",
+            "catalog",
+            None,
+        )
+        .with_allowed(&protocols);
+    }
     let key = cache_key(tool, &model);
     if force_retest {
         // A failed explicit retest must not fall back to an older success
@@ -508,6 +530,16 @@ fn failed_http(status: u16) -> ProbeOutcome {
 }
 
 async fn probe(tool: BindableTool, protocol: &str, model: &str, key: &str) -> ProbeOutcome {
+    let model = if tool == BindableTool::Agy {
+        match crate::native_tools::agy_wire_model(model) {
+            Ok(model) => model,
+            Err(_) => {
+                return ProbeOutcome::Incompatible("Antigravity CLI requires a Gemini text model")
+            }
+        }
+    } else {
+        model
+    };
     let base = crate::ofox_apex::gateway_base();
     let client = crate::proxy::http_client::get();
     let mut request = match protocol {

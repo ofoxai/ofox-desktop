@@ -41,11 +41,8 @@ const CATALOG_ROW_FALLBACK_COLUMNS =
   "supports-[not(grid-template-columns:subgrid)]:grid-cols-[38px_minmax(0,14rem)_minmax(0,1fr)_auto] max-[720px]:supports-[not(grid-template-columns:subgrid)]:grid-cols-[38px_minmax(0,1fr)_auto]";
 export const OptionalToolsCatalog = forwardRef<
   InstallCatalogHandle,
-  { boundTools: string[]; onLaunchAgy?: () => void; launchingAgy?: boolean }
->(function OptionalToolsCatalog(
-  { boundTools, onLaunchAgy, launchingAgy },
-  ref,
-) {
+  { boundTools: string[]; onBindAgy?: () => void; bindingAgy?: boolean }
+>(function OptionalToolsCatalog({ boundTools, onBindAgy, bindingAgy }, ref) {
   const { t } = useTranslation();
   const [inventory, setInventory] = useState<InstallInventoryEntry[]>([]);
   // What is already on this machine is what most people come here to see.
@@ -132,9 +129,6 @@ export const OptionalToolsCatalog = forwardRef<
       ...copyParts,
       info?.version && (!info.managedCopy || status !== "notInstalled")
         ? info.version
-        : "",
-      entry.toolId === "agy" && isInstalled
-        ? t("toolCatalog.agySessionOnly")
         : "",
       !isInstalled && dependency
         ? t(`toolCatalog.dependencies.${dependency}`)
@@ -238,13 +232,13 @@ export const OptionalToolsCatalog = forwardRef<
           {entry.toolId === "agy" &&
             isInstalled &&
             !info?.error &&
-            onLaunchAgy && (
+            onBindAgy && (
               <Button
                 variant="secondary"
-                disabled={launchingAgy}
-                onClick={onLaunchAgy}
+                disabled={bindingAgy}
+                onClick={onBindAgy}
               >
-                {t("toolCatalog.agyLaunch")}
+                {t(bindingAgy ? "uiCopy.binding" : "toolCatalog.agyBind")}
               </Button>
             )}
           <Button

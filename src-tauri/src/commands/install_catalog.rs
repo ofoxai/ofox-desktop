@@ -13,7 +13,6 @@ pub struct InventoryEntry {
 
 fn catalog_binary(tool: &str) -> Option<&'static str> {
     match tool {
-        "agy" => Some("agy"),
         "cline" => Some("cline"),
         "crush" => Some("crush"),
         "codebuddy" => Some("codebuddy"),
@@ -54,7 +53,6 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
         .map(super::misc::ToolVersion::into_catalog_inventory)
         .collect::<Vec<_>>();
     let futures = [
-        "agy",
         "cline",
         "crush",
         "codebuddy",
@@ -134,7 +132,6 @@ mod tests {
 
     #[test]
     fn product_identity_is_not_a_guessed_binary_or_bind_target() {
-        assert_eq!(catalog_binary("agy"), Some("agy"));
         assert_eq!(catalog_binary("goose-cli"), Some("goose"));
         assert_eq!(catalog_binary("deveco-code"), None);
         assert_eq!(catalog_binary("deveco-cli"), None);

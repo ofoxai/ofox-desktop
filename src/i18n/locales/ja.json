@@ -126,6 +126,7 @@
   "modelCompatibility": {
     "grokMissingAnnotations": "応答テキストに Grok が必要とする annotations 配列がありません",
     "claudeDesktopRelaunch": "Claude Desktop を完全に終了してから開き直すと、サードパーティ接続が有効になります。",
+    "agyNextLaunch": "次回 Ofox から Antigravity CLI を起動すると、保存したモデルが使われます。",
     "title": "ストリーミング互換性",
     "checking": "ストリーミング互換性を確認中…",
     "checkingModel": "このモデルが使えるか確認しています…",
@@ -3314,8 +3315,7 @@
     "open": "コンソールを開く →"
   },
   "toolCatalog": {
-    "agyLaunch": "Ofox で起動",
-    "agySessionOnly": "Ofox 接続はこのターミナルセッションに適用されます",
+    "agyBind": "Ofox と連携",
     "title": "ツールのインストール",
     "installedFold": "その他のインストール済みツール",
     "installFold": "その他のツールをインストール",

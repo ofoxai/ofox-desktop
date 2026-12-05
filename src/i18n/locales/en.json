@@ -126,6 +126,7 @@
   "modelCompatibility": {
     "grokMissingAnnotations": "The response text is missing the annotations array Grok requires",
     "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
+    "agyNextLaunch": "The saved model applies the next time you open Antigravity CLI from Ofox.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",
     "checkingModel": "Checking that this model works…",
@@ -3314,8 +3315,7 @@
     "open": "Open console →"
   },
   "toolCatalog": {
-    "agyLaunch": "Open with Ofox",
-    "agySessionOnly": "Uses Ofox in this terminal session",
+    "agyBind": "Connect to Ofox",
     "title": "Tool installation",
     "installedFold": "Other installed tools",
     "installFold": "Install other tools",

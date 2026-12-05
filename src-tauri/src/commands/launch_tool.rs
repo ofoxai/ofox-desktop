@@ -785,23 +785,14 @@ async fn launch_antigravity_cli(app: &AppHandle) -> Result<(), String> {
     }
 
     let auth = app.state::<OfoxAuthState>();
-    let access = auth.0.read().await.get_valid_access_token().await.ok();
-    let catalog =
-        crate::services::model_fetch::fetch_ofox_catalog("gemini", access.as_deref(), false)
-            .await?;
-    let model = catalog
-        .models
-        .iter()
-        .map(|m| crate::gemini_config::normalize_gemini_env_model(&m.id))
-        .filter(|id| {
-            id.starts_with("gemini-")
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        })
-        .find(|id| id.contains("flash") && !id.contains("image"))
-        .ok_or("No compatible OFox Gemini model is available")?;
-    let base = crate::ofox_endpoints::gemini_base_url();
+    let state = app.state::<crate::AppState>();
+    let apex = crate::ofox_apex::current_apex();
+    {
+        let _guard = crate::services::ofox_bind::BIND_LOCK.lock().await;
+        crate::native_tools::agy_launch_args(&state.db)?;
+    }
+    let base = crate::ofox_endpoints::gemini_base_url_for(apex)
+        .ok_or("Cannot resolve the OFox Antigravity endpoint")?;
     let key = acquire_bind_token(Agy, &auth.0).await?;
     if key.is_empty()
         || !key
@@ -811,43 +802,20 @@ async fn launch_antigravity_cli(app: &AppHandle) -> Result<(), String> {
         return Err("Invalid OFox key for Antigravity CLI".into());
     }
 
-    let root = crate::config::get_app_config_dir().join("agy");
-    let profile = root.join(crate::ofox_apex::current_apex());
-    let config = profile.join("antigravity-cli/settings.json");
-    let label = "OFox Gemini";
-    let _guard = crate::config_io::lock();
-    let mut doc = match std::fs::read(&config) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .filter(serde_json::Value::is_object)
-            .ok_or("Cannot read the OFox Antigravity profile")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(_) => return Err("Cannot read the OFox Antigravity profile".into()),
-    };
-    doc["modelProvider"] = serde_json::json!("gemini");
-    doc["model"] = serde_json::json!(label);
-    doc["customModelsConfig"] = serde_json::json!({"customModels":[{
-        "modelName": format!("gemini-api://{base}/v1beta/models/{model}"), "label": label
-    }]});
-    crate::config::atomic_write(
-        &config,
-        &serde_json::to_vec_pretty(&doc)
-            .map_err(|_| "Cannot encode the OFox Antigravity profile")?,
-    )
-    .map_err(|_| "Cannot save the OFox Antigravity profile")?;
-    drop(_guard);
-
     let proxy = terminal_proxy_env(app)?;
     let (handoff, receiver) = agy_key_handoff(key).await?;
-    let args = [format!("--gemini_dir={}", profile.display())];
-    let launcher = match agy_launcher(&install, &args, &handoff, &base) {
-        Ok(launcher) => launcher,
-        Err(error) => {
-            receiver.abort();
-            return Err(error);
+    let launched = {
+        let _guard = crate::services::ofox_bind::BIND_LOCK.lock().await;
+        if crate::ofox_apex::current_apex() != apex {
+            Err("Ofox 地区已改变，请重新打开 Antigravity CLI".into())
+        } else {
+            crate::native_tools::agy_launch_args(&state.db).and_then(|args| {
+                let launcher = agy_launcher(&install, &args, &handoff, &base)?;
+                launch_terminal_running_with_env(&launcher, "launch_agy", &proxy)
+            })
         }
     };
-    if let Err(error) = launch_terminal_running_with_env(&launcher, "launch_agy", &proxy) {
+    if let Err(error) = launched {
         receiver.abort();
         return Err(error);
     }

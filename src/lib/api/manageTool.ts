@@ -22,6 +22,7 @@ export const TOOL_PROTOCOL: Readonly<Record<string, ToolProtocol>> = {
   // Chat and Work use the signed-in OpenAI account, not this API protocol.
   chatgpt: "openai",
   gemini: "gemini",
+  agy: "gemini",
   opencode: "openai",
   openclaw: "openai",
   hermes: "openai",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   pickWorkBuddyCuratedModels,
@@ -20,6 +21,25 @@ function model(overrides: Partial<FetchedModel> = {}): FetchedModel {
     ...overrides,
   };
 }
+
+describe("Antigravity model compatibility", () => {
+  it("accepts Gemini text models with missing metadata and excludes incompatible rows", () => {
+    const gemini = model({
+      id: "google/gemini-2.5-flash",
+      supportedEndpoints: null,
+      supportedParameters: null,
+    });
+    expect(
+      filterOfoxModelsForAntigravity([
+        gemini,
+        { ...gemini, supportedEndpoints: ["/v1/chat/completions"] },
+        { ...gemini, supportedParameters: ["temperature"] },
+        { ...gemini, outputModalities: ["image"] },
+        { ...gemini, id: "google/gemini-2.5-flash-image" },
+      ]),
+    ).toEqual([gemini]);
+  });
+});
 
 describe("WorkBuddy model compatibility", () => {
   it("keeps only text-output chat models with tool calls", () => {

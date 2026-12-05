@@ -42,6 +42,7 @@ import {
 import {
   fetchOfoxModels,
   filterOfoxModelsByProtocol,
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   type FetchedModel,
@@ -160,6 +161,7 @@ const CONFIGURATION_NOTES: Record<string, string[]> = {
   ],
   claude: ["modelCompatibility.claudeRememberHint"],
   "claude-desktop": ["modelCompatibility.claudeDesktopRelaunch"],
+  agy: ["modelCompatibility.agyNextLaunch"],
   codex: ["modelCompatibility.codexRememberHint"],
   gemini: ["modelCompatibility.geminiRememberHint"],
   opencode: ["modelCompatibility.openCodeProtocol"],
@@ -392,23 +394,25 @@ export default function ManageToolDialog({
         setModels(
           // 能输出文字且带工具调用的模型都能选（含 Claude、Gemini），图片、视频生成
           // 模型不列出来。WorkBuddy 只走 chat；OpenCode chat、responses 都行。
-          tool?.id === "workbuddy"
-            ? filterOfoxModelsForWorkBuddy(all)
-            : tool?.id === "pi" || tool?.id === "dsh"
-              ? filterModelsForNativeTool(all)
-              : multiModel
-                ? filterOfoxModelsForOpenCode(all)
-                : filterOfoxModelsByProtocol(
-                    all,
-                    protocol,
-                    requiredEndpoint,
-                  ).filter(
-                    (model) =>
-                      tool?.id !== "claude-desktop" ||
-                      /^(anthropic\/)?claude-(sonnet|opus|haiku)-/.test(
-                        model.id,
-                      ),
-                  ),
+          tool?.id === "agy"
+            ? filterOfoxModelsForAntigravity(all)
+            : tool?.id === "workbuddy"
+              ? filterOfoxModelsForWorkBuddy(all)
+              : tool?.id === "pi" || tool?.id === "dsh"
+                ? filterModelsForNativeTool(all)
+                : multiModel
+                  ? filterOfoxModelsForOpenCode(all)
+                  : filterOfoxModelsByProtocol(
+                      all,
+                      protocol,
+                      requiredEndpoint,
+                    ).filter(
+                      (model) =>
+                        tool?.id !== "claude-desktop" ||
+                        /^(anthropic\/)?claude-(sonnet|opus|haiku)-/.test(
+                          model.id,
+                        ),
+                    ),
         );
       } catch (e) {
         console.error("[ManageToolDialog] fetchOfoxModels failed", e);
