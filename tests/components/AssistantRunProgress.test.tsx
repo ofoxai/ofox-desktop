@@ -188,6 +188,51 @@ describe("a live assistant task", () => {
     expect(screen.queryByText(/Elapsed/)).toBeNull();
   });
 
+  it.each([
+    ["en", "1/3 steps confirmed", "Status unconfirmed"],
+    ["zh", "已确认 1/3 步", "状态未确认"],
+    ["ja", "確認済み 1/3 ステップ", "状態未確認"],
+  ])(
+    "shows an unreported final checklist as unconfirmed in %s",
+    async (language, count, unconfirmed) => {
+      await i18n.changeLanguage(language);
+      render(
+        <AssistantRunProgress
+          {...props()}
+          status="completed"
+          completedAt={Date.now()}
+          plan={[
+            { step: "Find sources", status: "completed" },
+            { step: "Verify terms", status: "in_progress" },
+            { step: "Compare options", status: "pending" },
+          ]}
+        />,
+      );
+      expect(screen.getByText(count)).toBeVisible();
+      await userEvent.click(
+        screen.getByRole("button", { name: new RegExp(count) }),
+      );
+      expect(screen.getAllByRole("img", { name: unconfirmed })).toHaveLength(2);
+      expect(screen.getAllByText(unconfirmed)).toHaveLength(2);
+    },
+  );
+
+  it.each(["stopped", "failed"] as const)(
+    "keeps unfinished steps in a %s run",
+    async (status) => {
+      render(
+        <AssistantRunProgress
+          {...props()}
+          status={status}
+          completedAt={Date.now()}
+          plan={[{ step: "Verify the result", status: "in_progress" }]}
+        />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: /0\/1/ }));
+      expect(screen.getByRole("img", { name: "Unfinished" })).toBeVisible();
+    },
+  );
+
   it("moves focus from hidden execution details to the final summary", async () => {
     const shared = {
       ...props(),

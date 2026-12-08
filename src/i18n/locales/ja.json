@@ -5757,6 +5757,7 @@
       "durationMinutes": "{{minutes}}分{{seconds}}秒",
       "durationHours": "{{hours}}時間{{minutes}}分",
       "stepCount": "{{completed}}/{{total}} ステップ",
+      "confirmedStepCount": "確認済み {{completed}}/{{total}} ステップ",
       "slidesPreviewed_one": "{{count}} 枚のスライドのプレビューを生成しました",
       "slidesPreviewed_other": "{{count}} 枚のスライドのプレビューを生成しました",
       "pptxDelivered": "PPTX を引き渡しました",
@@ -5766,6 +5767,7 @@
       "failed": "実行エラー",
       "interrupted": "中断済み",
       "unfinished": "未完了",
+      "unconfirmed": "状態未確認",
       "mcpActivity": "{{name}} を使用中"
     },
     "local": {

@@ -211,9 +211,11 @@ simple answer before the last automatic-promotion correction. See the
 Task checklists are model-reported presentation. The shared plan tool and prompt
 guidance make multi-stage planning available without local configuration. The
 generic execution gate now requires a plan before multiple tool operations; a
-model may still omit one for purely textual work or leave it incomplete. The UI
-preserves those reported
-states rather than inferring success from tool returns or run completion.
+model may still omit one for purely textual work. While it has an open checklist,
+each normal model request reminds it to report changed steps before answering.
+If it omits the final update, a completed reply shows the confirmed count and
+labels the remaining steps as unconfirmed. The checklist keeps the last reported
+states.
 Historical summaries require new optional message metadata; older messages are
 not reconstructed into invented plans, and interrupted runs without an observed
 end time have no computed duration. Routine local operation records are live-only.

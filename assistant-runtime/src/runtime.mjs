@@ -79,6 +79,7 @@ const planningState = (enabled) => ({
   mode: "undecided",
   responseMode: "undecided",
   operationUsed: false,
+  hasOpenSteps: false,
   claims: new Set(),
   refusals: 0,
   blockedWork: false,
@@ -2030,7 +2031,8 @@ export class AssistantRuntime {
           (!forceInitialPlan &&
             context.planning.mode === "undecided" &&
             tool.name === "beginSingleStep");
-        const capabilityText = prepareTask
+        const filterTools = textOnly || forceInitialPlan || prepareTask;
+        const guidance = prepareTask
           ? "\nTask execution preparation: Answer simple conversational questions directly in this response. For multiple operations, first call updatePlan with at least two meaningful steps. For exactly one operation, call beginSingleStep with no arguments, then execute in the next response. Do not claim unavailable tools: the following execution capabilities are already enabled and become callable after preparation, subject to their existing permissions. Never treat preparation as authorization. " +
             JSON.stringify(
               getCurrentTools(normalizeContext(transcript).messages)
@@ -2046,33 +2048,42 @@ export class AssistantRuntime {
             (context.planning.blockedWork
               ? " An additional operation was attempted and blocked. Record a meaningful multi-stage checklist now, preserve what was already completed, and then retry the blocked work after the plan is acknowledged. Do not replace the required plan with a textual explanation."
               : "")
-          : "";
+          : !summaryRequest &&
+              !compactOnly &&
+              !filterTools &&
+              context.planning.hasOpenSteps
+            ? "\nTask checklist update: Use the latest updatePlan result as the current checklist. Report meaningful status changes with updatePlan as stages finish. Before writing the final answer, report any remaining changes. A synthesis step can be complete when you have reached a supported conclusion that you are about to present. Leave blocked or unverified steps open, and skip the call if no status changed."
+            : "";
         let guided = false;
-        if (textOnly || forceInitialPlan || prepareTask)
+        if (filterTools || guidance)
           transcript = {
             ...transcript,
-            tools: [],
+            ...(filterTools ? { tools: [] } : {}),
             messages: transcript.messages.map((message) =>
               message.role === "system"
                 ? {
                     ...message,
-                    ...(capabilityText && !guided++
+                    ...(guidance && !guided++
                       ? {
                           content:
                             typeof message.content === "string"
-                              ? message.content + capabilityText
+                              ? message.content + guidance
                               : [
                                   ...message.content,
-                                  { type: "text", text: capabilityText },
+                                  { type: "text", text: guidance },
                                 ],
                         }
                       : {}),
-                    toolsAdded: (message.toolsAdded ?? []).filter(
-                      (tool) => !textOnly && isPreparationTool(tool),
-                    ),
-                    toolsRemoved: (message.toolsRemoved ?? []).filter(
-                      (tool) => !textOnly && isPreparationTool(tool),
-                    ),
+                    ...(filterTools
+                      ? {
+                          toolsAdded: (message.toolsAdded ?? []).filter(
+                            (tool) => !textOnly && isPreparationTool(tool),
+                          ),
+                          toolsRemoved: (message.toolsRemoved ?? []).filter(
+                            (tool) => !textOnly && isPreparationTool(tool),
+                          ),
+                        }
+                      : {}),
                   }
                 : message,
             ),

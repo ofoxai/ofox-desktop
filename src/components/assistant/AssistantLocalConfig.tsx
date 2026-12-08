@@ -189,7 +189,7 @@ export function PermissionControl({
 
 /**
  * A reported task checklist, with host warnings kept outside its disclosure.
- * A terminal checklist preserves unfinished steps without execution animation.
+ * A terminal checklist preserves the reported steps without execution animation.
  */
 export function LocalTaskProgress({
   intent,
@@ -197,7 +197,7 @@ export function LocalTaskProgress({
   plan,
   showIntent = true,
   paused = false,
-  terminal = false,
+  terminal,
   collapsible = true,
 }: {
   intent: string | null;
@@ -205,7 +205,7 @@ export function LocalTaskProgress({
   plan: LocalPlanStep[];
   showIntent?: boolean;
   paused?: boolean;
-  terminal?: boolean;
+  terminal?: "ended" | "unfinished";
   collapsible?: boolean;
 }) {
   const { t } = useTranslation();
@@ -261,6 +261,15 @@ export function LocalTaskProgress({
           >
             {plan.map((step, index) => {
               const current = step.status === "in_progress";
+              const unconfirmed =
+                terminal === "ended" && step.status !== "completed";
+              const stateLabel = t(
+                unconfirmed
+                  ? "assistant.progress.unconfirmed"
+                  : terminal && step.status !== "completed"
+                    ? "assistant.progress.unfinished"
+                    : `assistant.local.steps.${step.status}`,
+              );
               const Icon =
                 step.status === "completed"
                   ? CircleCheck
@@ -279,11 +288,7 @@ export function LocalTaskProgress({
                 >
                   <span
                     role="img"
-                    aria-label={t(
-                      terminal && step.status !== "completed"
-                        ? "assistant.progress.unfinished"
-                        : `assistant.local.steps.${step.status}`,
-                    )}
+                    aria-label={stateLabel}
                     className="mt-0.5 flex-none"
                   >
                     <Icon
@@ -300,6 +305,11 @@ export function LocalTaskProgress({
                   <span className="min-w-0 flex-1 break-words">
                     {step.step}
                   </span>
+                  {unconfirmed && (
+                    <span aria-hidden className="shrink-0 text-note">
+                      {stateLabel}
+                    </span>
+                  )}
                 </li>
               );
             })}

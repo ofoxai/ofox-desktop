@@ -308,6 +308,16 @@ test("a non-PPT task plans before execution and publishes real progress across p
         [plan, progress, complete],
       );
       assert.ok(names(f.requests[1]).includes("inspect_fixture"));
+      const reportingReminder = /Task checklist update:/;
+      assert.match(JSON.stringify(f.requests[2]), reportingReminder);
+      assert.match(JSON.stringify(f.requests[4]), reportingReminder);
+      assert.doesNotMatch(JSON.stringify(f.requests[5]), reportingReminder);
+      const finalPlan = f.events.findLastIndex(
+        (event) => event.type === "task_plan",
+      );
+      assert.ok(
+        finalPlan < f.events.findIndex((event) => event.type === "run_end"),
+      );
     });
 });
 
@@ -481,6 +491,7 @@ test("a simple follow-up in the same saved conversation starts without the old c
     "completed",
   );
   assert.deepEqual(names(f.requests[3]), ["beginSingleStep", "updatePlan"]);
+  assert.doesNotMatch(JSON.stringify(f.requests[3]), /Task checklist update:/);
   assert.equal(
     f.events.slice(previous).some((event) => event.type === "task_plan"),
     false,

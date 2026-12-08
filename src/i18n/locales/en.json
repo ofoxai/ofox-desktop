@@ -5757,6 +5757,7 @@
       "durationMinutes": "{{minutes}}m {{seconds}}s",
       "durationHours": "{{hours}}h {{minutes}}m",
       "stepCount": "{{completed}}/{{total}} steps",
+      "confirmedStepCount": "{{completed}}/{{total}} steps confirmed",
       "slidesPreviewed_one": "Preview generated for {{count}} slide",
       "slidesPreviewed_other": "Preview generated for {{count}} slides",
       "pptxDelivered": "PPTX delivered",
@@ -5766,6 +5767,7 @@
       "failed": "Run failed",
       "interrupted": "Interrupted",
       "unfinished": "Unfinished",
+      "unconfirmed": "Status unconfirmed",
       "mcpActivity": "Using {{name}}"
     },
     "local": {

@@ -199,7 +199,12 @@ export function taskPlanTool(runtime, context) {
           throw new Error(
             "assistant_invalid_plan: Provide at least two meaningful steps with unfinished work before execution",
           );
-        if (context.planning?.enabled) context.planning.mode = "planned";
+        if (context.planning?.enabled) {
+          context.planning.mode = "planned";
+          context.planning.hasOpenSteps = steps.some(
+            (step) => step.status !== "completed",
+          );
+        }
         runtime.notify(context, "task_plan", { steps });
         if (context.pptx && steps.length) context.pptx.needsInitialPlan = false;
         return taskPlanResult(steps, [...runtime.secrets]);

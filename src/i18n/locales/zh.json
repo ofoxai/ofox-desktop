@@ -5757,6 +5757,7 @@
       "durationMinutes": "{{minutes}}分{{seconds}}秒",
       "durationHours": "{{hours}}小时{{minutes}}分",
       "stepCount": "{{completed}}/{{total}} 步",
+      "confirmedStepCount": "已确认 {{completed}}/{{total}} 步",
       "slidesPreviewed_one": "已生成 {{count}} 页幻灯片预览",
       "slidesPreviewed_other": "已生成 {{count}} 页幻灯片预览",
       "pptxDelivered": "PPTX 已交付",
@@ -5766,6 +5767,7 @@
       "failed": "执行出错",
       "interrupted": "已中断",
       "unfinished": "未完成",
+      "unconfirmed": "状态未确认",
       "mcpActivity": "正在使用 {{name}}"
     },
     "local": {
