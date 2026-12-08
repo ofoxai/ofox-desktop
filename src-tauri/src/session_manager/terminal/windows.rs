@@ -199,8 +199,12 @@ mod tests {
             concat!(
                 "@echo off\r\n",
                 "setlocal DisableDelayedExpansion\r\n",
+                // Capture the shim's directory before the reporter initializes
+                // its own PowerShell provider location.
+                "set \"CD=\"\r\n",
+                "set \"OFOX_TEST_CWD=%CD%\"\r\n",
                 "set \"OFOX_TEST_ARG=%~1\"\r\n",
-                r#"powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::WriteLine($PWD.ProviderPath); [Console]::WriteLine($env:OFOX_TEST_ARG); [Console]::WriteLine($env:PI_CODING_AGENT_DIR)""#,
+                r#"powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::WriteLine($env:OFOX_TEST_CWD); [Console]::WriteLine($env:OFOX_TEST_ARG); [Console]::WriteLine($env:PI_CODING_AGENT_DIR)""#,
                 "\r\n",
             ),
         )
@@ -216,9 +220,16 @@ mod tests {
             .unwrap();
         assert!(result.status.success(), "{:?}", result.stderr);
         let stdout = String::from_utf8(result.stdout).unwrap();
-        assert_eq!(
-            stdout.lines().collect::<Vec<_>>(),
-            [project, session, pi_dir]
+        let mut lines = stdout.lines();
+        let actual_dir = Path::new(lines.next().expect("shim working directory"));
+        assert!(
+            actual_dir.is_absolute(),
+            "unexpected directory: {actual_dir:?}"
         );
+        assert_eq!(
+            actual_dir.canonicalize().unwrap(),
+            Path::new(project).canonicalize().unwrap()
+        );
+        assert_eq!(lines.collect::<Vec<_>>(), [session, pi_dir]);
     }
 }
