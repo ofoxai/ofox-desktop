@@ -1,0 +1,120 @@
+name: Fizzy 2198 Windows x64 preview
+
+# Builds only on the feature branch for user acceptance. It uses no signing
+# secrets and cannot publish an official release.
+on:
+  push:
+    branches: ["codex/fizzy-2198-installer-dac1e2f6"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: joint-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: dac1e2f63a7da87a9cd81a90922e0b2c3bd8715a
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.4"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.12.3"
+          run_install: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify actual session directory on Windows PowerShell 5.1
+        shell: python
+        run: |
+          import base64, json, os, re, shutil, subprocess, tempfile
+          from pathlib import Path
+          assert subprocess.check_output(["git","rev-parse","HEAD"], text=True).strip() == "dac1e2f63a7da87a9cd81a90922e0b2c3bd8715a"
+          code = Path("src-tauri/src/session_manager/terminal/windows.rs").read_text(encoding="utf-8")
+          template = re.search(r'const RESUME_SCRIPT: &str = r#"(.*?)"#;',code,re.S).group(1)
+          with tempfile.TemporaryDirectory() as temp:
+              root=Path(temp)
+              project=root / "project [1] ' %PATH% !"
+              project.mkdir()
+              shim=root / "fixture %PATH%.cmd"
+              shim.write_text('@echo off\nsetlocal DisableDelayedExpansion\nset "CD="\nset "OFOX_TEST_CWD=%CD%"\nset "OFOX_TEST_ARG=%~1"\n"%OFOX_TEST_NODE%" -e "console.log(JSON.stringify([process.env.OFOX_TEST_CWD,process.cwd(),process.env.OFOX_TEST_ARG,process.env.PI_CODING_AGENT_DIR]))"\npowershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::WriteLine($PWD.ProviderPath)"\n',encoding="ascii")
+              arg=r"C:\sessions\模型 %PATH% ! ^ & ’.jsonl"
+              pi=str(root / "Pi ' settings")
+              data=base64.b64encode(json.dumps(dict(executable=str(shim),arguments=[arg],cwd=str(project),piDir=pi)).encode()).decode()
+              command=base64.b64encode(("$data = '"+data+"'\n"+template).encode("utf-16-le")).decode()
+              lines=subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-EncodedCommand",command],env={**os.environ,"OFOX_TEST_NODE":shutil.which("node")},encoding="utf-8").splitlines()
+              captured,cwd,argument,pi_dir=json.loads(lines[0])
+              print("Shim cwd matches:",os.path.samefile(captured,project), "Node cwd matches:",os.path.samefile(cwd,project), "Reporter starts at project:",os.path.samefile(lines[1],project))
+              assert os.path.samefile(captured,project) and os.path.samefile(cwd,project) and (argument,pi_dir)==(arg,pi)
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: branch-packages-${{ matrix.platform }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: branch-packages-${{ matrix.platform }}-cargo-
+      - name: Prepare bundle inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm assistant:prepare
+          node --input-type=module -e 'import fs from "node:fs"; fs.rmSync("src-tauri/target/release/bundle", { recursive: true, force: true });'
+      - name: Build Windows (unsigned)
+        if: runner.os == 'Windows'
+        run: pnpm tauri build --bundles nsis -- --locked
+      - name: Stage installer and source information
+        shell: bash
+        env:
+          PREVIEW_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { createHash } from 'node:crypto';
+          const mac = process.env.PREVIEW_PLATFORM === 'darwin-aarch64';
+          const version = JSON.parse(fs.readFileSync('package.json')).version;
+          const sourceDir = `src-tauri/target/release/bundle/${mac ? 'dmg' : 'nsis'}`;
+          const suffix = mac ? `_${version}_aarch64.dmg` : `_${version}_x64-setup.exe`;
+          const candidates = fs.readdirSync(sourceDir).filter(name => name.endsWith(suffix));
+          if (candidates.length !== 1) throw new Error('Expected one installer for the current version');
+          const name = candidates[0];
+          const stage = path.join(process.env.RUNNER_TEMP, 'ofox-preview');
+          fs.mkdirSync(stage, { recursive: true });
+          const installer = path.join(stage, name);
+          fs.copyFileSync(path.join(sourceDir, name), installer);
+          const hash = createHash('sha256');
+          for await (const chunk of fs.createReadStream(installer)) hash.update(chunk);
+          fs.writeFileSync(path.join(stage, 'SHA256SUMS.txt'), `${hash.digest('hex')}  ${name}\n`);
+          fs.writeFileSync(path.join(stage, 'README.txt'), [
+            `Ofox Desktop ${version} preview`,
+            `Branch: ${process.env.GITHUB_REF_NAME}`,
+            `Commit: ${'dac1e2f63a7da87a9cd81a90922e0b2c3bd8715a'}`,
+            `Platform: ${process.env.PREVIEW_PLATFORM}`,
+            mac ? 'Ad-hoc signed, not notarized.' : 'Unsigned Windows installer.',
+            '',
+          ].join('\n'));
+          NODE
+      - name: Upload preview installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: ofox-preview-${{ matrix.platform }}-dac1e2f63a7da87a9cd81a90922e0b2c3bd8715a
+          path: ${{ runner.temp }}/ofox-preview/
+          if-no-files-found: error
+          retention-days: 30
