@@ -23,6 +23,7 @@ export const TOOL_PROTOCOL: Readonly<Record<string, ToolProtocol>> = {
   chatgpt: "openai",
   gemini: "gemini",
   agy: "gemini",
+  "antigravity-app": "gemini",
   opencode: "openai",
   openclaw: "openai",
   hermes: "openai",

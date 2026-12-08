@@ -8,6 +8,32 @@ import {
   type FetchedModel,
 } from "@/lib/api/model-fetch";
 
+it("leads the WorkBuddy starter set with the newest compatible text model", () => {
+  const older = {
+    ...model(),
+    id: "qwen/qwen-flash",
+    pricingPrompt: "0.0000001",
+    createdAt: 1,
+  };
+  const recent = {
+    ...model(),
+    id: "minimax/minimax-m4",
+    pricingPrompt: "0.0000008",
+    createdAt: 2,
+  };
+  const video = {
+    ...model(),
+    id: "bytedance/seedance",
+    outputModalities: ["video"],
+    createdAt: 3,
+  };
+  expect(
+    pickWorkBuddyCuratedModels(
+      filterOfoxModelsForWorkBuddy([older, recent, video]),
+    )[0]?.id,
+  ).toBe(recent.id);
+});
+
 function model(overrides: Partial<FetchedModel> = {}): FetchedModel {
   return {
     id: "openai/gpt-test",

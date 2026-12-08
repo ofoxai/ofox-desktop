@@ -111,16 +111,15 @@ export function useModelCatalog(tool: string, enabled = true) {
       : tool === "openclaw" || tool === "hermes"
         ? "/v1/chat/completions"
         : undefined;
-  const models =
-    tool === "agy"
-      ? filterOfoxModelsForAntigravity(all)
-      : tool === "workbuddy"
-        ? filterOfoxModelsForWorkBuddy(all)
-        : tool === "pi" || tool === "dsh"
-          ? filterModelsForNativeTool(all)
-          : tool === "opencode"
-            ? filterOfoxModelsForOpenCode(all)
-            : filterOfoxModelsByProtocol(all, protocol, endpoint);
+  const models = ["agy", "antigravity-app"].includes(tool)
+    ? filterOfoxModelsForAntigravity(all)
+    : tool === "workbuddy"
+      ? filterOfoxModelsForWorkBuddy(all)
+      : tool === "pi" || tool === "dsh"
+        ? filterModelsForNativeTool(all)
+        : tool === "opencode"
+          ? filterOfoxModelsForOpenCode(all)
+          : filterOfoxModelsByProtocol(all, protocol, endpoint);
   return {
     models,
     loading: apex.isPending || catalog.isFetching,

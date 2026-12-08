@@ -669,21 +669,26 @@ fn resume_record(meta: &SessionMeta, launch: bool) -> Result<ResumeResult, Strin
         return Err("session.resume.archived".into());
     }
     let args = resume_args(meta)?;
-    let cwd = Some(resume_project(meta)?);
+    let cwd = resume_project(meta)?;
     let pi_dir = if meta.provider_id == "pi" {
         Some(providers::pi::agent_dir()?.to_string_lossy().into_owned())
     } else {
         None
     };
-    let command = render_resume_command(&args, cwd, pi_dir.as_deref(), cfg!(target_os = "windows"));
+    let command = render_resume_command(&args, Some(cwd), pi_dir.as_deref(), cfg!(windows));
     if launch {
         let preferred = crate::settings::get_preferred_terminal();
-        let target = match preferred.as_deref() {
-            Some("iterm2") => "iterm",
-            Some(target) => target,
-            None => "terminal",
-        };
-        super::terminal::launch_terminal(target, &command, None, None)?;
+        #[cfg(windows)]
+        super::terminal::launch(preferred.as_deref(), &args, cwd, pi_dir.as_deref())?;
+        #[cfg(not(windows))]
+        {
+            let target = match preferred.as_deref() {
+                Some("iterm2") => "iterm",
+                Some(target) => target,
+                None => "terminal",
+            };
+            super::terminal::launch_terminal(target, &command, None, None)?;
+        }
     }
     Ok(ResumeResult {
         command,
@@ -699,7 +704,10 @@ fn render_resume_command(
 ) -> String {
     if windows {
         // PowerShell literal quoting avoids interpolation and supports Windows paths.
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let quote = |s: &str| {
+            let literal = s.replace('‘', "‘‘").replace('’', "’’");
+            format!("'{}'", literal.replace('\'', "''"))
+        };
         let cmd = format!(
             "& {}",
             args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
@@ -707,8 +715,13 @@ fn render_resume_command(
         let cmd = pi_dir
             .map(|dir| format!("$env:PI_CODING_AGENT_DIR = {}; {cmd}", quote(dir)))
             .unwrap_or(cmd);
-        cwd.map(|d| format!("Set-Location -LiteralPath {}; {cmd}", quote(d)))
-            .unwrap_or(cmd)
+        cwd.map(|d| {
+            format!(
+                "Set-Location -LiteralPath {} -ErrorAction Stop; {cmd}",
+                quote(d)
+            )
+        })
+        .unwrap_or(cmd)
     } else {
         let cmd = args
             .iter()
@@ -1268,7 +1281,7 @@ mod tests {
         assert!(unix.contains("cd -- '/project '\\'' $(bad)'"));
         let windows = render_resume_command(&args, Some("C:\\project's"), Some("C:\\pi"), true);
         assert!(windows.starts_with(
-            "Set-Location -LiteralPath 'C:\\project''s'; $env:PI_CODING_AGENT_DIR = 'C:\\pi';"
+            "Set-Location -LiteralPath 'C:\\project''s' -ErrorAction Stop; $env:PI_CODING_AGENT_DIR = 'C:\\pi';"
         ));
         assert!(windows.contains("'C:\\sessions\\a''$(bad).jsonl'"));
     }

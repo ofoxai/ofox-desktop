@@ -1758,6 +1758,7 @@ pub fn run() {
             commands::delete_sessions,
             commands::launch_session_terminal,
             commands::get_tool_versions,
+            commands::discover_tool_picker,
             commands::get_install_catalog_inventory,
             commands::get_catalog_copy_state,
             commands::prepare_catalog_operation,

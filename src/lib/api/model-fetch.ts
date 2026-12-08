@@ -6,6 +6,8 @@ export interface FetchedModel {
   id: string;
   name: string | null;
   ownedBy: string | null;
+  createdAt?: number | null;
+  isDeprecated?: boolean | null;
   /**
    * 上游 `pricing.prompt`——per-token 输入价的字符串形式（如 "0.000001"）。
    * 免费模型为 "0"；上游缺字段 / Gemini 端口未返时为 null。
@@ -37,27 +39,6 @@ export interface WorkBuddyModelSelection {
   supportsImages: boolean;
   supportsReasoning: boolean;
   supportedEndpoints: string[] | null;
-}
-
-/**
- * 从候选列表里挑「最便宜但不免费」的 model id。
- *
- * 算法：
- * - 解析 `pricingPrompt` 为 number；NaN 或 ≤0 视为"免费 / 未知"，剔除
- * - 剩余按价格升序，取第一个
- * - 全部被剔除时回落到原列表首个非空 id（兜底，避免空字符串触发 Codex CLI
- *   "Thread model is unavailable" 报错；调用方还会对 Codex 单独再兜一层）
- * - 列表为空返回 ""
- */
-export function pickCheapestPaidModel(models: FetchedModel[]): string {
-  const paid = models
-    .map((m) => ({ id: m.id, price: Number(m.pricingPrompt ?? "") }))
-    .filter((x) => Number.isFinite(x.price) && x.price > 0);
-  if (paid.length > 0) {
-    paid.sort((a, b) => a.price - b.price);
-    return paid[0].id;
-  }
-  return models.find((m) => m.id)?.id ?? "";
 }
 
 /**
@@ -162,6 +143,7 @@ export function filterOfoxModelsForWorkBuddy(
     const outputs = model.outputModalities ?? [];
     const parameters = model.supportedParameters ?? [];
     return (
+      !model.isDeprecated &&
       endpoints.includes("/v1/chat/completions") &&
       outputs.includes("text") &&
       parameters.includes("tools")
@@ -188,8 +170,8 @@ export function filterOfoxModelsForOpenCode(
 }
 
 /**
- * Build WorkBuddy's recommended starter set. Prefer paid models with known
- * pricing, then balance cost with useful capabilities and vendor diversity.
+ * Lead with the latest compatible conversation model, then fill out the starter
+ * set with affordable models, useful capabilities, and vendor diversity.
  * The result is deterministic so repeated binds do not churn models.json.
  */
 export function pickWorkBuddyCuratedModels(
@@ -215,7 +197,10 @@ export function pickWorkBuddyCuratedModels(
     selectedIds.add(model.id);
   };
 
-  add(sorted[0]);
+  const newest = [...models].sort(
+    (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0),
+  )[0];
+  add(newest?.createdAt ? newest : sorted[0]);
   add(
     sorted.find((model) =>
       (model.supportedParameters ?? []).includes("reasoning"),

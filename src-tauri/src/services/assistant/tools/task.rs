@@ -29,6 +29,7 @@ impl Task {
             "github copilot cli" => Some(Copilot),
             "deepseek harness" => Some(Dsh),
             "antigravity cli" => Some(Agy),
+            "antigravity app" | "antigravity desktop" => Some(AntigravityApp),
             target => target.parse().ok(),
         }
     }

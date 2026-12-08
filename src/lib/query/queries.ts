@@ -11,13 +11,7 @@ import {
   sessionsApi,
   type AppId,
 } from "@/lib/api";
-import type {
-  Provider,
-  Settings,
-  UsageResult,
-  SessionMeta,
-  SessionMessage,
-} from "@/types";
+import type { Provider, Settings, UsageResult, SessionMessage } from "@/types";
 import { usageKeys } from "@/lib/query/usage";
 
 const sortProviders = (
@@ -138,7 +132,7 @@ export const useUsageQuery = (
 };
 
 export const useSessionsQuery = () => {
-  return useQuery<SessionMeta[]>({
+  return useQuery({
     queryKey: ["sessions"],
     queryFn: async () => sessionsApi.list(),
     staleTime: 30 * 1000,

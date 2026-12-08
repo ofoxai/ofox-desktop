@@ -34,6 +34,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "copilot",
     "claude-desktop",
     "agy",
+    "antigravity-app",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

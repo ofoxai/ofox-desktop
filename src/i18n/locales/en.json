@@ -8,7 +8,11 @@
   "toolLaunch": {
     "failed": "Could not open the tool",
     "proxyUnavailable": "The local proxy at {{endpoint}} is unavailable. Start the proxy or restore the port forward, then try again.",
-    "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed."
+    "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed.",
+    "antigravityAppUpdateRequired": "Update Antigravity App to version 2.15.0 or later.",
+    "antigravityAppProfileConflict": "Ofox could not read the Antigravity App profile, or the profile has other gateway settings. Check the profile and try again.",
+    "antigravityAppManagedGateway": "This device's administrator gateway settings take precedence over the Ofox binding.",
+    "antigravityAppUnverified": "Could not verify the Google signature for Antigravity App. Check where it was installed from."
   },
   "toolInstall": {
     "commandLineToolsTimeout": "The Command Line Tools installation did not finish. Complete it in the macOS installer, then try again.",
@@ -47,6 +51,9 @@
     }
   },
   "unbind": {
+    "claudeDesktopOwnershipChanged": "Ofox could not verify that it still owns the Claude Desktop gateway profile. Review the third-party gateway settings in Claude Desktop and try again.",
+    "claudeDesktopQuit": "Fully quit and reopen Claude Desktop to apply the restored configuration.",
+    "antigravityAppQuit": "Quit the Antigravity App you opened from Ofox to end its current connection.",
     "button": "Unbind",
     "confirm": "Confirm unbind",
     "willRestoreTitle": "Unbinding restores how this tool connected before Ofox:",
@@ -127,6 +134,7 @@
     "grokMissingAnnotations": "The response text is missing the annotations array Grok requires",
     "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
     "agyNextLaunch": "The saved model applies the next time you open Antigravity CLI from Ofox.",
+    "antigravityAppNextLaunch": "Quit Antigravity App, then open it from Ofox to apply the saved model.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",
     "checkingModel": "Checking that this model works…",
@@ -2892,7 +2900,7 @@
       "loading": "Checking binding configuration…",
       "missing": "Binding configuration is missing. Saving and tests are paused; you can restore the binding.",
       "modified": "Binding configuration was modified. Review the configuration conflict before making changes.",
-      "credentialUnverified": "Claude Desktop sealed the gateway key. You can open the app and switch models. Verify the credential in Claude Desktop before replacing it or unbinding.",
+      "credentialUnverified": "Claude Desktop sealed the gateway key. You can open the app and switch models. Ofox checks its binding record before disconnecting. Verify the credential in Claude Desktop before replacing it.",
       "currentProvider": "The current provider is no longer Ofox",
       "unknown": "Binding configuration could not be read. You can still unbind or retry later."
     },
@@ -3180,6 +3188,27 @@
       "1": "Restore configuration",
       "2": "Handle API key",
       "3": "Remove program"
+    }
+  },
+  "addToolPicker": {
+    "description": "Select installed tools to connect to Ofox.",
+    "unbindDescription": "Select the tools to disconnect.",
+    "sections": "Tool binding status",
+    "available": "Available",
+    "bound": "Bound",
+    "other": "Other tools",
+    "batchSelection": "Bulk selection",
+    "selectAll": "Select all",
+    "boundBatchSelection": "Select bound tools",
+    "unbindCount": "Unbind ({{count}})",
+    "clearSelection": "Clear selection",
+    "selectMatches": "Select all matches",
+    "installed": "{{name}} is installed and selected.",
+    "viewAvailable": "View available tools",
+    "empty": {
+      "available": "No tools available to bind",
+      "bound": "No bound tools",
+      "other": "No other tools"
     }
   },
   "uiCopy": {

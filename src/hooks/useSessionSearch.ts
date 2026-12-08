@@ -3,23 +3,19 @@ import FlexSearch from "flexsearch";
 import { sessionModelNames } from "@/lib/api/sessions";
 import type { SessionMeta } from "@/types";
 
-interface UseSessionSearchOptions {
-  sessions: SessionMeta[];
+interface UseSessionSearchOptions<T extends SessionMeta> {
+  sessions: T[];
   providerFilter: string;
-}
-
-interface UseSessionSearchResult {
-  search: (query: string) => SessionMeta[];
 }
 
 /**
  * 使用 FlexSearch 实现会话元数据搜索（不索引正文）
  * 索引会话元数据（标题、摘要、项目目录等）
  */
-export function useSessionSearch({
+export function useSessionSearch<T extends SessionMeta>({
   sessions,
   providerFilter,
-}: UseSessionSearchOptions): UseSessionSearchResult {
+}: UseSessionSearchOptions<T>) {
   const filteredByProvider = useMemo(() => {
     if (providerFilter === "all") return sessions;
     return sessions.filter((s) => s.providerId === providerFilter);
@@ -51,7 +47,7 @@ export function useSessionSearch({
   }, [filteredByProvider]);
 
   const search = useCallback(
-    (query: string): SessionMeta[] => {
+    (query: string) => {
       const needle = query.trim();
 
       if (!needle) {

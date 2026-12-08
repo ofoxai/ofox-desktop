@@ -395,13 +395,8 @@ export function ToolsPanel({
               setManageTool(tool);
             }
           }}
-          onAdded={() => {
-            // localStorage is already updated by bindTools(); notify the
-            // parent so MainApp's `boundTools` state re-reads and the
-            // reconciliation useEffect re-fires for the newly-bound tools.
-            // The list itself doesn't need a manual reload: when MainApp
-            // updates `boundTools`, useBoundTools' scan reruns via its
-            // `[boundTools]` dep.
+          onBindingsChanged={() => {
+            // MainApp re-reads the binding list and refreshes its tool state.
             onBoundToolsChanged?.();
           }}
         />

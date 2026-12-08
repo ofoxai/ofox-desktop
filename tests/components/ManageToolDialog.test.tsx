@@ -1316,6 +1316,45 @@ describe("ManageToolDialog unbind", () => {
     expect(screen.getByRole("button", { name: "确认解除绑定" })).toBeVisible();
   });
 
+  it("previews Claude Desktop unbinding when its credential is sealed", async () => {
+    vi.spyOn(ofoxBindApi, "status").mockResolvedValue({
+      status: "credentialUnverified",
+      message: null,
+      missingFiles: [],
+      modifiedFields: [],
+      envOverrides: [],
+    });
+    vi.spyOn(manageToolApi, "getConfigFilePath").mockResolvedValue(
+      "/Users/test/Claude-3p/configLibrary/managed.json",
+    );
+    vi.spyOn(modelFetch, "fetchOfoxModels").mockResolvedValue([]);
+    const preview = vi
+      .spyOn(ofoxBindApi, "unbindPreview")
+      .mockResolvedValue(report({ tool: "claude-desktop" }));
+    render(
+      <ManageToolDialog
+        tool={{
+          id: "claude-desktop",
+          label: "Claude Desktop",
+          abbr: "CD",
+          color: "",
+          version: "18.19841.1",
+        }}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    await screen.findByText(/Claude Desktop 已封装保存网关密钥/);
+    const unbind = screen.getByRole("button", { name: "解除绑定" });
+    expect(unbind).toBeEnabled();
+    fireEvent.click(unbind);
+    await waitFor(() =>
+      expect(preview).toHaveBeenCalledWith("claude-desktop", []),
+    );
+    expect(
+      await screen.findByRole("button", { name: "确认解除绑定" }),
+    ).toBeVisible();
+  });
+
   it("keeps unbind confirmation short and clear of the management form", async () => {
     vi.spyOn(ofoxBindApi, "unbindPreview").mockResolvedValue(report());
     await renderCodex();

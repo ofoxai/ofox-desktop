@@ -12,6 +12,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
+import * as clipboard from "@/lib/clipboard";
 import type { SessionMessage, SessionMeta } from "@/types";
 import { setSessionFixtures } from "../msw/state";
 
@@ -89,8 +90,8 @@ const openSearch = () => {
 };
 
 const closeSearch = () => {
-  const closeButton = Array.from(screen.getAllByRole("button")).find(
-    (button) => button.querySelector(".lucide-x"),
+  const closeButton = Array.from(screen.getAllByRole("button")).find((button) =>
+    button.querySelector(".lucide-x"),
   );
 
   if (!closeButton) {
@@ -141,6 +142,135 @@ describe("SessionManagerPage", () => {
     };
 
     setSessionFixtures(sessions, messages);
+  });
+
+  it("requests a managed terminal launch from the Windows session detail", async () => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("Win32");
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Windows NT 10.0");
+    const launch = vi.spyOn(sessionsApi, "resume").mockResolvedValue({
+      command: "codex resume codex-session-1",
+      launched: true,
+    });
+    const sessions = [
+      {
+        providerId: "codex",
+        sessionId: "codex-session-1",
+        sessionKey: "server-issued-session-key",
+        title: "Windows Session",
+        sourcePath: "C:/sessions/session.jsonl",
+        capabilities: { canResume: true },
+      },
+    ];
+    setSessionFixtures(sessions, {});
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复会话" }));
+      await waitFor(() =>
+        expect(launch).toHaveBeenCalledWith("server-issued-session-key", true),
+      );
+    } finally {
+      launch.mockRestore();
+      userAgent.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
+  it("does not show another session's fallback command after changing selection", async () => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("Win32");
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Windows NT 10.0");
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue();
+    const resume = vi
+      .spyOn(sessionsApi, "resume")
+      .mockImplementation(async (_key, launch) => {
+        if (launch) throw new Error("Terminal unavailable");
+        return { command: "Copy-only command for Alpha", launched: false };
+      });
+    const sessions = [
+      { sessionId: "alpha", title: "Alpha Session", lastActiveAt: 2 },
+      { sessionId: "beta", title: "Beta Session", lastActiveAt: 1 },
+    ].map((session) => ({
+      ...session,
+      providerId: "codex",
+      sessionKey: session.sessionId,
+      sourcePath: `C:/sessions/${session.sessionId}.jsonl`,
+      capabilities: { canResume: true },
+    }));
+    setSessionFixtures(sessions, {});
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复会话" }));
+      expect(
+        await screen.findByText("Copy-only command for Alpha"),
+      ).toBeVisible();
+      fireEvent.click(screen.getByText("Beta Session"));
+      await screen.findByRole("heading", { name: "Beta Session" });
+      expect(
+        screen.queryByText("Copy-only command for Alpha"),
+      ).not.toBeInTheDocument();
+    } finally {
+      copy.mockRestore();
+      resume.mockRestore();
+      userAgent.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
+  it("does not copy a late fallback after the active session changes", async () => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("Win32");
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Windows NT 10.0");
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue();
+    let deliver!: (value: { command: string; launched: boolean }) => void;
+    const delayedCommand = new Promise<{ command: string; launched: boolean }>(
+      (resolve) => {
+        deliver = resolve;
+      },
+    );
+    const resume = vi
+      .spyOn(sessionsApi, "resume")
+      .mockImplementation(async (_key, launch) => {
+        if (launch) throw new Error("Terminal unavailable");
+        return delayedCommand;
+      });
+    const sessions = [
+      { sessionId: "alpha", title: "Alpha Session", lastActiveAt: 2 },
+      { sessionId: "beta", title: "Beta Session", lastActiveAt: 1 },
+    ].map((session) => ({
+      ...session,
+      providerId: "codex",
+      sessionKey: session.sessionId,
+      sourcePath: `C:/sessions/${session.sessionId}.jsonl`,
+      capabilities: { canResume: true },
+    }));
+    setSessionFixtures(sessions, {});
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复会话" }));
+      await waitFor(() => expect(resume).toHaveBeenCalledWith("alpha", false));
+      fireEvent.click(screen.getByText("Beta Session"));
+      await screen.findByRole("heading", { name: "Beta Session" });
+      await act(async () => {
+        deliver({ command: "stale command", launched: false });
+      });
+      expect(copy).not.toHaveBeenCalled();
+      expect(screen.queryByText("stale command")).not.toBeInTheDocument();
+    } finally {
+      copy.mockRestore();
+      resume.mockRestore();
+      userAgent.mockRestore();
+      platform.mockRestore();
+    }
   });
 
   it("deletes the selected session and selects the next visible session", async () => {

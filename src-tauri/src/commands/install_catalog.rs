@@ -9,6 +9,16 @@ pub struct InventoryEntry {
     pub path: Option<String>,
     pub error: Option<String>,
     pub managed_copy: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_probe: Option<BindingProbe>,
+}
+
+/// The original detection when the catalog represents a different install target.
+#[derive(Debug, serde::Serialize)]
+pub struct BindingProbe {
+    pub status: String,
+    pub version: Option<String>,
+    pub error: Option<String>,
 }
 
 fn catalog_binary(tool: &str) -> Option<&'static str> {
@@ -30,6 +40,7 @@ fn inventory_from_probe(tool: &str, result: Result<Installation, ProbeError>) ->
         path: None,
         error: None,
         managed_copy: None,
+        binding_probe: None,
     };
     match result {
         Ok(result) => {
@@ -74,6 +85,7 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
                 path: None,
                 error: None,
                 managed_copy: None,
+                binding_probe: None,
             },
         }
     });
@@ -86,8 +98,11 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
                 .and_then(|copy| copy["path"].as_str())
                 == Some(path)
         }) {
-            row.status = "notInstalled".into();
-            row.version = None;
+            row.binding_probe = Some(BindingProbe {
+                status: std::mem::replace(&mut row.status, "notInstalled".into()),
+                version: row.version.take(),
+                error: row.error.clone(),
+            });
             row.path = None;
         }
     }

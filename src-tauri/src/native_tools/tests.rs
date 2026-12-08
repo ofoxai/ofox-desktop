@@ -63,6 +63,8 @@ fn model(id: &str, endpoint: &str) -> FetchedModel {
         name: Some(id.into()),
         owned_by: None,
         pricing_prompt: None,
+        created_at: None,
+        is_deprecated: None,
         supported_endpoints: Some(vec![endpoint.into()]),
         supported_parameters: Some(vec!["tools".into()]),
         input_modalities: Some(vec!["text".into()]),
@@ -77,6 +79,49 @@ fn catalog() -> Vec<FetchedModel> {
     ]
 }
 const KEY: &str = "sk-of-ISOLATED-NATIVE-TEST";
+
+#[tokio::test]
+#[serial]
+async fn antigravity_app_saves_models_without_touching_cli_or_shared_settings() {
+    let sandbox = crate::test_sandbox::sandbox();
+    let db = Database::init().unwrap();
+    let tool = BindableTool::native("antigravity-app").expect("desktop binding is registered");
+    let cli = BindableTool::native("agy").unwrap();
+    let shared = sandbox.home().join(".gemini/config/config.json");
+    let shared_contents = r#"{"userSettings":{"enableAdc":false}}"#;
+    write(&shared, shared_contents);
+    let cli_profile = primary_path(cli).unwrap();
+    let cli_contents = r#"{"model":"existing CLI model"}"#;
+    write(&cli_profile, cli_contents);
+    let flash = model("google/gemini-2.5-flash", "/gemini/v1beta/models");
+    let lite = model("google/gemini-2.5-flash-lite", "/gemini/v1beta/models");
+    let image = model("google/gemini-2.5-flash-image", "/gemini/v1beta/models");
+
+    assert!(model_api(tool, &image).is_err());
+    bind_with_catalog(&db, tool, KEY, &flash, std::slice::from_ref(&flash))
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&db, tool).await.unwrap().model_ids, [flash.id]);
+    set_model(&db, tool, KEY, &lite).await.unwrap();
+    drop(db);
+    let db = Database::init().unwrap();
+    assert_eq!(snapshot(&db, tool).await.unwrap().model_ids, [lite.id]);
+    let (profile, model) = antigravity_app_profile(&db).unwrap();
+    assert!(profile.starts_with(sandbox.home()));
+    assert_eq!(model, "gemini-2.5-flash-lite");
+    assert!(crate::model_selection::revision(&db, tool.as_str()).is_ok());
+    let path = primary_path(tool).unwrap();
+    assert!(path.starts_with(sandbox.home()));
+    assert!(!fs::read_to_string(path).unwrap().contains(KEY));
+    assert!(!db
+        .get_bind_record("antigravity-app")
+        .unwrap()
+        .unwrap()
+        .record
+        .contains(KEY));
+    assert_eq!(fs::read_to_string(shared).unwrap(), shared_contents);
+    assert_eq!(fs::read_to_string(cli_profile).unwrap(), cli_contents);
+}
 
 #[tokio::test]
 #[serial]
@@ -164,7 +209,7 @@ async fn agy_persists_the_model_for_launch_and_restores_the_private_profile_on_u
 #[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[serial]
-async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_writes() {
+async fn claude_desktop_sealed_key_can_unbind_an_owned_profile_and_keep_unrelated_fields() {
     use base64::Engine;
 
     let home = crate::test_sandbox::sandbox();
@@ -208,8 +253,11 @@ async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_write
     assert!(replace_key(&db, tool, KEY, "replacement").await.is_err());
     assert!(restore_missing(&db, tool, KEY).await.is_err());
     assert!(reconcile_tool_endpoint(&db, tool).await.is_err());
-    assert!(unbind(&db, tool, true).await.is_err());
-    assert!(unbind(&db, tool, false).await.is_err());
+    let preview = unbind(&db, tool, true).await.unwrap();
+    assert!(preview
+        .removed_keys
+        .iter()
+        .any(|key| key.ends_with("inferenceGatewayApiKey")));
     assert_eq!(fs::read(&path).unwrap(), bytes);
 
     let meta = path.with_file_name("_meta.json");
@@ -219,15 +267,22 @@ async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_write
     assert_eq!(incomplete.status, BindingStatus::Modified);
     assert!(!incomplete.missing_files.is_empty());
     assert!(restore_missing(&db, tool, KEY).await.is_err());
+    assert!(unbind(&db, tool, true).await.is_err());
+    assert!(unbind(&db, tool, false).await.is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_some());
     fs::write(&meta, registry).unwrap();
 
     data["inferenceGatewayBaseUrl"] = json!("https://fixture.invalid");
-    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let foreign = serde_json::to_vec(&data).unwrap();
+    fs::write(&path, &foreign).unwrap();
     assert_eq!(
         binding_status(&db, tool).await.status,
         BindingStatus::Modified
     );
+    assert!(unbind(&db, tool, false).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), foreign);
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_some());
     data["inferenceGatewayBaseUrl"] = original_url;
     data["inferenceGatewayApiKey"] = json!("__sealed__:v1:broken");
     fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
@@ -235,6 +290,7 @@ async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_write
         binding_status(&db, tool).await.status,
         BindingStatus::Modified
     );
+    assert!(unbind(&db, tool, false).await.is_err());
     data.as_object_mut()
         .unwrap()
         .remove("inferenceGatewayApiKey");
@@ -243,6 +299,98 @@ async fn claude_desktop_sealed_key_allows_model_edit_but_blocks_credential_write
         binding_status(&db, tool).await.status,
         BindingStatus::Missing
     );
+    fs::write(&path, &bytes).unwrap();
+    unbind(&db, tool, false).await.unwrap();
+    let remaining = common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap();
+    assert_eq!(remaining, json!({"unmanaged":true}));
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_none());
+
+    let residual = fs::read(&path).unwrap();
+    let foreign = br#"{"unmanaged":true,"inferenceGatewayBaseUrl":"https://fixture.invalid"}"#;
+    fs::write(&path, foreign).unwrap();
+    assert!(
+        bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), foreign);
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_none());
+    fs::write(&path, &residual).unwrap();
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let mut rebound = common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap();
+    assert_eq!(rebound["unmanaged"], true);
+    rebound["inferenceGatewayApiKey"] = json!(sealed);
+    rebound["inferenceModels"] = json!([{"name":"custom-model"}]);
+    fs::write(&path, serde_json::to_vec(&rebound).unwrap()).unwrap();
+    unbind(&db, tool, false).await.unwrap();
+    assert_eq!(
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap(),
+        json!({"unmanaged":true,"inferenceModels":[{"name":"custom-model"}]})
+    );
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_none());
+    let edited_profile = fs::read(&path).unwrap();
+    bind_with_catalog(&db, tool, KEY, &second, std::slice::from_ref(&second))
+        .await
+        .unwrap();
+    let mut rebound = common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap();
+    assert_eq!(rebound["inferenceModels"], json!([{"name":second.id}]));
+    rebound["inferenceGatewayApiKey"] = json!(sealed);
+    fs::write(&path, serde_json::to_vec(&rebound).unwrap()).unwrap();
+    unbind(&db, tool, false).await.unwrap();
+    assert_eq!(
+        common::parse(common::read(&path).unwrap().as_deref(), Format::Json).unwrap(),
+        serde_json::from_slice::<Value>(&edited_profile).unwrap()
+    );
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_none());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+#[serial]
+async fn claude_desktop_unbind_removes_a_sealed_managed_profile_and_keeps_another_active_profile() {
+    use base64::Engine;
+
+    let _home = crate::test_sandbox::sandbox();
+    let db = Database::memory().unwrap();
+    let tool = BindableTool::ClaudeDesktop;
+    let path = extra::primary_path(tool, &config_dir(tool).unwrap()).unwrap();
+    let registry = path.with_file_name("_meta.json");
+    let original_registry = json!({
+        "entries": [{"name":"Personal","id":"personal"}],
+        "appliedId":"personal"
+    });
+    write(&registry, &original_registry.to_string());
+    let first = model("anthropic/claude-haiku-5.5", "/anthropic/v1/messages");
+    bind_with_catalog(&db, tool, KEY, &first, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let mut profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    profile["inferenceGatewayApiKey"] = json!(format!(
+        "__sealed__:v1:{}",
+        base64::engine::general_purpose::STANDARD.encode([7; 96]),
+    ));
+    let sealed_bytes = serde_json::to_vec(&profile).unwrap();
+    fs::write(&path, &sealed_bytes).unwrap();
+    let mut active: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    active["appliedId"] = json!("personal");
+    fs::write(&registry, serde_json::to_vec(&active).unwrap()).unwrap();
+
+    let preview = unbind(&db, tool, true).await.unwrap();
+    assert!(preview.files_removed.contains(&path.display().to_string()));
+    assert_eq!(fs::read(&path).unwrap(), sealed_bytes);
+    unbind(&db, tool, false).await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&registry).unwrap()).unwrap(),
+        original_registry
+    );
+    assert_eq!(
+        extra::claude_profile_state().unwrap(),
+        json!({"mode":"thirdParty","activeProfile":"other"})
+    );
+    assert!(db.get_bind_record(tool.as_str()).unwrap().is_none());
 }
 
 const PROFILE:&str="# Your patch layer for this dsh profile.\n- id: llm-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    thinking: enabled\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      mine:\n        displayName: Mine\n        apiKeyEnv: MINE_API_KEY\n        api: openai-completions\n        baseURL: https://mine.example/v1\n        models:\n          - id: m1\n";
@@ -1387,6 +1535,11 @@ async fn grok_binds_the_advertised_chat_backend_and_preserves_responses_only_mod
     assert_eq!(backend(), "chat_completions");
     set_model(&db, tool, KEY, &responses).await.unwrap();
     assert_eq!(backend(), "responses");
+    bind_with_catalog(&db, tool, KEY, &dual, std::slice::from_ref(&dual))
+        .await
+        .unwrap();
+    assert_eq!(backend(), "responses");
+    assert_eq!(snapshot(&db, tool).await.unwrap().model_ids, [responses.id]);
     set_model(&db, tool, KEY, &chat).await.unwrap();
     assert_eq!(backend(), "chat_completions");
     unbind(&db, tool, false).await.unwrap();

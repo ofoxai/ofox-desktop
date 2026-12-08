@@ -414,6 +414,16 @@ cargo test --offline --manifest-path src-tauri/Cargo.toml --lib session_manager:
 核对会话列表和原文，另检查缓存目录 junction、损坏缓存和无原生变更标记时的回退。
 Win10 与 Win11 分别记录版本、文件系统和结果，无需调用模型。
 
+## 恢复会话
+
+在会话列表、阅读器和工具详情中验证恢复会话。用临时项目和 Agent 配置，
+分别选择命令提示符、Windows PowerShell 和 Windows Terminal。确认 Claude Code、
+Codex、Gemini CLI、OpenCode 和 Pi 在原项目目录启动正确会话。对 npm
+安装的命令行工具，覆盖含空格、中文、单引号和百分号的有效路径，并确认
+Pi 使用原会话文件和当前配置目录。找不到 Agent、终端无法启动或批处理
+入口位于 UNC 项目路径时，界面应提供可复制的续聊命令。Windows Terminal
+不可用时会尝试打开命令提示符。批处理入口需要本地或映射盘目录。
+
 ## 助手本机配置
 
 Windows Probe 对 `feat/assistant-*` 分支启用完整 Rust、运行时和生产资源检查。

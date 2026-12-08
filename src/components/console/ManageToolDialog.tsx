@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
+import {
+  isClaudeUnbindOwnershipError,
+  notifyUnbindFailure,
+  notifyUnbindResult,
+  toolLabels,
+} from "@/lib/unbindResult";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -95,45 +100,6 @@ interface ManageToolDialogProps {
   returnFocus?: HTMLElement | null;
 }
 
-function toolLabels(ids: string[]): string {
-  return ids.map((id) => TOOL_META[id]?.label ?? id).join(", ");
-}
-
-/** One-line summary of an unbind result for the toast; paths/counts only. */
-function describeUnbindResult(
-  report: UnbindReport | null,
-  t: TFunction,
-): string | undefined {
-  if (!report) return undefined;
-  const parts: string[] = [];
-  const changed = report.restoredKeys.length + report.removedKeys.length;
-  if (report.sharedKeptBy.length > 0) {
-    parts.push(
-      t("unbind.resultShared", { others: toolLabels(report.sharedKeptBy) }),
-    );
-  } else if (report.legacy) {
-    parts.push(t("unbind.resultLegacy"));
-  } else if (report.alreadyUnbound) {
-    parts.push(t("unbind.nothingToRestore"));
-  } else if (report.exactFiles.length > 0) {
-    parts.push(t("unbind.resultExact"));
-  } else if (changed > 0) {
-    parts.push(t("unbind.resultRestored", { count: changed }));
-  }
-  for (const warning of report.warnings) {
-    parts.push(
-      t(`unbind.warning.${warning.code}`, {
-        defaultValue: "",
-        keys: report.keptKeys.join(", "),
-      }),
-    );
-  }
-  if (report.keptKeys.length > 0)
-    parts.push(t("uiCopy.keptChanges", { keys: report.keptKeys.join(", ") }));
-  const text = parts.filter(Boolean).join(" ");
-  return text || undefined;
-}
-
 function arraysEqual(left: string[], right: string[]): boolean {
   return (
     left.length === right.length &&
@@ -162,6 +128,7 @@ const CONFIGURATION_NOTES: Record<string, string[]> = {
   claude: ["modelCompatibility.claudeRememberHint"],
   "claude-desktop": ["modelCompatibility.claudeDesktopRelaunch"],
   agy: ["modelCompatibility.agyNextLaunch"],
+  "antigravity-app": ["modelCompatibility.antigravityAppNextLaunch"],
   codex: ["modelCompatibility.codexRememberHint"],
   gemini: ["modelCompatibility.geminiRememberHint"],
   opencode: ["modelCompatibility.openCodeProtocol"],
@@ -394,7 +361,7 @@ export default function ManageToolDialog({
         setModels(
           // 能输出文字且带工具调用的模型都能选（含 Claude、Gemini），图片、视频生成
           // 模型不列出来。WorkBuddy 只走 chat；OpenCode chat、responses 都行。
-          tool?.id === "agy"
+          ["agy", "antigravity-app"].includes(tool?.id ?? "")
             ? filterOfoxModelsForAntigravity(all)
             : tool?.id === "workbuddy"
               ? filterOfoxModelsForWorkBuddy(all)
@@ -729,30 +696,28 @@ export default function ManageToolDialog({
         const stillBound = readBoundTools().filter((id) => id !== tool.id);
         setUnbindPreview(await ofoxBindApi.unbindPreview(tool.id, stillBound));
       } catch (e) {
+        if (isClaudeUnbindOwnershipError(e)) {
+          notifyUnbindFailure(e, t);
+          return;
+        }
         // A failed preview must not block unbinding; the panel falls back to
         // the generic description.
         console.warn("[ManageToolDialog] unbind preview failed", e);
         setUnbindPreview(null);
       } finally {
         setUnbindLoading(false);
-        setUnbindConfirming(true);
       }
+      setUnbindConfirming(true);
       return;
     }
     setUnbindLoading(true);
     try {
       const report = await unbindTool(tool.id);
-      const message = t("unbind.success", { tool: tool.label });
-      const description = describeUnbindResult(report, t);
-      if (report?.legacy) {
-        toast.warning(message, { description, duration: 10_000 });
-      } else {
-        toast.success(message, { description });
-      }
+      notifyUnbindResult(tool.id, tool.label, report, t);
       onChanged?.();
       onOpenChange(false);
     } catch (e) {
-      toast.error(t("unbind.failed", { error: String(e) }));
+      notifyUnbindFailure(e, t);
       returnFocusToUnbind.current = true;
       setUnbindConfirming(false);
     } finally {
@@ -1384,7 +1349,7 @@ export default function ManageToolDialog({
                     variant="secondary"
                     size="sm"
                     onClick={handleUnbind}
-                    disabled={operationBusy || credentialUnverified}
+                    disabled={operationBusy}
                   >
                     {unbindLoading && (
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
