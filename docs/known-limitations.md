@@ -501,6 +501,7 @@ The following entries retain the specific review observations. Some contain seve
 - One macOS release launch remained blank after a long wait for the system Keychain authorization. The native window existed, and WebKit logged a content-process launch failure; quitting through the application menu and relaunching restored the interface. This recovery does not establish a root-cause fix. System authorization was handled by the user. Subsequent window acceptance is recorded separately from this observed startup limitation.
 - Development-preview screenshots use synthetic accounts and session fixtures; they do not establish live backend compatibility. Final native macOS screenshots, window placement and installation are recorded separately.
 - No live uninstall or intentional damage to real settings is part of acceptance. Sandbox tests cover those destructive paths.
+- The inherited-output uninstall regression uses a temporary command shim. The reported OpenClaw Windows stall and the Windows Job Object cleanup require native verification.
 - Real-agent configuration compatibility is version-specific. The optional Codex strict-config probe is recorded by the Rust runner; other unavailable agent probes are not claimed passed.
 - A prior manual probe left an empty app shell in system Trash. It is outside the source delivery and is not removed by these tests.
 

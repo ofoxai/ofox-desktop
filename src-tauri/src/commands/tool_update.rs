@@ -12,6 +12,7 @@ use tokio::process::Command;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const LOG_DRAIN_GRACE: Duration = Duration::from_secs(1);
 static BUSY: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
 pub(crate) const TOOL_BUSY: &str =
@@ -949,6 +950,80 @@ fn kill_process_tree(pid: u32) {
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
+}
+
+/// Removal is verified by a fresh installation probe after the manager exits.
+/// A remaining log writer must not keep that probe from running.
+pub(crate) async fn run_removal_process<F: Fn(&str)>(
+    mut command: Command,
+    log: F,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(not(target_os = "windows"))]
+    let mut child = command
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    let mut child = {
+        use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let mut command = CommandWrap::from(command);
+        command
+            .wrap(KillOnDrop)
+            .wrap(CreationFlags(CREATE_NO_WINDOW))
+            .wrap(JobObject);
+        command.spawn().map_err(|e| e.to_string())?
+    };
+    #[cfg(unix)]
+    let _group = ProcessGroup(child.id().ok_or("Missing process ID")?);
+    #[cfg(not(target_os = "windows"))]
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    #[cfg(target_os = "windows")]
+    let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
+    let stdout = BufReader::new(stdout.ok_or("Missing stdout")?);
+    let stderr = BufReader::new(stderr.ok_or("Missing stderr")?);
+    let drain = async {
+        tokio::try_join!(forward_lines(stdout, &log), forward_lines(stderr, &log),).map(|_| ())
+    };
+    #[cfg(not(target_os = "windows"))]
+    let wait = child.wait();
+    // A Windows Job's wait includes descendants. The manager supplies the exit
+    // status, and closing the Job cleans up any descendants still in it.
+    #[cfg(target_os = "windows")]
+    let wait = child.inner_mut().wait();
+    tokio::pin!(drain, wait);
+    let (status, drained) = tokio::time::timeout(timeout, async {
+        tokio::select! {
+            status = &mut wait => status.map(|status| (status, false)).map_err(|e| e.to_string()),
+            output = &mut drain => {
+                output?;
+                wait.await.map(|status| (status, true)).map_err(|e| e.to_string())
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        "Uninstall timed out; check whether the program is still installed".to_string()
+    })??;
+    if !drained {
+        // A descendant can inherit the pipes after the manager has exited.
+        // Flush available output without letting it delay verification.
+        tokio::time::timeout(LOG_DRAIN_GRACE, drain)
+            .await
+            .unwrap_or(Ok(()))?;
+    }
+    Ok(status)
 }
 
 async fn forward_lines<R, F>(mut reader: BufReader<R>, log: &F) -> Result<(), String>

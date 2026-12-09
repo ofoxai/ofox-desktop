@@ -1331,12 +1331,7 @@ describe("Bound tool lifecycle", () => {
     expect(screen.getByText("2")).toBeVisible();
     fireEvent.click(fold);
     const row = screen.getByRole("group", { name: "WorkBuddy" });
-    expect(buttonNames(row)).toEqual([
-      "用不了？让助手看看",
-      "前往下载",
-      "配置",
-      "更多操作",
-    ]);
+    expect(buttonNames(row)).toEqual(["前往下载", "配置", "更多操作"]);
     expect(
       within(row).getByRole("combobox", { name: "0 个模型" }),
     ).toBeVisible();

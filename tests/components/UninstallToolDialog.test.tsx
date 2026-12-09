@@ -75,10 +75,42 @@ it("explains blocked removal without offering execution", async () => {
   expect(screen.queryByRole("button", { name: "卸载" })).toBeNull();
 });
 
-it("offers a fresh uninstall preview from a tool row only when supported", async () => {
-  const { default: BoundToolRow } = await import(
-    "@/components/console/BoundToolRow"
+it("shows the verified removal result and lets the user close the dialog", async () => {
+  const close = vi.fn();
+  const completed = vi.fn();
+  const removed = {
+    unbind: {},
+    key: "keptShared",
+    status: "removed",
+    remainingPath: null,
+    kept: ["~/.codex"],
+  };
+  mocks.invoke.mockImplementation(async (command) =>
+    command === "uninstall_tool_preview" ? preview : removed,
   );
+  render(
+    <UninstallToolDialog
+      tool="codex"
+      onOpenChange={close}
+      onCompleted={completed}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "卸载" }));
+  const dismiss = await screen.findByRole("button", { name: "关闭" });
+  expect(screen.getByText(zh.toolUninstall.success)).toBeVisible();
+  expect(screen.getByText("~/.codex")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "复制命令" }),
+  ).not.toBeInTheDocument();
+  expect(completed).toHaveBeenCalledWith(removed);
+  expect(dismiss).toBeEnabled();
+  fireEvent.click(dismiss);
+  expect(close).toHaveBeenCalledWith(false);
+});
+
+it("offers a fresh uninstall preview from a tool row only when supported", async () => {
+  const { default: BoundToolRow } =
+    await import("@/components/console/BoundToolRow");
   const userEvent = (await import("@testing-library/user-event")).default;
   const open = vi.fn();
   const props = {

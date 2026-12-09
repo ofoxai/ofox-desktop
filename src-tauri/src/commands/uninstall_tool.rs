@@ -1168,15 +1168,7 @@ async fn run_command(
     log: &(dyn Fn(&str) + Sync),
     timeout: Duration,
 ) -> Result<(), String> {
-    let status = super::tool_update::run_logged_process(command, |line| log(line), timeout)
-        .await
-        .map_err(|error| {
-            if error.contains("timed out") {
-                "Uninstall timed out; check whether the program is still installed".to_string()
-            } else {
-                error
-            }
-        })?;
+    let status = super::tool_update::run_removal_process(command, log, timeout).await?;
     if status.success() {
         Ok(())
     } else {
@@ -3209,6 +3201,42 @@ Would inspect/remove:
             .await
             .unwrap_err();
         assert!(error.contains("exited"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_finished_uninstall_does_not_wait_for_inherited_log_pipes() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let shim = sandbox
+            .path()
+            .join(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        #[cfg(unix)]
+        let (program, args, script) = (
+            PathBuf::from("/bin/sh"),
+            vec![shim.to_string_lossy().into_owned()],
+            "sleep 30 &\necho removed\nexit 0\n",
+        );
+        #[cfg(windows)]
+        let (program, args, script) = (
+            shim.clone(),
+            vec![],
+            "@echo off\r\nstart \"\" /b \"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1\r\necho removed\r\nexit /b 0\r\n",
+        );
+        touch(&shim, script);
+        let action = Action::Run {
+            program,
+            args,
+            path: std::env::var("PATH").unwrap(),
+            env: vec![],
+        };
+        let lines = Mutex::new(Vec::new());
+        perform(
+            &action,
+            &|line| lines.lock().unwrap().push(line.to_string()),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert!(lines_of(&lines).iter().any(|line| line == "removed"));
     }
 
     #[cfg(unix)]

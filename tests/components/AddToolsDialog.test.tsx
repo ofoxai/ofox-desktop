@@ -206,7 +206,10 @@ describe("AddToolsDialog binding lifecycle", () => {
   });
 
   it("confirms a batch unbind and keeps failed tools selected for retry", async () => {
-    scan({});
+    scan({
+      claude: { installationStatus: "installed", version: "1.0" },
+      codex: { installationStatus: "installed", version: "1.0" },
+    });
     vi.mocked(unbindTool)
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error("restore failed"));
@@ -242,7 +245,7 @@ describe("AddToolsDialog binding lifecycle", () => {
   });
 
   it("explains a Claude Desktop ownership conflict without displaying the internal code", async () => {
-    scan({});
+    scan({ "claude-desktop": { installationStatus: "installed" } });
     vi.mocked(unbindTool).mockRejectedValue(
       "claude_desktop_credential_unverified",
     );
@@ -313,23 +316,61 @@ describe("AddToolsDialog binding lifecycle", () => {
     );
   });
 
-  it("directs a retained missing binding to homepage management", async () => {
-    scan({});
+  it("moves a confirmed missing OpenClaw to other tools and excludes it from batch unbind", async () => {
+    let finish!: (rows: ToolInstallationInfo[]) => void;
+    vi.spyOn(tauri, "invoke").mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
     const manage = vi.fn();
     const close = vi.fn();
     render(
       <AddToolsDialog
         open
-        alreadyBound={["workbuddy"]}
+        alreadyBound={["openclaw", "hermes"]}
         onBindingsChanged={vi.fn()}
         onOpenChange={close}
         onManageBound={manage}
       />,
     );
     selectTab(/^已绑定/);
-    expect(await screen.findByText("已绑定 · 未安装")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "在主页配置" }));
-    expect(manage).toHaveBeenCalledWith("workbuddy");
+    fireEvent.click(screen.getByRole("checkbox", { name: "OpenClaw" }));
+    fireEvent.click(screen.getByRole("button", { name: "解除绑定（1）" }));
+    expect(screen.getByRole("button", { name: "确认解除绑定" })).toBeVisible();
+    await act(async () =>
+      finish([
+        {
+          name: "openclaw",
+          installationStatus: "notInstalled",
+          version: null,
+          error: null,
+        },
+        {
+          name: "hermes",
+          installationStatus: "installed",
+          version: "1.0",
+          error: null,
+        },
+      ]),
+    );
+    expect(
+      screen.queryByRole("button", { name: "确认解除绑定" }),
+    ).not.toBeInTheDocument();
+    const boundTab = screen.getByRole("tab", { name: /^已绑定\s*1$/ });
+    await waitFor(() => expect(boundTab).toHaveFocus());
+    expect(screen.getByRole("checkbox", { name: "Hermes" })).toBeVisible();
+    expect(screen.queryByText("OpenClaw")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "解除绑定（0）" }),
+    ).toBeDisabled();
+
+    selectTab(/^其他工具/);
+    const row = screen.getByText("OpenClaw").closest("li")!;
+    expect(within(row).getByText("未安装")).toBeVisible();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "在主页配置" }));
+    expect(manage).toHaveBeenCalledWith("openclaw");
     expect(close).toHaveBeenCalledWith(false);
     expect(bindTools).not.toHaveBeenCalled();
   });
@@ -495,7 +536,7 @@ describe("AddToolsDialog binding lifecycle", () => {
     const confirm = await screen.findByRole("button", { name: "确认（1）" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    selectTab(/^已绑定/);
+    selectTab(/^其他工具/);
     expect(screen.getByRole("button", { name: "在主页配置" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "在主页配置" }));
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });

@@ -74,6 +74,8 @@ Source contracts were checked against [OpenCode v1.19.0](https://github.com/anom
 
 [uninstall_tool](../src-tauri/src/commands/uninstall_tool.rs) previews first and executes the verified owning manager. Homebrew autoremove is disabled; an unrelated formula named `dsh` is never treated as the agent. Managed native files are narrowly scoped; desktop apps move to Trash where supported. Hermes automatic keep-data uninstall requires advertised compatible flags; otherwise it is manual. Unknown sources stay manual. Config, sessions and shared runtimes/data remain. Frontend passes latest `stillBound` both times, subscribes before execute and filters by `operationId`; backend results determine remaining binding/key/install state. Partial results keep failed steps and a fresh copyable remaining command visible.
 
+For command-based removals, the installation probe follows the manager's exit and up to one second of final log collection. Windows owns the removal process tree in a Job Object so inherited output handles cannot hold the dialog open. Tools hides assistant troubleshooting when the probe confirms a tool is absent. Add Tools lists confirmed absent tools under Other tools. A retained binding can still be managed from the Tools page.
+
 No destructive real-agent validation is required to test removal: use sandbox fixtures. External version behavior and native Windows acceptance are recorded as verified only when actually run.
 
 Explicit [MCP connection checks](mcp-connection-checks.md) use frozen library definitions without applying them. Checks are local/HTTP fixture-tested, with native vendor versions and Windows process cleanup pending. Credentials and OAuth remain in their declared environment/native authorization flows.

@@ -42,7 +42,7 @@ function UninstallContent({
   const plan = preview.data;
   const result = job.result;
   const command =
-    result && job.running
+    result?.status === "removed" || (result && job.running)
       ? null
       : result || plan?.blockedReason
         ? (plan?.manualCommand ?? plan?.command)

@@ -70,7 +70,7 @@ function canSelect(status: ToolStatus) {
 
 function toolSection(status: ToolStatus) {
   if (canSelect(status)) return "available";
-  return status === "bound" || status === "boundMissing" ? "bound" : "other";
+  return status === "bound" ? "bound" : "other";
 }
 
 function toolEntry(
@@ -399,8 +399,17 @@ export default function AddToolsDialog({
   };
 
   const selectedBindings = entries.filter(
-    (entry) => alreadyBoundSet.has(entry.id) && unbindSelected.has(entry.id),
+    (entry) =>
+      entry.status === "bound" &&
+      alreadyBoundSet.has(entry.id) &&
+      unbindSelected.has(entry.id),
   );
+  const pendingStillBound = unbindPending.every((id) =>
+    selectedBindings.some((entry) => entry.id === id),
+  );
+  useEffect(() => {
+    if (!pendingStillBound && !submitting) setUnbindPending([]);
+  }, [pendingStillBound, submitting]);
   const visibleBoundToSelect = sections.bound.filter(
     (entry) => !unbindSelected.has(entry.id),
   );
@@ -415,7 +424,12 @@ export default function AddToolsDialog({
   };
 
   const handleUnbind = async () => {
-    if (submittingRef.current || unbindPending.length === 0) return;
+    if (
+      submittingRef.current ||
+      unbindPending.length === 0 ||
+      !pendingStillBound
+    )
+      return;
     submittingRef.current = true;
     autoSelect.current = false;
     setSubmitting(true);
@@ -733,7 +747,7 @@ export default function AddToolsDialog({
           </div>
         </DialogFooter>
         <ConfirmDialog
-          isOpen={unbindPending.length > 0}
+          isOpen={unbindPending.length > 0 && (pendingStillBound || submitting)}
           title={t("unbind.confirm")}
           message={t("unbind.generic")}
           details={unbindPending.map((id) => TOOL_META[id].label).join(", ")}
@@ -784,9 +798,8 @@ function AddToolRow({
   const selectionId = useId();
   const titleId = useId();
   const meta = TOOL_META[id];
-  const selectable =
-    canSelect(status) || status === "bound" || status === "boundMissing";
-  const checked = status === "selected" || boundChecked;
+  const selectable = canSelect(status) || status === "bound";
+  const checked = status === "selected" || (status === "bound" && boundChecked);
   const dimmed = status === "missing" || status === "boundMissing";
   const versionText =
     meta.launchKind === "desktopApp"
@@ -822,7 +835,7 @@ function AddToolRow({
           run: () => void openExternal(meta.downloadUrl ?? meta.projectUrl),
         };
   } else if (status === "boundMissing") {
-    detail = t("toolLifecycle.boundNotInstalled");
+    detail = t("toolCatalog.notInstalled");
     if (onManage)
       action = { label: t("toolLifecycle.manageFromHome"), run: onManage };
   } else if (status === "detectionFailed") {
