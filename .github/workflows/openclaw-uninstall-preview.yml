@@ -1,0 +1,121 @@
+name: OpenClaw uninstall Windows preview
+
+on:
+  push:
+    branches: ["codex/openclaw-uninstall-preview"]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: d3f964c85e1ec72dd6a15bc932c8c9e49baddf62
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  windows:
+    name: Windows x64 ${{ matrix.task }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [installer, uninstall-tests]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify source checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.4"
+      - uses: pnpm/action-setup@v5
+        with:
+          version: "10.12.3"
+          run_install: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Restore Cargo cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ matrix.task == 'installer' && format('branch-packages-windows-x86_64-cargo-{0}', hashFiles('src-tauri/Cargo.lock')) || format('windows-cargo-debug0-v2-{0}', hashFiles('src-tauri/Cargo.lock', 'rust-toolchain.toml')) }}
+          restore-keys: |
+            ${{ matrix.task == 'installer' && 'branch-packages-windows-x86_64-cargo-' || 'windows-cargo-debug0-v2-' }}
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Prepare bundled assistant resources
+        run: pnpm assistant:prepare
+      - name: Verify bundled assistant resources
+        if: matrix.task == 'installer'
+        run: pnpm assistant:smoke
+      - name: Test removal with native Windows process handling
+        if: matrix.task == 'uninstall-tests'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::uninstall_tool::tests
+      - name: Clear cached installer outputs
+        if: matrix.task == 'installer'
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = X64
+          node --input-type=module -e 'import fs from "node:fs"; fs.rmSync("src-tauri/target/release/bundle", { recursive: true, force: true });'
+      - name: Build unsigned NSIS installer
+        if: matrix.task == 'installer'
+        run: pnpm tauri build --bundles nsis -- --locked
+      - name: Stage Windows preview and record provenance
+        if: matrix.task == 'installer'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { createHash } from 'node:crypto';
+          const readVersion = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).version;
+          const version = readVersion('package.json');
+          const cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1];
+          if (version !== cargo || version !== readVersion('src-tauri/tauri.conf.json')) {
+            throw new Error('Version metadata differs');
+          }
+          const directory = 'src-tauri/target/release/bundle/nsis';
+          const files = fs.readdirSync(directory).filter(name => name.endsWith('_' + version + '_x64-setup.exe'));
+          if (files.length !== 1) throw new Error('Expected one current Windows x64 installer');
+          const stage = path.join(process.env.RUNNER_TEMP, 'openclaw-uninstall-preview');
+          fs.mkdirSync(stage);
+          const file = 'Ofox-Desktop-' + version + '-openclaw-preview-' + process.env.SOURCE_SHA.slice(0, 8) + '-x64-setup.exe';
+          const target = path.join(stage, file);
+          fs.copyFileSync(path.join(directory, files[0]), target);
+          const hash = createHash('sha256');
+          for await (const chunk of fs.createReadStream(target)) hash.update(chunk);
+          const sha256 = hash.digest('hex');
+          fs.writeFileSync(path.join(stage, 'SHA256SUMS.txt'), sha256 + '  ' + file + '\n');
+          fs.writeFileSync(path.join(stage, 'build-provenance.json'), JSON.stringify({
+            sourceSha: process.env.SOURCE_SHA,
+            workflowSha: process.env.GITHUB_SHA,
+            version,
+            platform: 'windows-x86_64',
+            artifact: { file, sha256, size: fs.statSync(target).size },
+          }, null, 2) + '\n');
+          NODE
+      - name: Upload preview installer
+        if: matrix.task == 'installer'
+        uses: actions/upload-artifact@v7
+        with:
+          name: openclaw-uninstall-preview-windows-x86_64-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/openclaw-uninstall-preview/
+          if-no-files-found: error
+          retention-days: 30
