@@ -52,19 +52,25 @@ export function localTools(runtime, context) {
   const { cwd, task } = context.localConfig;
   // The Host chose the target and folder for this turn. Model arguments
   // cannot widen either, and the Host independently enforces both.
-  const direct = (name, description, { folder = false } = {}) =>
+  const direct = (
+    name,
+    description,
+    { folder = false, readOnly = false } = {},
+  ) =>
     runtime.wrapTool(
       context,
       name,
       description,
       Type.Object(
         {
-          tool: Type.Literal(task.tool),
+          tool: readOnly
+            ? Type.Optional(Type.Literal(task.tool))
+            : Type.Literal(task.tool),
           intent: Type.Optional(Type.String({ maxLength: 200 })),
         },
         { additionalProperties: false },
       ),
-      async ({ tool }, signal, id) => {
+      async ({ tool = readOnly ? task.tool : undefined }, signal, id) => {
         if (tool !== task.tool) throw new Error("assistant_operation_denied");
         return textResult(
           await runtime.hostTool(
@@ -82,11 +88,12 @@ export function localTools(runtime, context) {
     direct(
       "tool_status",
       "Inspect this AI tool's local installation and binding without modifying it.",
+      { readOnly: true },
     ),
     direct(
       "diagnose_in_folder",
       "Diagnose this AI tool's executable resolution and configuration in the authorized folder.",
-      { folder: true },
+      { folder: true, readOnly: true },
     ),
   ];
   if (task.access === "diagnose") return tools;

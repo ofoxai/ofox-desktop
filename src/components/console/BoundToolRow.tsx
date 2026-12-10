@@ -149,7 +149,11 @@ export default function BoundToolRow({
   const uninstallHint = uninstallPreview.available
     ? null
     : uninstallPreview.error
-      ? t("toolUninstall.previewUnavailable")
+      ? t(
+          uninstallPreview.error === `Unsupported tool: ${uninstallTarget}`
+            ? "toolUninstall.unsupportedTool"
+            : "toolUninstall.previewUnavailable",
+        )
       : !uninstallPreview.data
         ? t("common.loading")
         : !uninstallPreview.data.installed
@@ -274,7 +278,14 @@ export default function BoundToolRow({
             </Button>
           )}
           {stateKey && (
-            <span className="inline-flex h-5 flex-none items-center whitespace-nowrap rounded-full bg-warn-soft px-2 text-note font-medium text-warn">
+            <span
+              className={cn(
+                "inline-flex h-5 flex-none items-center whitespace-nowrap rounded-full px-2 text-note font-medium",
+                stateKey === "binding.credentialUnverified"
+                  ? "bg-card-2 text-ink-muted"
+                  : "bg-warn-soft text-warn",
+              )}
+            >
               {t(`toolLifecycle.${stateKey}`)}
             </span>
           )}
@@ -300,9 +311,7 @@ export default function BoundToolRow({
         data-column="actions"
         className="flex items-center justify-end gap-1 pr-3 max-[720px]:col-start-3 max-[720px]:row-start-1"
       >
-        {/* Help is offered where something is wrong: a config conflict, a
-        missing binding, an installation or detection problem. */}
-        {onAssistant && stateKey && (
+        {onAssistant && stateKey && stateKey !== "notInstalled" && (
           <Button
             variant="ghost"
             size="sm"

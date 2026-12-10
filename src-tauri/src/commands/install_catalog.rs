@@ -9,14 +9,22 @@ pub struct InventoryEntry {
     pub path: Option<String>,
     pub error: Option<String>,
     pub managed_copy: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_probe: Option<BindingProbe>,
+}
+
+/// The original detection when the catalog represents a different install target.
+#[derive(Debug, serde::Serialize)]
+pub struct BindingProbe {
+    pub status: String,
+    pub version: Option<String>,
+    pub error: Option<String>,
 }
 
 fn catalog_binary(tool: &str) -> Option<&'static str> {
     match tool {
-        "copilot" => Some("copilot"),
         "cline" => Some("cline"),
         "crush" => Some("crush"),
-        "omp" => Some("omp"),
         "codebuddy" => Some("codebuddy"),
         "aider" => Some("aider"),
         "goose-cli" => Some("goose"),
@@ -32,6 +40,7 @@ fn inventory_from_probe(tool: &str, result: Result<Installation, ProbeError>) ->
         path: None,
         error: None,
         managed_copy: None,
+        binding_probe: None,
     };
     match result {
         Ok(result) => {
@@ -55,10 +64,8 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
         .map(super::misc::ToolVersion::into_catalog_inventory)
         .collect::<Vec<_>>();
     let futures = [
-        "copilot",
         "cline",
         "crush",
-        "omp",
         "codebuddy",
         "deveco-code",
         "deveco-cli",
@@ -78,12 +85,26 @@ pub async fn get_install_catalog_inventory() -> Result<Vec<InventoryEntry>, Stri
                 path: None,
                 error: None,
                 managed_copy: None,
+                binding_probe: None,
             },
         }
     });
     rows.extend(futures::future::join_all(futures).await);
     if let Some(row) = rows.iter_mut().find(|row| row.tool_id == "copilot") {
         row.managed_copy = crate::services::catalog_lifecycle::operation::inventory();
+        if row.path.as_deref().is_some_and(|path| {
+            row.managed_copy
+                .as_ref()
+                .and_then(|copy| copy["path"].as_str())
+                == Some(path)
+        }) {
+            row.binding_probe = Some(BindingProbe {
+                status: std::mem::replace(&mut row.status, "notInstalled".into()),
+                version: row.version.take(),
+                error: row.error.clone(),
+            });
+            row.path = None;
+        }
     }
     Ok(rows)
 }
@@ -126,7 +147,6 @@ mod tests {
 
     #[test]
     fn product_identity_is_not_a_guessed_binary_or_bind_target() {
-        assert_eq!(catalog_binary("omp"), Some("omp"));
         assert_eq!(catalog_binary("goose-cli"), Some("goose"));
         assert_eq!(catalog_binary("deveco-code"), None);
         assert_eq!(catalog_binary("deveco-cli"), None);

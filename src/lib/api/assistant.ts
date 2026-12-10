@@ -342,6 +342,20 @@ export type AssistantPermissionMode = "default" | "autoEdit" | "fullAuto";
 export type AssistantPresentationStyleId = string;
 export type AssistantApprovalChoice = "once" | "session" | "deny";
 
+export interface AssistantLocalDiagnostic {
+  tool: string;
+  checkedAt: number;
+  installed: boolean | null;
+  version: string | null;
+  binding: import("./ofoxBind").BindingStatus;
+  changedCount: number;
+  missingCount: number;
+  claudeProfile?: {
+    mode: "thirdParty" | "other" | "unset";
+    activeProfile: "ofox" | "other" | "unset";
+  } | null;
+}
+
 export interface AssistantCapabilityRef {
   id: string;
   version: number;
@@ -350,6 +364,7 @@ export interface AssistantCapabilityRef {
 export interface AssistantSession {
   assistantId: string;
   capabilities: AssistantCapabilityRef[];
+  localDiagnostic?: AssistantLocalDiagnostic | null;
   audioOnly?: boolean;
   contextUsage?: AssistantContextUsage | null;
   /** Current runtime state; never restored from disk. */
@@ -1444,6 +1459,14 @@ export const assistantApi = {
     modelPicked?: boolean;
     webSearch: boolean;
   }) => invoke<AssistantSession>("assistant_create_session", { request }),
+  createLocalDiagnostic: (request: {
+    tool: string;
+    modelId?: string;
+    expectedOwner: string;
+    expectedGeneration: number;
+    uiLanguage?: string;
+  }) =>
+    invoke<AssistantSession>("assistant_create_local_diagnostic", { request }),
   localChanges: (request: {
     sessionId: string;
     expectedOwner: string;

@@ -191,7 +191,7 @@ impl HourlyTrend {
                 &metrics
                     .runtime_events
                     .iter()
-                    .filter(|event| metrics.cohort.contains(&event.session_key))
+                    .filter(|event| metrics.cohort.contains(event.session_key.as_ref()))
                     .cloned()
                     .collect::<Vec<_>>(),
                 metrics.window,

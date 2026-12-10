@@ -149,6 +149,7 @@ mod assistant_wiring_tests {
                 "assistant_bootstrap",
                 "assistant_cancel_video",
                 "assistant_compact",
+                "assistant_create_local_diagnostic",
                 "assistant_create_session",
                 "assistant_delete_session",
                 "assistant_discard_audio",
@@ -1188,6 +1189,9 @@ pub fn run() {
                     if !commands::ofox_apex::reconcile_tool_endpoints(&state.db).await {
                         log::warn!("[OfoxApex] startup retained tool endpoint conflicts");
                     }
+                    if crate::native_tools::repair_grok_backend(&state.db).await.is_err() {
+                        log::warn!("Grok backend migration deferred until its next launch");
+                    }
                     // The console may have checked the old endpoint before
                     // asynchronous startup reconciliation completed.
                     if let Err(error) = apex_handle.emit("ofox-prefs-updated", ()) {
@@ -1754,6 +1758,7 @@ pub fn run() {
             commands::delete_sessions,
             commands::launch_session_terminal,
             commands::get_tool_versions,
+            commands::discover_tool_picker,
             commands::get_install_catalog_inventory,
             commands::get_catalog_copy_state,
             commands::prepare_catalog_operation,
@@ -1898,6 +1903,7 @@ pub fn run() {
             commands::assistant_list_skills,
             commands::assistant_list_sessions,
             commands::assistant_create_session,
+            commands::assistant_create_local_diagnostic,
             commands::assistant_get_session,
             commands::assistant_update_session,
             commands::assistant_usage_summary,

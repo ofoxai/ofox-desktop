@@ -1,6 +1,6 @@
 import { useUsageCalendar } from "@/hooks/useUsageCalendar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, RefreshCw } from "lucide-react";
@@ -43,7 +43,7 @@ import {
   type WorkbenchPeriod,
 } from "@/lib/usageWorkbench";
 import { createUsageRefreshCoordinator } from "@/lib/usageRefresh";
-import { inToolOrder, TOOL_META, TOOL_ORDER } from "@/config/toolMeta";
+import { inToolOrder, TOOL_META } from "@/config/toolMeta";
 import {
   UNKNOWN_USAGE_PROJECT_ID,
   usageProjectLabel,
@@ -63,6 +63,18 @@ import { UsageRequests } from "./UsageRequests";
 import { UsageSourceAlert } from "./UsageSourceAlert";
 import { UsageSessions } from "./UsageSessions";
 
+// Older backends may omit their source capabilities, including on the first read.
+const LEGACY_USAGE_TOOL_IDS = [
+  "claude",
+  "codex",
+  "opencode",
+  "openclaw",
+  "hermes",
+  "gemini",
+  "workbuddy",
+  "dsh",
+  "pi",
+];
 const EMPTY: string[] = [];
 type Tab = "overview" | "requests" | "sessions";
 export function UsagePage({
@@ -472,8 +484,14 @@ export function UsagePage({
   // Usage filters describe local history, not the current Ofox bindings.
   // Keep supported tools available even if the first statistics read fails.
   // ChatGPT's Codex mode is accounted for under Codex.
+  const sources = capabilities.data?.sources;
+  const readerToolIds = sources?.length
+    ? sources
+        .filter((source) => source.usageSupported)
+        .map((source) => source.toolId)
+    : LEGACY_USAGE_TOOL_IDS;
   const toolIds = inToolOrder([
-    ...TOOL_ORDER.filter((id) => id !== "chatgpt"),
+    ...readerToolIds,
     ...options.toolIds,
     ...(filters.toolIds ?? []),
   ]);
@@ -578,12 +596,6 @@ export function UsagePage({
       : effectiveTab === "overview"
         ? data?.appliedQuery
         : undefined) ?? displayedQuery;
-  const overviewFox = useLoadingFox(state.overview.isPending && !data, {
-    label: t("pages.usage.loading"),
-  });
-  const analysisFox = useLoadingFox(analysis.isPending && !analysisDisplay, {
-    label: t("pages.usage.loading"),
-  });
   const changeTab = (value: Tab) => {
     if (
       !sharedProjectSupported &&
@@ -927,8 +939,8 @@ export function UsagePage({
           <p className="pt-1 text-note font-medium text-ink-muted">
             {t("usageWorkbench.localHistory")}
           </p>
-          {overviewFox.loading ? (
-            overviewFox.fox
+          {state.overview.isPending && !data ? (
+            <LoadingRows label={t("pages.usage.loading")} />
           ) : !data ||
             (!usageIsUnavailable(data) &&
               ![
@@ -1102,8 +1114,8 @@ export function UsagePage({
                 </span>
               </p>
             )}
-            {analysisFox.loading ? (
-              analysisFox.fox
+            {analysis.isPending && !analysisDisplay ? (
+              <LoadingRows label={t("pages.usage.loading")} />
             ) : !analysisDisplay ||
               analysisDisplay.coverage.state === "unsupported" ? (
               <p className="rounded-list border border-line bg-card p-8 text-center text-sub text-ink-muted">

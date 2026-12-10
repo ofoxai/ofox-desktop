@@ -35,6 +35,10 @@ if ! xcode-select -p &>/dev/null; then
     while ! xcode-select -p &>/dev/null; do
         sleep 5
         elapsed=$((elapsed + 5))
+        if [ "$elapsed" -ge 900 ] && ! xcode-select -p &>/dev/null; then
+            printf '\n错误: CLT_INSTALL_TIMEOUT\n'
+            exit 1
+        fi
         mins=$((elapsed / 60))
         secs=$((elapsed % 60))
         printf "\r  等待安装中... %02d:%02d " "$mins" "$secs"

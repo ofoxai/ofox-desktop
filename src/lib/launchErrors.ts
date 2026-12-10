@@ -21,5 +21,20 @@ export function launchErrorMessage(error: unknown, t: TFunction): string {
       tool: TOOL_META[toolId]?.label ?? toolId,
     });
   }
+  if (message === "ANTIGRAVITY_APP_UPDATE_REQUIRED") {
+    return t("toolLaunch.antigravityAppUpdateRequired");
+  }
+  if (message === "ANTIGRAVITY_APP_REOPEN_REQUIRED") {
+    return t("modelCompatibility.antigravityAppNextLaunch");
+  }
+  if (message === "ANTIGRAVITY_APP_PROFILE_CONFLICT") {
+    return t("toolLaunch.antigravityAppProfileConflict");
+  }
+  if (message === "ANTIGRAVITY_APP_MANAGED_GATEWAY") {
+    return t("toolLaunch.antigravityAppManagedGateway");
+  }
+  if (message === "ANTIGRAVITY_APP_UNVERIFIED") {
+    return t("toolLaunch.antigravityAppUnverified");
+  }
   return t("toolLaunch.failed");
 }

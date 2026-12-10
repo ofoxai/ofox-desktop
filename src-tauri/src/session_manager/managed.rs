@@ -90,6 +90,8 @@ pub struct ManagedSession {
     pub usage: Option<SessionUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_display: Option<usage::UsageDisplay>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_pending: bool,
 }
 
 pub fn roots(provider: &str) -> Result<Vec<PathBuf>, String> {
@@ -251,10 +253,25 @@ pub fn list() -> Vec<ManagedSession> {
 /// The listing, titled and counted from whole files (cached in `db`), with
 /// each session's usage from `db`.
 pub fn list_with(db: Option<&crate::database::Database>) -> Vec<ManagedSession> {
+    list_with_usage(db, true)
+}
+
+pub(crate) fn list_metadata_with(db: Option<&crate::database::Database>) -> Vec<ManagedSession> {
+    list_with_usage(db, false)
+}
+
+fn list_with_usage(
+    db: Option<&crate::database::Database>,
+    with_usage: bool,
+) -> Vec<ManagedSession> {
+    let started = Instant::now();
     let mut listing = super::scan_sessions();
+    let scanned = Instant::now();
     super::meta_cache::enrich(&mut listing, db);
+    let enriched = Instant::now();
     let listing = remember(listing);
     let (mut usage, mut display, mut native) = db
+        .filter(|_| with_usage)
         .map(|db| {
             usage::load_for_listing(db, &listing).unwrap_or_else(|e| {
                 log::warn!("[SESSIONS] {e}");
@@ -262,9 +279,15 @@ pub fn list_with(db: Option<&crate::database::Database>) -> Vec<ManagedSession> 
             })
         })
         .unwrap_or_default();
+    let priced = Instant::now();
     let children = providers::opencode::children(&listing);
-    shown(&listing)
+    let sessions: Vec<_> = shown(&listing)
         .map(|meta| {
+            if !with_usage {
+                let mut row = record(meta.clone(), &listing, &children);
+                row.usage_pending = true;
+                return row;
+            }
             let (spent, usage_display) = if meta.provider_id == "codex" {
                 let (value, detail) = display.remove(&meta.session_id).unwrap_or_else(|| {
                     (
@@ -297,7 +320,19 @@ pub fn list_with(db: Option<&crate::database::Database>) -> Vec<ManagedSession> 
                 ..record(meta.clone(), &listing, &children)
             }
         })
-        .collect()
+        .collect();
+    if started.elapsed() >= Duration::from_secs(2) {
+        log::info!(
+            "[SESSIONS] listing phases: scan={}ms metadata={}ms usage={}ms records={}ms count={} mode={}",
+            scanned.duration_since(started).as_millis(),
+            enriched.duration_since(scanned).as_millis(),
+            priced.duration_since(enriched).as_millis(),
+            priced.elapsed().as_millis(),
+            sessions.len(),
+            if with_usage { "full" } else { "metadata" },
+        );
+    }
+    sessions
 }
 
 pub(crate) fn record(
@@ -364,6 +399,7 @@ pub(crate) fn record(
         size_bytes,
         files,
         usage: None,
+        usage_pending: false,
         usage_display: None,
         meta,
     }
@@ -633,21 +669,26 @@ fn resume_record(meta: &SessionMeta, launch: bool) -> Result<ResumeResult, Strin
         return Err("session.resume.archived".into());
     }
     let args = resume_args(meta)?;
-    let cwd = Some(resume_project(meta)?);
+    let cwd = resume_project(meta)?;
     let pi_dir = if meta.provider_id == "pi" {
         Some(providers::pi::agent_dir()?.to_string_lossy().into_owned())
     } else {
         None
     };
-    let command = render_resume_command(&args, cwd, pi_dir.as_deref(), cfg!(target_os = "windows"));
+    let command = render_resume_command(&args, Some(cwd), pi_dir.as_deref(), cfg!(windows));
     if launch {
         let preferred = crate::settings::get_preferred_terminal();
-        let target = match preferred.as_deref() {
-            Some("iterm2") => "iterm",
-            Some(target) => target,
-            None => "terminal",
-        };
-        super::terminal::launch_terminal(target, &command, None, None)?;
+        #[cfg(windows)]
+        super::terminal::launch(preferred.as_deref(), &args, cwd, pi_dir.as_deref())?;
+        #[cfg(not(windows))]
+        {
+            let target = match preferred.as_deref() {
+                Some("iterm2") => "iterm",
+                Some(target) => target,
+                None => "terminal",
+            };
+            super::terminal::launch_terminal(target, &command, None, None)?;
+        }
     }
     Ok(ResumeResult {
         command,
@@ -663,7 +704,10 @@ fn render_resume_command(
 ) -> String {
     if windows {
         // PowerShell literal quoting avoids interpolation and supports Windows paths.
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let quote = |s: &str| {
+            let literal = s.replace('‘', "‘‘").replace('’', "’’");
+            format!("'{}'", literal.replace('\'', "''"))
+        };
         let cmd = format!(
             "& {}",
             args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
@@ -671,8 +715,13 @@ fn render_resume_command(
         let cmd = pi_dir
             .map(|dir| format!("$env:PI_CODING_AGENT_DIR = {}; {cmd}", quote(dir)))
             .unwrap_or(cmd);
-        cwd.map(|d| format!("Set-Location -LiteralPath {}; {cmd}", quote(d)))
-            .unwrap_or(cmd)
+        cwd.map(|d| {
+            format!(
+                "Set-Location -LiteralPath {} -ErrorAction Stop; {cmd}",
+                quote(d)
+            )
+        })
+        .unwrap_or(cmd)
     } else {
         let cmd = args
             .iter()
@@ -765,6 +814,39 @@ pub fn export_markdown(
 mod tests {
     use super::*;
     use crate::test_sandbox::sandbox;
+
+    #[test]
+    #[serial_test::serial]
+    fn the_first_list_can_show_verified_metadata_without_reading_usage() {
+        let sandbox = sandbox();
+        claude_session(sandbox.home());
+        let db = crate::database::Database::memory().unwrap();
+        usage::LOAD_COUNT.with(|count| count.set(0));
+        let rows = list_metadata_with(Some(&db));
+        let row = rows
+            .iter()
+            .find(|row| row.meta.session_id == CLAUDE_ID)
+            .unwrap();
+        assert_eq!(row.meta.title.as_deref(), Some("fix the login"));
+        assert_eq!(row.meta.message_count, Some(1));
+        assert!(row.revision.is_some());
+        assert!(row.capabilities.can_read_messages);
+        assert!(row.usage.is_none());
+        assert!(row.usage_display.is_none());
+        assert!(row.usage_pending);
+        assert_eq!(serde_json::to_value(row).unwrap()["usagePending"], true);
+        assert_eq!(
+            usage::LOAD_COUNT.with(|count| count.get()),
+            0,
+            "visible rows must not wait for the full usage projection"
+        );
+        let full = list_with(Some(&db));
+        assert!(!full[0].usage_pending);
+        assert!(serde_json::to_value(&full[0])
+            .unwrap()
+            .get("usagePending")
+            .is_none());
+    }
 
     #[test]
     #[serial_test::serial]
@@ -1199,7 +1281,7 @@ mod tests {
         assert!(unix.contains("cd -- '/project '\\'' $(bad)'"));
         let windows = render_resume_command(&args, Some("C:\\project's"), Some("C:\\pi"), true);
         assert!(windows.starts_with(
-            "Set-Location -LiteralPath 'C:\\project''s'; $env:PI_CODING_AGENT_DIR = 'C:\\pi';"
+            "Set-Location -LiteralPath 'C:\\project''s' -ErrorAction Stop; $env:PI_CODING_AGENT_DIR = 'C:\\pi';"
         ));
         assert!(windows.contains("'C:\\sessions\\a''$(bad).jsonl'"));
     }

@@ -1,5 +1,8 @@
 use std::process::Command;
 
+#[cfg(test)]
+mod windows;
+
 pub fn launch_terminal(
     target: &str,
     command: &str,

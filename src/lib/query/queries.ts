@@ -1,4 +1,5 @@
 import {
+  queryOptions,
   useQuery,
   type UseQueryResult,
   keepPreviousData,
@@ -10,13 +11,7 @@ import {
   sessionsApi,
   type AppId,
 } from "@/lib/api";
-import type {
-  Provider,
-  Settings,
-  UsageResult,
-  SessionMeta,
-  SessionMessage,
-} from "@/types";
+import type { Provider, Settings, UsageResult, SessionMessage } from "@/types";
 import { usageKeys } from "@/lib/query/usage";
 
 const sortProviders = (
@@ -87,12 +82,14 @@ export const useProvidersQuery = (
   });
 };
 
-export const useSettingsQuery = (): UseQueryResult<Settings> => {
-  return useQuery({
-    queryKey: ["settings"],
-    queryFn: async () => settingsApi.get(),
-  });
-};
+export const settingsQueryOptions = queryOptions({
+  queryKey: ["settings"] as const,
+  queryFn: () => settingsApi.get(),
+  networkMode: "always",
+});
+
+export const useSettingsQuery = (): UseQueryResult<Settings> =>
+  useQuery(settingsQueryOptions);
 
 export interface UseUsageQueryOptions {
   enabled?: boolean;
@@ -135,7 +132,7 @@ export const useUsageQuery = (
 };
 
 export const useSessionsQuery = () => {
-  return useQuery<SessionMeta[]>({
+  return useQuery({
     queryKey: ["sessions"],
     queryFn: async () => sessionsApi.list(),
     staleTime: 30 * 1000,

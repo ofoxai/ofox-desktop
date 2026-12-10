@@ -13,6 +13,9 @@ use crate::services::ofox_bind::{json_file, report::UnbindReport, status::ToolBi
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Format {
     Json,
+    ClaudeMeta,
+    CopilotRegistry,
+    Toml,
     YamlMap,
     Patch,
     Env,
@@ -47,6 +50,9 @@ pub(super) struct Record {
     pub version: u32,
     pub directory: PathBuf,
     pub files: Vec<FileRecord>,
+    /// Older Grok bindings always wrote Responses regardless of the catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_backend_checked: bool,
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
@@ -126,6 +132,10 @@ pub(super) fn parse(text: Option<&str>, format: Format) -> Result<Value, String>
     match format {
         Format::Json => json_file::parse_object(Some(text), "原生工具")
             .map_err(|_| "原生工具配置不是有效的 JSON 对象".to_string()),
+        Format::ClaudeMeta | Format::CopilotRegistry => {
+            super::extra_format::parse_registry(text, format)
+        }
+        Format::Toml => super::extra_format::parse_toml(text),
         Format::YamlMap => serde_yaml::from_str::<Value>(text)
             .map_err(|_| "凭据不是有效的 YAML".to_string())
             .and_then(|value| {
@@ -177,6 +187,18 @@ pub(super) fn parse(text: Option<&str>, format: Format) -> Result<Value, String>
 // Ported from Magpie internal/agent/dsh.go: preserve unmodified patch rows,
 // comments and metadata-only home overrides; normalize flow lists only when edited.
 type PatchRows = (String, Vec<(String, Value)>);
+fn inserts_managed_dsh_plugin(entries: &[Value]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry["id"].as_str(),
+            Some("llm-pi-ai" | "agent-default-model")
+        ) || (entry["group"] == true
+            && entry["config"]
+                .as_array()
+                .is_some_and(|children| inserts_managed_dsh_plugin(children)))
+    })
+}
+
 fn patch_parse(text: &str) -> Result<PatchRows, String> {
     let parsed: Value =
         serde_yaml::from_str(text).map_err(|_| "dsh patch 不是有效的 YAML 列表".to_string())?;
@@ -188,11 +210,21 @@ fn patch_parse(text: &str) -> Result<PatchRows, String> {
             .cloned()
             .ok_or_else(|| "dsh patch 必须是 YAML 列表".to_string())?
     };
+    if rows.iter().any(|row| match row.get("id") {
+        Some(id) => !id.is_string(),
+        None => !row
+            .get("insert")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| entries.iter().all(Value::is_object)),
+    }) {
+        return Err("dsh patch 条目必须有 id".into());
+    }
     if rows
         .iter()
-        .any(|row| !row.is_object() || row.get("id").and_then(Value::as_str).is_none())
+        .filter_map(|row| row["insert"].as_array())
+        .any(|entries| inserts_managed_dsh_plugin(entries))
     {
-        return Err("dsh patch 条目必须有 id".into());
+        return Err("dsh insert 与受管模型插件 ID 冲突".into());
     }
     let mut header = String::new();
     let mut blocks: Vec<String> = Vec::new();
@@ -208,6 +240,10 @@ fn patch_parse(text: &str) -> Result<PatchRows, String> {
         }
     }
     if blocks.len() != rows.len() {
+        // Flow layout must be serialized from JSON values, which cannot
+        // represent Cordis YAML tags such as !!js.
+        super::patch_yaml::validate_no_tags(text)
+            .map_err(|_| "dsh patch 含无法无损重写的 YAML 标签".to_string())?;
         blocks = rows.iter().map(yaml_row).collect::<Result<_, _>>()?;
     }
     Ok((header, blocks.into_iter().zip(rows).collect()))
@@ -341,6 +377,10 @@ pub(super) fn render(
     }
     match format {
         Format::Json => json_file::render_changed(text, KeyStyle::Json, before, after),
+        Format::ClaudeMeta | Format::CopilotRegistry => {
+            super::extra_format::render_registry(text, format, after)
+        }
+        Format::Toml => super::extra_format::render_toml(text, before, after),
         Format::YamlMap => yaml_map_render(text, before, after, 0),
         Format::Env => {
             let mut output = String::new();
@@ -433,7 +473,7 @@ pub(super) fn render(
             }
             // Drop only entries removed from the effective map. Metadata-only
             // user rows must survive edits to another plugin.
-            rows.retain(|(_, row)| after.get(row["id"].as_str().unwrap_or("")).is_some());
+            rows.retain(|(_, row)| row["id"].as_str().is_none_or(|id| after.get(id).is_some()));
             let body = rows
                 .iter()
                 .map(|(text, _)| text.as_str())
@@ -454,6 +494,17 @@ pub(super) fn plan(
     existing: Option<&FileRecord>,
 ) -> Result<FileRecord, String> {
     let text = read(&path)?;
+    plan_from_text(path, format, secret, changes, existing, text)
+}
+
+pub(super) fn plan_from_text(
+    path: PathBuf,
+    format: Format,
+    secret: bool,
+    changes: Vec<(Vec<String>, Option<Value>, bool)>,
+    existing: Option<&FileRecord>,
+    text: Option<String>,
+) -> Result<FileRecord, String> {
     let before = parse(text.as_deref(), format)?;
     let mut after = before.clone();
     let mut record = existing.cloned().unwrap_or_else(|| FileRecord {
@@ -510,7 +561,21 @@ pub(super) fn plan(
 }
 
 pub(super) fn commit(db: &Database, tool: &str, record: &Record) -> Result<(), String> {
+    commit_checked(db, tool, record, None)
+}
+
+pub(super) fn commit_checked(
+    db: &Database,
+    tool: &str,
+    record: &Record,
+    expected: Option<&Value>,
+) -> Result<(), String> {
     let _io = crate::config_io::lock();
+    if let Some(expected) = expected {
+        if &revision(record)? != expected {
+            return Err("配置在规划后已改变，请刷新后重试".to_string());
+        }
+    }
     let _journal = crate::services::assistant::tools::transaction::begin(
         Some(db),
         tool,
@@ -590,7 +655,11 @@ pub(super) fn replan_pending(
     Ok(next)
 }
 
-pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingStatus, String> {
+pub(super) fn status(
+    record: &Record,
+    directory: &Path,
+    tool: crate::app_config::BindableTool,
+) -> Result<ToolBindingStatus, String> {
     if record.directory != directory {
         return Ok(ToolBindingStatus::modified(vec![
             "configuration-directory".into()
@@ -598,6 +667,7 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
     }
     let mut missing = Vec::new();
     let mut changed = Vec::new();
+    let mut sealed_credential = false;
     for file in &record.files {
         let text = read(&file.path)?;
         if text.is_none() {
@@ -611,7 +681,12 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
         for owned in &file.owned {
             let now = get(&value, &owned.path);
             if now != owned.written.as_ref() {
-                if now.is_none() && owned.written.is_some() {
+                if tool == crate::app_config::BindableTool::ClaudeDesktop
+                    && file.secret
+                    && super::extra::claude_sealed_key(&owned.path, now)
+                {
+                    sealed_credential = true;
+                } else if now.is_none() && owned.written.is_some() {
                     missing.push(file.path.display().to_string());
                 } else if owned.connection {
                     changed.push(format!(
@@ -623,12 +698,21 @@ pub(super) fn status(record: &Record, directory: &Path) -> Result<ToolBindingSta
             }
         }
     }
+    if sealed_credential && !missing.is_empty() {
+        changed.push("claude-credential-unverified".into());
+    }
     if !changed.is_empty() {
-        Ok(ToolBindingStatus::modified(changed))
+        let mut status = ToolBindingStatus::modified(changed);
+        missing.sort();
+        missing.dedup();
+        status.missing_files = missing;
+        Ok(status)
     } else if !missing.is_empty() {
         missing.sort();
         missing.dedup();
         Ok(ToolBindingStatus::missing(missing))
+    } else if sealed_credential {
+        Ok(ToolBindingStatus::credential_unverified())
     } else {
         Ok(ToolBindingStatus::configured())
     }
@@ -645,11 +729,37 @@ pub(super) fn unbind(
     record: &Record,
     dry_run: bool,
 ) -> Result<UnbindReport, String> {
+    let _io = crate::config_io::lock();
+    let claude_sources = (tool == "claude-desktop")
+        .then(|| {
+            record
+                .files
+                .iter()
+                .map(|file| read(&file.path))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let claude_plan = claude_sources
+        .as_ref()
+        .map(|sources| super::extra::claude_unbind_record(record, sources))
+        .transpose()?;
+    let (record, sealed_profile) = claude_plan
+        .as_ref()
+        .map_or((record, None), |(adjusted, sealed_profile)| {
+            (adjusted, *sealed_profile)
+        });
     let mut report = UnbindReport::new(tool, dry_run);
     let mut txn = FileTxn::new();
     let result = (|| {
-        for file in &record.files {
-            let Some(text) = read(&file.path)? else {
+        for (index, file) in record.files.iter().enumerate() {
+            let live = read(&file.path)?;
+            if claude_sources
+                .as_ref()
+                .is_some_and(|sources| sources[index] != live)
+            {
+                return Err("Claude Desktop 配置在解绑期间已改变，请刷新后重试".into());
+            }
+            let Some(text) = live else {
                 report.warn(
                     "configAlreadyMissing",
                     Some(file.path.display().to_string()),
@@ -658,7 +768,19 @@ pub(super) fn unbind(
             };
             let before = parse(Some(&text), file.format)?;
             let mut after = before.clone();
+            let mut kept_owned_field = false;
             for owned in &file.owned {
+                if super::extra::is_extended(tool)
+                    && get(&before, &owned.path) != owned.written.as_ref()
+                {
+                    kept_owned_field = true;
+                    report.kept_keys.push(format!(
+                        "{} · {}",
+                        file.path.display(),
+                        owned.path.join(".")
+                    ));
+                    continue;
+                }
                 put(&mut after, &owned.path, owned.original.clone());
                 if owned.original.is_some() {
                     report.restored_keys.push(format!(
@@ -674,10 +796,33 @@ pub(super) fn unbind(
                     ));
                 }
             }
-            let exact = parse(file.original.as_deref(), file.format)? == after;
+            let original = parse(file.original.as_deref(), file.format)?;
+            let extended = super::extra::is_extended(tool);
+            let exact = if extended {
+                // Subsequent config writes can incorporate the user's new keys and comments
+                // into last_text. Only restore the entire backup if we can reproduce the
+                // live bytes from the original plus our owned changes alone.
+                let mut bound = original.clone();
+                for owned in &file.owned {
+                    put(&mut bound, &owned.path, owned.written.clone());
+                }
+                !kept_owned_field
+                    && render(
+                        file.original.as_deref().unwrap_or(""),
+                        file.format,
+                        &original,
+                        &bound,
+                    )? == text
+            } else {
+                original == after
+            };
             let content = if exact {
                 file.original.clone()
-            } else if after.as_object().is_some_and(|v| v.is_empty()) && file.original.is_none() {
+            } else if (!extended
+                || (sealed_profile == Some(index) && serde_json::from_str::<Value>(&text).is_ok()))
+                && after.as_object().is_some_and(|v| v.is_empty())
+                && file.original.is_none()
+            {
                 None
             } else {
                 Some(render(&text, file.format, &before, &after)?)

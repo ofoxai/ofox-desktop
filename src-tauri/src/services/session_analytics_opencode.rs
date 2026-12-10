@@ -581,7 +581,7 @@ mod tests {
         let root = parsed
             .native_activity
             .iter()
-            .filter(|event| event.session_key == key("opencode", "root"))
+            .filter(|event| event.session_key.as_ref() == key("opencode", "root"))
             .collect::<Vec<_>>();
         assert_eq!(
             root.iter().map(|event| event.at_ms).collect::<Vec<_>>(),
@@ -591,7 +591,7 @@ mod tests {
         assert!(parsed
             .native_activity
             .iter()
-            .filter(|event| event.session_key == key("opencode", "child"))
+            .filter(|event| event.session_key.as_ref() == key("opencode", "child"))
             .all(|event| !event.main));
         assert!(!serde_json::to_string(&parsed.native_activity)
             .unwrap()

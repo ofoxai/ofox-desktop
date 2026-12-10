@@ -508,6 +508,60 @@ describe("a generated document", () => {
     expect(items[1]).toHaveTextContent("Error");
   });
 
+  it("keeps internal plan receipts out of the issue count and popover without changing saved proof", async () => {
+    const saved = [
+      { severity: "warning", message: "plan-receipt:1=C;2=bu,k1" },
+      {
+        severity: "warning",
+        message: "Text exceeds the line height",
+        path: "/slide[6]",
+      },
+    ];
+    documentCards(document({ issues: saved }));
+    const badge = screen.getByRole("button", { name: "1 issue" });
+    await userEvent.click(badge);
+    const list = await screen.findByRole("list", { name: "1 issue" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(list).toHaveTextContent("Text exceeds the line height");
+    expect(list).toHaveTextContent("/slide[6]");
+    expect(list).not.toHaveTextContent("plan-receipt:");
+    expect(saved[0].message).toBe("plan-receipt:1=C;2=bu,k1");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("list", { name: "1 issue" })).toBeNull();
+    expect(badge).toHaveFocus();
+  });
+
+  it("shows no problem badge when a historical card only has internal receipts", () => {
+    documentCards(
+      document({
+        issues: [
+          { severity: "warning", message: "plan-receipt:1=C" },
+          { severity: "info", message: "  plan-receipt:1=bu" },
+        ],
+      }),
+    );
+    expect(screen.queryByRole("button", { name: /issues?/ })).toBeNull();
+  });
+
+  it("filters internal receipts before the visible issue limit and keeps genuine warnings", async () => {
+    documentCards(
+      document({
+        issues: [
+          ...Array.from({ length: 20 }, () => ({
+            severity: "info",
+            message: "plan-receipt:1=C",
+          })),
+          ...issues(20),
+        ],
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "20 issues" }));
+    const list = await screen.findByRole("list", { name: "20 issues" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(20);
+    expect(list).toHaveTextContent("Problem 20");
+    expect(list).not.toHaveTextContent("plan-receipt:");
+  });
+
   it("lists at most 20 issues", async () => {
     documentCards(document({ issues: issues(25) }));
     await userEvent.click(screen.getByRole("button", { name: "20 issues" }));

@@ -16,6 +16,8 @@ use super::utils::{
     extract_text, for_each_line, parse_timestamp_to_ms, read_head_tail_lines, truncate_summary,
 };
 
+pub(in crate::session_manager) mod header_cache;
+
 const PROVIDER_ID: &str = "codex";
 
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -25,8 +27,8 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let home = get_codex_config_dir();
-    let mut sessions = scan_in(&home.join("sessions"));
-    sessions.extend(scan_in(&home.join("archived_sessions")));
+    let mut sessions = header_cache::scan(&home.join("sessions"));
+    sessions.extend(header_cache::scan(&home.join("archived_sessions")));
     sessions
 }
 
@@ -93,8 +95,7 @@ pub(crate) fn scan_in(root: &Path) -> Vec<SessionMeta> {
     sessions
 }
 
-/// A file's length and modification time.
-type FileStamp = (u64, Option<SystemTime>);
+type FileStamp = crate::session_manager::source_cache::SourceStamp;
 
 type ScanCache = HashMap<PathBuf, (FileStamp, Option<SessionMeta>)>;
 
@@ -106,22 +107,22 @@ static SCANNED: LazyLock<Mutex<ScanCache>> = LazyLock::new(Default::default);
 /// as it reads with no thread name, which, highest of Codex's title sources,
 /// then names it when the index has one.
 fn parse_cached(path: &Path, names: &HashMap<String, String>) -> Option<SessionMeta> {
-    let stamp = std::fs::metadata(path)
-        .ok()
-        .map(|file| (file.len(), file.modified().ok()));
-    let cached = stamp.and_then(|stamp| {
+    let stamp = header_cache::stamp(path);
+    let cached = stamp.as_ref().and_then(|stamp| {
         SCANNED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(path)
-            .filter(|(saved, _)| *saved == stamp)
+            .filter(|(saved, _)| saved == stamp)
             .map(|(_, meta)| meta.clone())
     });
     let mut meta = match cached {
         Some(meta) => meta,
         None => {
             let meta = parse_with_names(path, &HashMap::new());
-            if let Some(stamp) = stamp {
+            if let Some(stamp) =
+                stamp.filter(|stamp| header_cache::stamp(path).as_ref() == Some(stamp))
+            {
                 SCANNED
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -502,6 +503,8 @@ pub(crate) fn parse_session(path: &Path) -> Option<SessionMeta> {
 }
 
 fn parse_with_names(path: &Path, names: &HashMap<String, String>) -> Option<SessionMeta> {
+    #[cfg(test)]
+    HEADER_READS.with(|reads| reads.set(reads.get() + 1));
     let (head, tail) = read_head_tail_lines(path, 10, 30).ok()?;
 
     let mut session_id: Option<String> = None;
@@ -633,6 +636,11 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
 }
 
 #[cfg(test)]
+thread_local! {
+    static HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::session_manager::title::TitleSource;
@@ -663,6 +671,34 @@ mod tests {
 
     fn input_text(text: &str) -> serde_json::Value {
         serde_json::json!({"type": "input_text", "text": text})
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial]
+    fn process_restart_reuses_unchanged_compressed_rollout_headers() {
+        let sandbox = crate::test_sandbox::sandbox();
+        let home = sandbox.home().join(".codex");
+        let plain = rollout(&home, &[user_items(&[input_text("A saved question")])]);
+        let compressed = plain.with_extension("jsonl.zst");
+        std::fs::write(
+            &compressed,
+            zstd::stream::encode_all(std::fs::read(&plain).unwrap().as_slice(), 1).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(plain).unwrap();
+        let first = scan_sessions();
+        assert_eq!(first.len(), 1);
+        SCANNED.lock().unwrap().clear();
+        HEADER_READS.with(|reads| reads.set(0));
+        let second = scan_sessions();
+        assert_eq!(second[0].session_id, first[0].session_id);
+        assert_eq!(second[0].title, first[0].title);
+        assert_eq!(
+            HEADER_READS.with(|reads| reads.get()),
+            0,
+            "a process restart must not decompress an unchanged saved rollout"
+        );
     }
 
     #[test]

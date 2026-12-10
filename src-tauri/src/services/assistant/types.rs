@@ -91,6 +91,8 @@ pub struct Session {
     pub assistant_id: String,
     #[serde(default)]
     pub capabilities: Vec<super::capabilities::CapabilityRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_diagnostic: Option<super::tools::diagnostics::LocalDiagnostic>,
     /// Live audio task, never resumed from a saved snapshot.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub audio_only: Option<bool>,
@@ -560,6 +562,16 @@ pub struct CreateRequest {
     pub model_picked: bool,
     #[serde(default)]
     pub web_search: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDiagnosticRequest {
+    pub tool: String,
+    pub model_id: Option<String>,
+    pub expected_owner: String,
+    pub expected_generation: u64,
+    pub ui_language: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

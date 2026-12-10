@@ -715,7 +715,11 @@ function DocumentResult({
       </div>
     );
   const { pages, slides, sheets } = item.params;
-  const issues = (item.params.issues ?? []).slice(0, MAX_DOCUMENT_ISSUES);
+  // Old and current records keep this proof for plan validation. It is not
+  // a user-facing problem, and must not consume the visible warning limit.
+  const issues = (item.params.issues ?? [])
+    .filter((issue) => !issue.message.trimStart().startsWith("plan-receipt:"))
+    .slice(0, MAX_DOCUMENT_ISSUES);
   const counts = (
     [
       ["slides", slides],

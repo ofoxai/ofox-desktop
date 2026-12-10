@@ -195,7 +195,7 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct ToolVersion {
     name: String,
     version: Option<String>,
@@ -242,6 +242,11 @@ impl ToolVersion {
     }
 
     pub(crate) fn into_catalog_inventory(self) -> super::install_catalog::InventoryEntry {
+        let status = match self.installation_status {
+            InstallationStatus::Installed => "installed",
+            InstallationStatus::NotInstalled => "notInstalled",
+            InstallationStatus::Unknown => "unknown",
+        };
         // The binding detector accepts ChatGPT as a legacy Codex fallback.
         // The installation catalog lists these two products separately.
         if self.name == "codex" && self.installation_kind == "desktopApp" {
@@ -252,20 +257,21 @@ impl ToolVersion {
                 path: None,
                 error: None,
                 managed_copy: None,
+                binding_probe: Some(super::install_catalog::BindingProbe {
+                    status: status.into(),
+                    version: self.version,
+                    error: self.error,
+                }),
             };
         }
         super::install_catalog::InventoryEntry {
             tool_id: self.name,
-            status: match self.installation_status {
-                InstallationStatus::Installed => "installed",
-                InstallationStatus::NotInstalled => "notInstalled",
-                InstallationStatus::Unknown => "unknown",
-            }
-            .into(),
+            status: status.into(),
             version: self.version,
             path: self.executable_path,
             error: self.error,
             managed_copy: None,
+            binding_probe: None,
         }
     }
 }
@@ -336,7 +342,18 @@ impl LocalDetection {
     }
 }
 
-const VALID_TOOLS: [&str; 10] = [
+pub(crate) fn managed_copilot() -> Option<(String, String)> {
+    let copy = crate::services::catalog_lifecycle::operation::inventory()?;
+    if copy["state"] != "managed" {
+        return None;
+    }
+    Some((
+        copy["path"].as_str()?.into(),
+        copy["version"].as_str()?.into(),
+    ))
+}
+
+const VALID_TOOLS: [&str; 18] = [
     "claude",
     "codex",
     "chatgpt",
@@ -347,6 +364,14 @@ const VALID_TOOLS: [&str; 10] = [
     "workbuddy",
     "dsh",
     "pi",
+    "grok",
+    "mcode",
+    "kimi",
+    "omp",
+    "copilot",
+    "claude-desktop",
+    "agy",
+    "antigravity-app",
 ];
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -581,6 +606,23 @@ pub async fn get_tool_versions(
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
     include_latest: Option<bool>,
 ) -> Result<Vec<ToolVersion>, String> {
+    collect_tool_versions(tools, wsl_shell_by_tool, include_latest, None).await
+}
+
+/// Progressive local results for the tool picker, in completion order.
+#[tauri::command]
+pub async fn discover_tool_picker(
+    progress: tauri::ipc::Channel<ToolVersion>,
+) -> Result<Vec<ToolVersion>, String> {
+    collect_tool_versions(None, None, Some(false), Some(progress)).await
+}
+
+async fn collect_tool_versions(
+    tools: Option<Vec<String>>,
+    wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
+    include_latest: Option<bool>,
+    progress: Option<tauri::ipc::Channel<ToolVersion>>,
+) -> Result<Vec<ToolVersion>, String> {
     let include_latest = include_latest.unwrap_or(true);
     let requested: Vec<&str> = if let Some(tools) = tools.as_ref() {
         let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
@@ -599,11 +641,24 @@ pub async fn get_tool_versions(
     // serialized all of that for no reason. `futures::future::join_all`
     // preserves ordering so the returned `Vec<ToolVersion>` is still in
     // VALID_TOOLS order.
+    let progress = progress.as_ref();
     let futs = requested.into_iter().map(|tool| {
         let pref = wsl_shell_by_tool.as_ref().and_then(|m| m.get(tool));
         let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
         let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
-        get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag, include_latest)
+        async move {
+            let row = get_single_tool_version_impl(
+                tool,
+                tool_wsl_shell,
+                tool_wsl_shell_flag,
+                include_latest,
+            )
+            .await;
+            if let Some(progress) = progress {
+                let _ = progress.send(row.clone());
+            }
+            row
+        }
     });
 
     let results = futures::future::join_all(futs).await;
@@ -683,6 +738,96 @@ async fn get_single_tool_version_impl(
         VALID_TOOLS.contains(&tool),
         "unexpected tool name in get_single_tool_version_impl: {tool}"
     );
+
+    if matches!(tool, "claude-desktop" | "antigravity-app") {
+        let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
+        let installation = if tool == "antigravity-app" {
+            super::antigravity_app::target().await
+        } else {
+            super::launch_tool::claude_desktop_target().await
+        };
+        return match installation {
+            Ok(Some((path, version))) => ToolVersion {
+                name: tool.into(),
+                version,
+                error: None,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "desktopApp".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "appManaged".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(path.to_string_lossy().into_owned()),
+            },
+            Ok(None) => unavailable_tool_version(
+                tool,
+                "desktopApp",
+                LocalDetection::missing(),
+                env_type,
+                wsl_distro,
+            ),
+            Err(err) => unavailable_tool_version(
+                tool,
+                "desktopApp",
+                LocalDetection::failed(err),
+                env_type,
+                wsl_distro,
+            ),
+        };
+    }
+    if matches!(tool, "grok" | "mcode" | "kimi" | "omp" | "copilot" | "agy") {
+        let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
+        let managed = (tool == "copilot").then(managed_copilot).flatten();
+        return match (super::tool_update::probe_executable(tool).await, managed) {
+            (Ok(app), _) => ToolVersion {
+                name: tool.into(),
+                version: (!app.version.is_empty()).then_some(app.version),
+                error: app.error,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "cli".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "manual".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(app.path.to_string_lossy().into_owned()),
+            },
+            (Err(ProbeError::NotFound), Some((path, version))) => ToolVersion {
+                name: tool.into(),
+                version: Some(version),
+                error: None,
+                latest_version: None,
+                env_type,
+                wsl_distro,
+                installation_kind: "cli".into(),
+                installation_status: InstallationStatus::Installed,
+                update_status: "manual".into(),
+                update_source: None,
+                update_supported: false,
+                update_reason: None,
+                executable_path: Some(path),
+            },
+            (Err(ProbeError::NotFound), None) => unavailable_tool_version(
+                tool,
+                "cli",
+                LocalDetection::missing(),
+                env_type,
+                wsl_distro,
+            ),
+            (Err(err), _) => unavailable_tool_version(
+                tool,
+                "cli",
+                LocalDetection::failed(err.to_string()),
+                env_type,
+                wsl_distro,
+            ),
+        };
+    }
 
     if tool == "workbuddy" {
         let (env_type, wsl_distro) = tool_env_type_and_wsl_distro(tool);
@@ -2427,7 +2572,7 @@ pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result
     launch_terminal_running_with_env(command_line, label, &[])
 }
 
-fn write_terminal_launcher(
+pub(crate) fn write_terminal_launcher(
     label: &str,
     suffix: &str,
     content: &str,

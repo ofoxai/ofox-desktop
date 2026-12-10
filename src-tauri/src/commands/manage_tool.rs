@@ -256,18 +256,28 @@ pub async fn set_active_ofox_model(
     compatibility_protocol: Option<String>,
 ) -> Result<(), String> {
     if let Some(tool) = BindableTool::native(&app) {
-        require_configured(crate::native_tools::binding_status(&state.db, tool).await)?;
+        let binding = crate::native_tools::binding_status(&state.db, tool).await;
+        let credential_unverified = binding.status
+            == crate::services::ofox_bind::status::BindingStatus::CredentialUnverified;
+        if !binding.allows_model_edit() {
+            require_configured(binding)?;
+        }
         let token = catalog_access_token(&ofox_state.0).await;
-        validate_compatibility(
-            tool,
-            &model,
-            compatibility_protocol.as_deref(),
+        if !credential_unverified {
+            validate_compatibility(
+                tool,
+                &model,
+                compatibility_protocol.as_deref(),
+                token.as_deref(),
+            )
+            .await?;
+        }
+        let catalog = crate::services::model_fetch::fetch_ofox_catalog(
+            crate::native_tools::catalog_protocol(tool),
             token.as_deref(),
+            false,
         )
         .await?;
-        let catalog =
-            crate::services::model_fetch::fetch_ofox_catalog("openai", token.as_deref(), false)
-                .await?;
         let selected = catalog
             .models
             .iter()
@@ -280,7 +290,9 @@ pub async fn set_active_ofox_model(
         crate::native_tools::set_model(&state.db, tool, &key, selected)
             .await
             .map_err(crate::redact::scrub_error)?;
-        crate::ofox_api_keys::mark_key_used(tool);
+        if !credential_unverified {
+            crate::ofox_api_keys::mark_key_used(tool);
+        }
         return Ok(());
     }
     if app.trim().eq_ignore_ascii_case("workbuddy") {
@@ -995,6 +1007,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(endpoints.iter().map(|e| e.to_string()).collect()),
             supported_parameters: None,
             input_modalities: None,

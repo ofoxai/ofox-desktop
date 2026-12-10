@@ -7,6 +7,7 @@ import type {
   AssistantSkillApproval,
   AssistantApprovalChoice,
   AssistantLocalChange,
+  AssistantLocalDiagnostic,
   AssistantPermissionMode,
   AssistantRunEvent,
 } from "@/lib/api/assistant";
@@ -14,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { MenuSelect } from "@/components/ui/menu-select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
+import { TOOL_META } from "@/config/toolMeta";
 
 export type LocalApproval = Extract<
   AssistantRunEvent,
@@ -26,6 +28,96 @@ export interface LocalPlanStep {
 }
 
 const MODES = ["default", "autoEdit", "fullAuto"] as const;
+
+export function LocalDiagnosticCard({
+  report,
+  onOpenTools,
+}: {
+  report: AssistantLocalDiagnostic;
+  onOpenTools?: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const title = useId();
+  const key = "assistant.local.diagnostic";
+  const label = TOOL_META[report.tool]?.label ?? report.tool;
+  const installed =
+    report.installed === null
+      ? t(`${key}.unknown`)
+      : report.installed
+        ? [t(`${key}.installed`), report.version].filter(Boolean).join(" · ")
+        : t("toolLifecycle.notInstalled");
+  const binding = t(
+    report.binding === "configured"
+      ? `${key}.configured`
+      : `toolLifecycle.binding.${report.binding}`,
+  );
+  const checked = new Date(report.checkedAt);
+  const rows = [
+    [t(`${key}.installation`), installed],
+    [t(`${key}.binding`), binding],
+    ...(report.claudeProfile
+      ? [
+          [
+            t(`${key}.modeLabel`),
+            t(`${key}.mode.${report.claudeProfile.mode}`),
+          ],
+          [
+            t(`${key}.profileLabel`),
+            t(`${key}.profile.${report.claudeProfile.activeProfile}`),
+          ],
+        ]
+      : []),
+  ];
+  return (
+    <section
+      aria-labelledby={title}
+      className="my-3 rounded-card border border-line bg-card-2 p-4"
+    >
+      <h2 id={title} className="text-ui font-semibold text-ink">
+        {t(`${key}.title`, { tool: label })}
+      </h2>
+      {Number.isFinite(checked.getTime()) && (
+        <time
+          dateTime={checked.toISOString()}
+          className="text-note text-ink-muted"
+        >
+          {checked.toLocaleString(i18n.resolvedLanguage)}
+        </time>
+      )}
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-ctl">
+        {rows.map(([name, value]) => (
+          <div className="contents" key={name}>
+            <dt className="text-ink-muted">{name}</dt>
+            <dd className="break-words text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {(report.changedCount > 0 || report.missingCount > 0) && (
+        <p className="mt-2 text-note text-ink-muted">
+          {t(`${key}.differences`, {
+            changed: report.changedCount,
+            missing: report.missingCount,
+          })}
+        </p>
+      )}
+      {report.binding === "credentialUnverified" && (
+        <p className="mt-2 text-note text-ink-muted">
+          {t("toolLifecycle.configuration.credentialUnverified")}
+        </p>
+      )}
+      {report.binding !== "configured" && onOpenTools && (
+        <Button
+          className="mt-2"
+          size="sm"
+          variant="secondary"
+          onClick={onOpenTools}
+        >
+          {t(`${key}.tools`)}
+        </Button>
+      )}
+    </section>
+  );
+}
 
 /**
  * Controls approval for local operations that the current task can access.
@@ -97,7 +189,7 @@ export function PermissionControl({
 
 /**
  * A reported task checklist, with host warnings kept outside its disclosure.
- * A terminal checklist preserves unfinished steps without execution animation.
+ * A terminal checklist preserves the reported steps without execution animation.
  */
 export function LocalTaskProgress({
   intent,
@@ -105,7 +197,7 @@ export function LocalTaskProgress({
   plan,
   showIntent = true,
   paused = false,
-  terminal = false,
+  terminal,
   collapsible = true,
 }: {
   intent: string | null;
@@ -113,7 +205,7 @@ export function LocalTaskProgress({
   plan: LocalPlanStep[];
   showIntent?: boolean;
   paused?: boolean;
-  terminal?: boolean;
+  terminal?: "ended" | "unfinished";
   collapsible?: boolean;
 }) {
   const { t } = useTranslation();
@@ -169,6 +261,15 @@ export function LocalTaskProgress({
           >
             {plan.map((step, index) => {
               const current = step.status === "in_progress";
+              const unconfirmed =
+                terminal === "ended" && step.status !== "completed";
+              const stateLabel = t(
+                unconfirmed
+                  ? "assistant.progress.unconfirmed"
+                  : terminal && step.status !== "completed"
+                    ? "assistant.progress.unfinished"
+                    : `assistant.local.steps.${step.status}`,
+              );
               const Icon =
                 step.status === "completed"
                   ? CircleCheck
@@ -187,11 +288,7 @@ export function LocalTaskProgress({
                 >
                   <span
                     role="img"
-                    aria-label={t(
-                      terminal && step.status !== "completed"
-                        ? "assistant.progress.unfinished"
-                        : `assistant.local.steps.${step.status}`,
-                    )}
+                    aria-label={stateLabel}
                     className="mt-0.5 flex-none"
                   >
                     <Icon
@@ -208,6 +305,11 @@ export function LocalTaskProgress({
                   <span className="min-w-0 flex-1 break-words">
                     {step.step}
                   </span>
+                  {unconfirmed && (
+                    <span aria-hidden className="shrink-0 text-note">
+                      {stateLabel}
+                    </span>
+                  )}
                 </li>
               );
             })}

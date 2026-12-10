@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
+import {
+  isClaudeUnbindOwnershipError,
+  notifyUnbindFailure,
+  notifyUnbindResult,
+  toolLabels,
+} from "@/lib/unbindResult";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -42,6 +47,7 @@ import {
 import {
   fetchOfoxModels,
   filterOfoxModelsByProtocol,
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   type FetchedModel,
@@ -49,6 +55,7 @@ import {
 import { readBoundTools, unbindTool } from "@/lib/bindTools";
 import {
   ofoxBindApi,
+  allowsBindingModelEdit,
   type ToolBindingStatus,
   type UnbindReport,
 } from "@/lib/api/ofoxBind";
@@ -93,45 +100,6 @@ interface ManageToolDialogProps {
   returnFocus?: HTMLElement | null;
 }
 
-function toolLabels(ids: string[]): string {
-  return ids.map((id) => TOOL_META[id]?.label ?? id).join(", ");
-}
-
-/** One-line summary of an unbind result for the toast; paths/counts only. */
-function describeUnbindResult(
-  report: UnbindReport | null,
-  t: TFunction,
-): string | undefined {
-  if (!report) return undefined;
-  const parts: string[] = [];
-  const changed = report.restoredKeys.length + report.removedKeys.length;
-  if (report.sharedKeptBy.length > 0) {
-    parts.push(
-      t("unbind.resultShared", { others: toolLabels(report.sharedKeptBy) }),
-    );
-  } else if (report.legacy) {
-    parts.push(t("unbind.resultLegacy"));
-  } else if (report.alreadyUnbound) {
-    parts.push(t("unbind.nothingToRestore"));
-  } else if (report.exactFiles.length > 0) {
-    parts.push(t("unbind.resultExact"));
-  } else if (changed > 0) {
-    parts.push(t("unbind.resultRestored", { count: changed }));
-  }
-  for (const warning of report.warnings) {
-    parts.push(
-      t(`unbind.warning.${warning.code}`, {
-        defaultValue: "",
-        keys: report.keptKeys.join(", "),
-      }),
-    );
-  }
-  if (report.keptKeys.length > 0)
-    parts.push(t("uiCopy.keptChanges", { keys: report.keptKeys.join(", ") }));
-  const text = parts.filter(Boolean).join(" ");
-  return text || undefined;
-}
-
 function arraysEqual(left: string[], right: string[]): boolean {
   return (
     left.length === right.length &&
@@ -158,6 +126,9 @@ const CONFIGURATION_NOTES: Record<string, string[]> = {
     "modelCompatibility.chatgptDefaultHint",
   ],
   claude: ["modelCompatibility.claudeRememberHint"],
+  "claude-desktop": ["modelCompatibility.claudeDesktopRelaunch"],
+  agy: ["modelCompatibility.agyNextLaunch"],
+  "antigravity-app": ["modelCompatibility.antigravityAppNextLaunch"],
   codex: ["modelCompatibility.codexRememberHint"],
   gemini: ["modelCompatibility.geminiRememberHint"],
   opencode: ["modelCompatibility.openCodeProtocol"],
@@ -259,7 +230,10 @@ export default function ManageToolDialog({
   const [workBuddyTestLoading, setWorkBuddyTestLoading] = useState(false);
   const workBuddyTestRequest = useRef(0);
   const configurationReady = bindingStatus?.status === "configured";
-  const modelWritable = configurationReady && editSnapshot?.canWrite !== false;
+  const credentialUnverified = bindingStatus?.status === "credentialUnverified";
+  const modelWritable =
+    allowsBindingModelEdit(bindingStatus?.status) &&
+    editSnapshot?.canWrite !== false;
   const operationBusy =
     saving || restoring || unbindLoading || pingLoading || workBuddyTestLoading;
 
@@ -370,9 +344,9 @@ export default function ManageToolDialog({
   // 模型之间切换）。OpenCode 的协议由后端按每个模型分别检测，界面不单独检测。
   const multiModel = tool?.id === "workbuddy" || tool?.id === "opencode";
   const requiredEndpoint =
-    tool?.id === "codex" || tool?.id === "chatgpt"
+    tool && ["codex", "chatgpt", "grok"].includes(tool.id)
       ? "/v1/responses"
-      : tool?.id === "openclaw" || tool?.id === "hermes"
+      : tool && ["openclaw", "hermes", "kimi", "copilot"].includes(tool.id)
         ? "/v1/chat/completions"
         : undefined;
   const fetchModels = useCallback(
@@ -387,13 +361,25 @@ export default function ManageToolDialog({
         setModels(
           // 能输出文字且带工具调用的模型都能选（含 Claude、Gemini），图片、视频生成
           // 模型不列出来。WorkBuddy 只走 chat；OpenCode chat、responses 都行。
-          tool?.id === "workbuddy"
-            ? filterOfoxModelsForWorkBuddy(all)
-            : tool?.id === "pi" || tool?.id === "dsh"
-              ? filterModelsForNativeTool(all)
-              : multiModel
-                ? filterOfoxModelsForOpenCode(all)
-                : filterOfoxModelsByProtocol(all, protocol, requiredEndpoint),
+          ["agy", "antigravity-app"].includes(tool?.id ?? "")
+            ? filterOfoxModelsForAntigravity(all)
+            : tool?.id === "workbuddy"
+              ? filterOfoxModelsForWorkBuddy(all)
+              : tool?.id === "pi" || tool?.id === "dsh"
+                ? filterModelsForNativeTool(all)
+                : multiModel
+                  ? filterOfoxModelsForOpenCode(all)
+                  : filterOfoxModelsByProtocol(
+                      all,
+                      protocol,
+                      requiredEndpoint,
+                    ).filter(
+                      (model) =>
+                        tool?.id !== "claude-desktop" ||
+                        /^(anthropic\/)?claude-(sonnet|opus|haiku)-/.test(
+                          model.id,
+                        ),
+                    ),
         );
       } catch (e) {
         console.error("[ManageToolDialog] fetchOfoxModels failed", e);
@@ -710,30 +696,28 @@ export default function ManageToolDialog({
         const stillBound = readBoundTools().filter((id) => id !== tool.id);
         setUnbindPreview(await ofoxBindApi.unbindPreview(tool.id, stillBound));
       } catch (e) {
+        if (isClaudeUnbindOwnershipError(e)) {
+          notifyUnbindFailure(e, t);
+          return;
+        }
         // A failed preview must not block unbinding; the panel falls back to
         // the generic description.
         console.warn("[ManageToolDialog] unbind preview failed", e);
         setUnbindPreview(null);
       } finally {
         setUnbindLoading(false);
-        setUnbindConfirming(true);
       }
+      setUnbindConfirming(true);
       return;
     }
     setUnbindLoading(true);
     try {
       const report = await unbindTool(tool.id);
-      const message = t("unbind.success", { tool: tool.label });
-      const description = describeUnbindResult(report, t);
-      if (report?.legacy) {
-        toast.warning(message, { description, duration: 10_000 });
-      } else {
-        toast.success(message, { description });
-      }
+      notifyUnbindResult(tool.id, tool.label, report, t);
       onChanged?.();
       onOpenChange(false);
     } catch (e) {
-      toast.error(t("unbind.failed", { error: String(e) }));
+      notifyUnbindFailure(e, t);
       returnFocusToUnbind.current = true;
       setUnbindConfirming(false);
     } finally {
@@ -748,6 +732,7 @@ export default function ManageToolDialog({
   const compatibilityReady =
     multiModel ||
     codexModels ||
+    credentialUnverified ||
     (!compatibilityLoading &&
       !hasIncompatible &&
       (!draftModel ||
@@ -908,7 +893,11 @@ export default function ManageToolDialog({
                     <code key={field} className="block break-all text-[11px]">
                       {field === "current-provider"
                         ? t("toolLifecycle.configuration.currentProvider")
-                        : field}
+                        : field === "claude-credential-unverified"
+                          ? t(
+                              "toolLifecycle.configuration.credentialUnverified",
+                            )
+                          : field}
                     </code>
                   ))}
                   {bindingStatus?.status === "missing" && (
@@ -1123,8 +1112,10 @@ export default function ManageToolDialog({
                             model: result.model,
                             tool: tool.label,
                             reason:
-                              result.reason ??
-                              t("modelCompatibility.incompatibleFallback"),
+                              result.reason === "output_text.annotations"
+                                ? t("modelCompatibility.grokMissingAnnotations")
+                                : (result.reason ??
+                                  t("modelCompatibility.incompatibleFallback")),
                           })}
                         </p>
                       ))

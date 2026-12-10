@@ -384,6 +384,41 @@ it("refreshes the index and updates metadata on usage events", async () => {
   emitTauriEvent("usage-synced", {});
   expect(await screen.findByText("event-title")).toBeVisible();
 });
+
+it("reconciles pending usage after completion events arrive before the first metadata reply", async () => {
+  let finish!: (rows: ManagedSession[]) => void;
+  const full = { ...session("a"), title: "usage-ready", usagePending: false };
+  const list = vi
+    .spyOn(sessionsApi, "list")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue([full]);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ShellProvider openSettings={() => undefined}>
+        <RefreshControl />
+        <SessionsPage />
+      </ShellProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    emitTauriEvent("usage-synced", {});
+    emitTauriEvent("sessions-index-updated", {});
+  });
+  await act(async () => finish([{ ...session("a"), usagePending: true }]));
+  expect(await screen.findByText("usage-ready")).toBeVisible();
+  expect(list).toHaveBeenCalledTimes(2);
+  view.unmount();
+  client.clear();
+});
 it("launches safely, exports to the chosen destination, and searches model names", async () => {
   const row = {
     ...session("a"),
@@ -1193,8 +1228,13 @@ describe("subagent threads", () => {
   });
 });
 
-it("greets the first load of the session list with the fox", async () => {
-  vi.spyOn(sessionsApi, "list").mockReturnValue(new Promise(() => undefined));
+it("shows the session list as soon as its first read completes", async () => {
+  let finish!: (rows: ManagedSession[]) => void;
+  vi.spyOn(sessionsApi, "list").mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -1206,8 +1246,14 @@ it("greets the first load of the session list with the fox", async () => {
     </QueryClientProvider>,
   );
   expect(
-    await screen.findByRole("status", { name: zh.pages.sessions.loading }),
+    screen.getByRole("status", { name: zh.pages.sessions.loading }),
   ).toBeVisible();
+  expect(screen.queryByTestId("fox-bar")).toBeNull();
+  await act(async () => finish([session("first")]));
+  expect(await screen.findByText("title-first")).toBeVisible();
+  expect(
+    screen.queryByRole("status", { name: zh.pages.sessions.loading }),
+  ).toBeNull();
 });
 
 it("opens the silently warmed session list immediately while refreshing it", async () => {

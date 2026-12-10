@@ -69,6 +69,9 @@ pub(crate) enum Action {
         paths: Vec<PathBuf>,
         empty_dirs: Vec<PathBuf>,
     },
+    /// Unlink exact executable and launcher entries without recursive removal.
+    #[cfg(target_os = "macos")]
+    RemoveGrok(Vec<GrokRemovalFile>),
     /// Move a macOS app bundle to the Trash.
     Trash(PathBuf),
 }
@@ -81,6 +84,42 @@ pub(crate) struct UninstallPlan {
     pub command: Option<String>,
     pub removes: Vec<String>,
     pub keeps: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GrokRemovalFile {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl GrokRemovalFile {
+    fn new(path: PathBuf, symlink: bool) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        let expected_entry = if symlink {
+            metadata.is_symlink()
+        } else {
+            metadata.is_file() && metadata.mode() & 0o111 != 0
+        };
+        if !expected_entry {
+            return None;
+        }
+        Some(Self {
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn launcher(path: PathBuf, binary: &Path) -> Option<Self> {
+        let file = Self::new(path.clone(), true)?;
+        (path.canonicalize().ok()? == binary && Self::new(path, true).as_ref() == Some(&file))
+            .then_some(file)
+    }
 }
 
 /// The uninstall cannot be done automatically; the user does it themselves.
@@ -536,6 +575,45 @@ fn native_plan(
     })
 }
 
+#[cfg(target_os = "macos")]
+fn grok_macos_plan(install: &Installation, facts: &Facts) -> Option<UninstallPlan> {
+    // xAI's default installer links the command to either a versioned or
+    // unversioned executable in the physical ~/.grok/downloads directory.
+    let home = facts.home.canonicalize().ok()?;
+    let bin = home.join(".grok/bin");
+    let downloads = home.join(".grok/downloads");
+    let launcher = bin.join("grok");
+    let binary_name = install.real.file_name()?.to_str()?;
+    let owned_name = ["macos-aarch64", "macos-x86_64"].iter().any(|platform| {
+        binary_name == format!("grok-{platform}")
+            || binary_name == format!("grok-{}-{platform}", install.version)
+    });
+    if !owned_name
+        || install.real.parent()? != downloads
+        || downloads.canonicalize().ok()? != downloads
+        || bin.canonicalize().ok()? != bin
+        || install.path.file_name()? != "grok"
+        || install.path.parent()?.canonicalize().ok()? != bin
+    {
+        return None;
+    }
+    let binary = GrokRemovalFile::new(install.real.clone(), false)?;
+    let mut files = vec![GrokRemovalFile::launcher(launcher, &binary.path)?];
+    files.extend(
+        ["agent", "gork"]
+            .into_iter()
+            .filter_map(|name| GrokRemovalFile::launcher(bin.join(name), &binary.path)),
+    );
+    files.push(binary);
+    Some(UninstallPlan {
+        source: UninstallSource::Native,
+        removes: files.iter().map(|file| shown(&file.path, &home)).collect(),
+        action: Action::RemoveGrok(files),
+        command: None,
+        keeps: keeps_shown(facts),
+    })
+}
+
 const WINDOWS_CHATGPT_UNINSTALL: &str = "winget uninstall --id 9PLM9XGG6VKS --source msstore";
 
 pub(crate) fn app_plan(
@@ -783,7 +861,7 @@ const STEP_KEY: u32 = 2;
 const STEP_REMOVE: u32 = 3;
 pub(crate) const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-const UNINSTALLABLE: [&str; 10] = [
+const UNINSTALLABLE: [&str; 11] = [
     "claude",
     "codex",
     "chatgpt",
@@ -794,6 +872,7 @@ const UNINSTALLABLE: [&str; 10] = [
     "workbuddy",
     "dsh",
     "pi",
+    "grok",
 ];
 
 /// Every line shown to the user, ours and the process's, reaches the sink here
@@ -853,6 +932,7 @@ fn kept_data(tool: &str) -> Vec<PathBuf> {
         }
         "pi" => native(BindableTool::Pi).into_iter().collect(),
         "dsh" => native(BindableTool::Dsh).into_iter().collect(),
+        "grok" => native(BindableTool::Grok).into_iter().collect(),
         "workbuddy" => vec![home.join(".workbuddy")],
         _ => vec![],
     };
@@ -922,7 +1002,27 @@ fn decide(
                 hermes_help: hermes_help.clone(),
                 hermes_dry_run: hermes_dry_run.clone(),
             };
-            match uninstall_plan(tool, install, &facts) {
+            let plan = if tool == "grok" {
+                let reason = if os == Os::Mac {
+                    UninstallBlock::UnknownSource
+                } else {
+                    UninstallBlock::UnsupportedPlatform
+                };
+                #[cfg(target_os = "macos")]
+                if os == Os::Mac {
+                    if let Some(plan) = grok_macos_plan(install, &facts) {
+                        return Decision::Plan(plan);
+                    }
+                }
+                Err(ManualOnly {
+                    source: UninstallSource::Unknown,
+                    command: None,
+                    reason,
+                })
+            } else {
+                uninstall_plan(tool, install, &facts)
+            };
+            match plan {
                 Ok(plan) => Decision::Plan(plan),
                 Err(manual) => Decision::Manual(manual),
             }
@@ -1148,6 +1248,118 @@ fn remove_paths(paths: &[PathBuf], log: &(dyn Fn(&str) + Sync)) -> Result<(), St
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+    use std::{
+        ffi::{CStr, CString},
+        io,
+        os::fd::{AsRawFd, RawFd},
+        os::unix::ffi::OsStrExt,
+    };
+
+    let require_identity = |directory: RawFd, name: &CStr, file: &GrokRemovalFile| {
+        let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let read = unsafe {
+            libc::fstatat(
+                directory,
+                name.as_ptr(),
+                metadata.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let metadata = unsafe { metadata.assume_init() };
+        if (metadata.st_dev as u64, metadata.st_ino) != (file.device, file.inode) {
+            return Err(io::Error::other(
+                "Grok installation changed; check the uninstall preview again",
+            ));
+        }
+        Ok(())
+    };
+    let move_entry = |directory: RawFd, from: &CStr, to: &CStr| {
+        if unsafe {
+            libc::renameatx_np(
+                directory,
+                from.as_ptr(),
+                directory,
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+
+    let mut entries = Vec::with_capacity(files.len());
+    for file in files {
+        let parent = file
+            .path
+            .parent()
+            .ok_or("Missing Grok installation directory")?;
+        let name = file.path.file_name().ok_or("Missing Grok file name")?;
+        let name = CString::new(name.as_bytes()).map_err(|error| error.to_string())?;
+        let staged = CString::new(format!(".ofox-uninstall-{}", uuid::Uuid::new_v4()))
+            .map_err(|error| error.to_string())?;
+        let directory =
+            crate::config::open_private_parent(parent).map_err(|error| error.to_string())?;
+        require_identity(directory.as_raw_fd(), &name, file).map_err(|error| error.to_string())?;
+        entries.push((directory, name, staged, file));
+    }
+
+    // Move then verify: a concurrent updater can replace an original name, but
+    // only entries with the captured identity can be deleted. Rollback never
+    // overwrites a path that another process has already recreated.
+    let mut moved = 0;
+    let staging = (|| {
+        for (directory, name, staged, file) in &entries {
+            let fd = directory.as_raw_fd();
+            move_entry(fd, name, staged)?;
+            moved += 1;
+            require_identity(fd, staged, file)?;
+        }
+        Ok::<_, io::Error>(())
+    })();
+    if let Err(error) = staging {
+        for (directory, name, staged, file) in entries[..moved].iter().rev() {
+            if let Err(restore_error) = move_entry(directory.as_raw_fd(), staged, name) {
+                log(&format!(
+                    "Could not restore {} from {}: {restore_error}",
+                    file.path.display(),
+                    file.path
+                        .with_file_name(staged.to_string_lossy().as_ref())
+                        .display(),
+                ));
+            }
+        }
+        return Err(error.to_string());
+    }
+
+    let mut first_error = None;
+    for (directory, _, staged, file) in entries.into_iter().rev() {
+        let fd = directory.as_raw_fd();
+        let removal = require_identity(fd, &staged, file).and_then(|()| {
+            if unsafe { libc::unlinkat(fd, staged.as_ptr(), 0) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        if let Err(error) = removal {
+            let path = file.path.with_file_name(staged.to_string_lossy().as_ref());
+            log(&format!("Could not remove {}: {error}", path.display()));
+            first_error.get_or_insert("Some staged Grok files could not be removed".to_string());
+        } else {
+            log(&format!("Removed {}", file.path.display()));
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 /// Remove each directory only if nothing is left in it.
 fn remove_empty_dirs(dirs: &[PathBuf], log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
     for dir in dirs {
@@ -1168,15 +1380,7 @@ async fn run_command(
     log: &(dyn Fn(&str) + Sync),
     timeout: Duration,
 ) -> Result<(), String> {
-    let status = super::tool_update::run_logged_process(command, |line| log(line), timeout)
-        .await
-        .map_err(|error| {
-            if error.contains("timed out") {
-                "Uninstall timed out; check whether the program is still installed".to_string()
-            } else {
-                error
-            }
-        })?;
+    let status = super::tool_update::run_removal_process(command, log, timeout).await?;
     if status.success() {
         Ok(())
     } else {
@@ -1195,6 +1399,8 @@ pub(crate) async fn perform(
             remove_paths(paths, log)?;
             remove_empty_dirs(empty_dirs, log)
         }
+        #[cfg(target_os = "macos")]
+        Action::RemoveGrok(files) => remove_grok_files(files, log),
         Action::Run {
             program,
             args,
@@ -1358,8 +1564,13 @@ async fn hermes_probe(install: &Installation) -> (Option<String>, Option<String>
 }
 
 async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
-    use super::tool_update::{probe, resolve_plan, ProbeError};
-    let install = match probe(tool).await {
+    use super::tool_update::{probe, probe_executable, resolve_plan, ProbeError};
+    let probe_result = if tool == "grok" {
+        probe_executable(tool).await
+    } else {
+        probe(tool).await
+    };
+    let install = match probe_result {
         Ok(install) => install,
         Err(ProbeError::NotFound) => return Ok(Inspection::NotInstalled),
         Err(error) => return Err(error.to_string()),
@@ -2956,6 +3167,128 @@ Would inspect/remove:
         assert_eq!(fake.calls(), ["inspect", "unbind:codex:true:chatgpt"]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[serial]
+    async fn macos_grok_preview_identifies_the_vendor_program_and_launchers() {
+        let sandbox = sandbox();
+        let home = sandbox.home();
+        let binary = home.join(".grok/downloads/grok-1.0.0-macos-aarch64");
+        let launcher = home.join(".grok/bin/grok");
+        touch(&binary, "grok binary");
+        touch(&home.join(".grok/config.toml"), "keep = true");
+        touch(&home.join(".grok/sessions/history.json"), "saved session");
+        touch(&home.join(".grok/bin/gork"), "an unrelated file");
+        crate::config::set_file_mode(&binary, 0o755).unwrap();
+        std::os::unix::fs::symlink("../downloads/grok-1.0.0-macos-aarch64", &launcher).unwrap();
+        std::os::unix::fs::symlink(
+            "../downloads/grok-1.0.0-macos-aarch64",
+            home.join(".grok/bin/agent"),
+        )
+        .unwrap();
+        let inspection = Inspection::Cli {
+            install: install(&launcher, &binary.canonicalize().unwrap()),
+            owner: unknown(),
+            hermes_help: None,
+            hermes_dry_run: None,
+        };
+        let fake = Fake::new([Ok(inspection.clone())]);
+
+        let plan = preview(&fake, "grok", &["grok".into()]).await.unwrap();
+        assert!(plan.installed && plan.bound);
+        assert_eq!(plan.source, UninstallSource::Native);
+        assert_eq!(plan.blocked_reason, None);
+        assert_eq!(
+            plan.removes,
+            [
+                "~/.grok/bin/grok",
+                "~/.grok/bin/agent",
+                "~/.grok/downloads/grok-1.0.0-macos-aarch64",
+            ]
+        );
+        assert_eq!(plan.keeps, ["~/.grok"]);
+        assert_eq!(fake.calls(), ["inspect", "unbind:grok:true:"]);
+        assert!(launcher.exists() && binary.exists());
+
+        let Decision::Plan(plan) = decide("grok", &inspection, home, kept_data("grok"), Os::Mac)
+        else {
+            panic!("expected the vendor uninstall plan");
+        };
+        perform(&plan.action, &|_| {}, UNINSTALL_TIMEOUT)
+            .await
+            .unwrap();
+        assert!(!launcher.is_symlink());
+        assert!(!home.join(".grok/bin/agent").is_symlink());
+        assert!(!binary.exists());
+        assert_eq!(
+            fs::read_to_string(home.join(".grok/config.toml")).unwrap(),
+            "keep = true"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".grok/sessions/history.json")).unwrap(),
+            "saved session"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".grok/bin/gork")).unwrap(),
+            "an unrelated file"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_grok_removal_rejects_a_replaced_launcher_before_removing_the_program() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let binary = home.join(".grok/downloads/grok-macos-aarch64");
+        let launcher = home.join(".grok/bin/grok");
+        touch(&binary, "grok binary");
+        crate::config::set_file_mode(&binary, 0o755).unwrap();
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../downloads/grok-macos-aarch64", &launcher).unwrap();
+        let detected = install(&launcher, &binary.canonicalize().unwrap());
+        let plan = grok_macos_plan(&detected, &facts(home, unknown())).unwrap();
+        fs::rename(&launcher, launcher.with_file_name("original")).unwrap();
+        touch(&launcher, "user-owned replacement");
+
+        let error = perform(&plan.action, &|_| {}, UNINSTALL_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Grok installation changed"));
+        assert!(binary.exists());
+        assert_eq!(
+            fs::read_to_string(&launcher).unwrap(),
+            "user-owned replacement"
+        );
+        assert!(grok_macos_plan(&detected, &facts(home, unknown())).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_grok_removal_does_not_delete_a_launcher_recreated_during_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let binary = home.join(".grok/downloads/grok-macos-aarch64");
+        let launcher = home.join(".grok/bin/grok");
+        touch(&binary, "grok binary");
+        crate::config::set_file_mode(&binary, 0o755).unwrap();
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../downloads/grok-macos-aarch64", &launcher).unwrap();
+        let detected = install(&launcher, &binary.canonicalize().unwrap());
+        let plan = grok_macos_plan(&detected, &facts(home, unknown())).unwrap();
+        let log = |line: &str| {
+            if line.contains("/downloads/") {
+                touch(&launcher, "new installer");
+            }
+        };
+
+        perform(&plan.action, &log, UNINSTALL_TIMEOUT)
+            .await
+            .unwrap();
+
+        assert!(!binary.exists());
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), "new installer");
+    }
+
     #[tokio::test]
     #[serial]
     async fn a_preview_without_a_key_or_binding_has_nothing_to_revoke() {
@@ -3209,6 +3542,42 @@ Would inspect/remove:
             .await
             .unwrap_err();
         assert!(error.contains("exited"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_finished_uninstall_does_not_wait_for_inherited_log_pipes() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let shim = sandbox
+            .path()
+            .join(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        #[cfg(unix)]
+        let (program, args, script) = (
+            PathBuf::from("/bin/sh"),
+            vec![shim.to_string_lossy().into_owned()],
+            "sleep 30 &\necho removed\nexit 0\n",
+        );
+        #[cfg(windows)]
+        let (program, args, script) = (
+            shim.clone(),
+            vec![],
+            "@echo off\r\nstart \"\" /b \"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1\r\necho removed\r\nexit /b 0\r\n",
+        );
+        touch(&shim, script);
+        let action = Action::Run {
+            program,
+            args,
+            path: std::env::var("PATH").unwrap(),
+            env: vec![],
+        };
+        let lines = Mutex::new(Vec::new());
+        perform(
+            &action,
+            &|line| lines.lock().unwrap().push(line.to_string()),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert!(lines_of(&lines).iter().any(|line| line == "removed"));
     }
 
     #[cfg(unix)]

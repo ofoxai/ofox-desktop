@@ -601,11 +601,11 @@ pub(crate) fn build_analysis_in<Tz: chrono::TimeZone>(
         .native_activity
         .iter()
         .filter(|event| {
-            let Some(identity) = roots.get(event.session_key.as_str()) else {
+            let Some(identity) = roots.get(event.session_key.as_ref()) else {
                 return false;
             };
             metric_reason.is_none()
-                && identity.key == event.session_key
+                && identity.key.as_str() == event.session_key.as_ref()
                 && selected(&query.tool_ids, &identity.tool_id)
                 && (query.project_ids.is_empty()
                     || project_id(&identity.project)
@@ -616,7 +616,7 @@ pub(crate) fn build_analysis_in<Tz: chrono::TimeZone>(
     let runtime_supported: BTreeSet<_> = runtime_events
         .iter()
         .filter(|event| event.main)
-        .map(|event| event.session_key.as_str())
+        .map(|event| event.session_key.as_ref())
         .collect();
     let message_activity = if native_mode {
         core::message_counts_refs(messages.iter().copied(), &filters.window, days)
@@ -653,7 +653,7 @@ pub(crate) fn build_analysis_in<Tz: chrono::TimeZone>(
         super::session_native_activity::activity(
             &runtime_events
                 .iter()
-                .filter(|event| cohort.contains(&event.session_key))
+                .filter(|event| cohort.contains(event.session_key.as_ref()))
                 .cloned()
                 .collect::<Vec<_>>(),
             &filters.window,
@@ -1020,7 +1020,7 @@ pub(crate) fn build_analysis_in<Tz: chrono::TimeZone>(
             let mut result = super::session_native_activity::activity(
                 &runtime_events
                     .iter()
-                    .filter(|event| selected.contains(&event.session_key))
+                    .filter(|event| selected.contains(event.session_key.as_ref()))
                     .cloned()
                     .collect::<Vec<_>>(),
                 &filters.window,
@@ -2556,11 +2556,11 @@ mod tests {
             .iter()
             .map(
                 |event| crate::services::session_native_activity::NativeActivityEvent {
-                    session_key: event.session_key.clone(),
-                    event_key: format!("runtime:{}", event.native_id),
+                    session_key: event.session_key.clone().into(),
+                    event_key: format!("runtime:{}", event.native_id).into(),
                     at_ms: event.at_ms,
                     main: true,
-                    stream_key: event.session_key.clone(),
+                    stream_key: event.session_key.clone().into(),
                 },
             )
             .collect();

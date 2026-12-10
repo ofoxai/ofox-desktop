@@ -2,7 +2,7 @@
 //! environment, a private home, bounded output and a deadline.
 use crate::services::assistant::process::{self, Child};
 use std::{io, path::Path, time::Duration};
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::{io::AsyncWriteExt, task::JoinHandle, time::Instant};
 
 #[cfg(windows)]
 pub use super::windows_sandbox::{
@@ -76,9 +76,10 @@ pub async fn run_engine_limited(
     timeout: Duration,
     limit: usize,
 ) -> Result<EngineOutput, String> {
-    run_engine_limited_until(exe, args, cwd, home, timeout, limit, None).await
+    run_engine_limited_until(exe, args, cwd, home, timeout, limit, None, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_engine_limited_until(
     exe: &Path,
     args: &[&str],
@@ -87,6 +88,7 @@ pub(super) async fn run_engine_limited_until(
     timeout: Duration,
     limit: usize,
     deadline: Option<Instant>,
+    input: Option<&[u8]>,
 ) -> Result<EngineOutput, String> {
     check_deadline(deadline)?;
     let packages = home.join(TYPST_PACKAGES);
@@ -120,7 +122,9 @@ pub(super) async fn run_engine_limited_until(
     command.env("NO_PROXY", "").env("no_proxy", "");
     check_deadline(deadline)?;
     let mut child = Child::spawn(command)?;
-    drop(child.take_stdin());
+    let mut stdin = child
+        .take_stdin()
+        .ok_or("assistant_command_outcome_unknown")?;
     let stdout = child
         .take_stdout()
         .ok_or("assistant_command_outcome_unknown")?;
@@ -131,7 +135,14 @@ pub(super) async fn run_engine_limited_until(
     let stderr = tokio::spawn(process::bounded_output(stderr, limit));
     let engine_deadline = Instant::now() + timeout;
     let wait_until = deadline.map_or(engine_deadline, |at| at.min(engine_deadline));
-    let (status, timed_out) = match tokio::time::timeout_at(wait_until, child.child.wait()).await {
+    let run = async {
+        if let Some(input) = input {
+            stdin.write_all(input).await?;
+        }
+        drop(stdin);
+        child.child.wait().await
+    };
+    let (status, timed_out) = match tokio::time::timeout_at(wait_until, run).await {
         Ok(status) => (
             status
                 .map_err(|_| "assistant_command_outcome_unknown")?

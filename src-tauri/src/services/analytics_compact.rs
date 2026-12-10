@@ -13,10 +13,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use super::session_native_activity::NativeActivityEvent;
+use super::session_native_activity::{EventKey, NativeActivityEvent};
 use crate::error::AppError;
+use std::sync::Arc;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD_NO_PAD;
+#[cfg(test)]
+#[path = "analytics_compact_decode_tests.rs"]
+mod decode_tests;
+#[cfg(test)]
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Appends the bytes of a lowercase hex SHA-256 digest; false for any other text.
@@ -50,6 +55,7 @@ fn pack<'a>(digests: impl IntoIterator<Item = &'a str>) -> Option<String> {
     Some(B64.encode(bytes))
 }
 
+#[cfg(test)]
 fn unpack(packed: &str) -> Option<Vec<String>> {
     let bytes = B64.decode(packed).ok()?;
     if bytes.len() % 32 != 0 {
@@ -71,6 +77,7 @@ fn unpack(packed: &str) -> Option<Vec<String>> {
 }
 
 /// `#[serde(with)]` for a list of SHA-256 hex digests.
+#[cfg(test)]
 pub(crate) mod digests {
     use super::*;
 
@@ -97,11 +104,70 @@ pub(crate) mod digests {
     }
 }
 
+/// The same on-disk digest form without expanding every digest into a String.
+pub(crate) mod identities {
+    use super::*;
+    pub(crate) fn serialize<S: Serializer>(
+        values: &[EventKey],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match pack_activity(values.iter()) {
+            Some(packed) => serializer.serialize_str(&packed),
+            None => values.serialize(serializer),
+        }
+    }
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<EventKey>, D::Error> {
+        fn packed<E: serde::de::Error>(value: &str) -> Result<Vec<EventKey>, E> {
+            let bytes = B64
+                .decode(value)
+                .map_err(|_| E::custom("invalid packed digests"))?;
+            if bytes.len() % 32 != 0 {
+                return Err(E::custom("invalid packed digests"));
+            }
+            Ok(bytes
+                .chunks_exact(32)
+                .map(|bytes| EventKey::from_digest(bytes.try_into().expect("digest chunk")))
+                .collect())
+        }
+        struct IdentityVisitor;
+        impl<'de> serde::de::Visitor<'de> for IdentityVisitor {
+            type Value = Vec<EventKey>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("packed digests or an identity array")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                packed(value)
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                packed(&value)
+            }
+            fn visit_char<E: serde::de::Error>(self, value: char) -> Result<Self::Value, E> {
+                packed(value.encode_utf8(&mut [0; 4]))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                packed(std::str::from_utf8(value).map_err(|_| E::custom("invalid packed digests"))?)
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
+                self.visit_bytes(&value)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                access: A,
+            ) -> Result<Self::Value, A::Error> {
+                Vec::<EventKey>::deserialize(serde::de::value::SeqAccessDeserializer::new(access))
+            }
+        }
+        deserializer.deserialize_any(IdentityVisitor)
+    }
+}
+
 /// Consecutive activity events of one session, stream and main flag.
 #[derive(Serialize, Deserialize)]
 struct Run {
-    session: String,
-    stream: String,
+    session: Arc<str>,
+    stream: Arc<str>,
     main: bool,
     /// The events' keys, packed.
     events: String,
@@ -117,7 +183,7 @@ struct Runs {
 /// The events as runs; none when a key is not a digest or a delta overflows.
 fn runs(events: &[NativeActivityEvent]) -> Option<Runs> {
     let mut runs: Vec<Run> = Vec::new();
-    let mut keys: Vec<&str> = Vec::new();
+    let mut keys: Vec<&EventKey> = Vec::new();
     let mut previous = 0i64;
     for event in events {
         let continues = runs.last().is_some_and(|run| {
@@ -127,7 +193,7 @@ fn runs(events: &[NativeActivityEvent]) -> Option<Runs> {
         });
         if !continues {
             if let Some(run) = runs.last_mut() {
-                run.events = pack(keys.drain(..))?;
+                run.events = pack_activity(keys.drain(..))?;
             }
             runs.push(Run {
                 session: event.session_key.clone(),
@@ -144,27 +210,36 @@ fn runs(events: &[NativeActivityEvent]) -> Option<Runs> {
         keys.push(&event.event_key);
     }
     if let Some(run) = runs.last_mut() {
-        run.events = pack(keys.drain(..))?;
+        run.events = pack_activity(keys.drain(..))?;
     }
     Some(Runs { runs })
+}
+
+fn pack_activity<'a>(keys: impl IntoIterator<Item = &'a EventKey>) -> Option<String> {
+    let mut bytes = Vec::new();
+    for key in keys {
+        bytes.extend_from_slice(key.as_digest()?);
+    }
+    Some(B64.encode(bytes))
 }
 
 fn events(runs: Runs) -> Option<Vec<NativeActivityEvent>> {
     let mut events = Vec::new();
     for run in runs.runs {
-        let keys = unpack(&run.events)?;
-        if keys.len() != run.at.len() {
+        let bytes = B64.decode(&run.events).ok()?;
+        if bytes.len() % 32 != 0 || bytes.len() / 32 != run.at.len() {
             return None;
         }
+        events.reserve(run.at.len());
         let mut at = 0i64;
-        for (event_key, delta) in keys.into_iter().zip(run.at) {
+        for (digest, delta) in bytes.chunks_exact(32).zip(run.at) {
             at = at.checked_add(delta)?;
             events.push(NativeActivityEvent {
-                session_key: run.session.clone(),
-                event_key,
+                session_key: Arc::clone(&run.session),
+                event_key: EventKey::from_digest(digest.try_into().ok()?),
                 at_ms: at,
                 main: run.main,
-                stream_key: run.stream.clone(),
+                stream_key: Arc::clone(&run.stream),
             });
         }
     }
@@ -194,12 +269,37 @@ pub(crate) mod activity {
             Runs(Runs),
             Plain(Vec<NativeActivityEvent>),
         }
-        match Form::deserialize(d)? {
-            Form::Runs(runs) => {
+        struct ActivityVisitor;
+        impl<'de> serde::de::Visitor<'de> for ActivityVisitor {
+            type Value = Vec<NativeActivityEvent>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("activity runs or a native event array")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                access: A,
+            ) -> Result<Self::Value, A::Error> {
+                // A map can only be Runs. Check ignored extensions as Content
+                // did, without buffering the large known arrays and strings.
+                let runs = crate::session_manager::source_cache::checked_json_content_compatible(
+                    serde::de::value::MapAccessDeserializer::new(access),
+                )?;
                 events(runs).ok_or_else(|| serde::de::Error::custom("invalid activity runs"))
             }
-            Form::Plain(events) => Ok(events),
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                access: A,
+            ) -> Result<Self::Value, A::Error> {
+                // Runs/Run structs also accept positional arrays. Keep the
+                // original variant order for every ambiguous sequence shape.
+                match Form::deserialize(serde::de::value::SeqAccessDeserializer::new(access))? {
+                    Form::Runs(runs) => events(runs)
+                        .ok_or_else(|| serde::de::Error::custom("invalid activity runs")),
+                    Form::Plain(events) => Ok(events),
+                }
+            }
         }
+        d.deserialize_any(ActivityVisitor)
     }
 }
 
@@ -292,10 +392,66 @@ mod tests {
         format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest([n]))
     }
 
+    #[test]
+    fn binary_identity_storage_matches_original_digest_codec_and_prefixes() {
+        #[derive(Serialize, Deserialize)]
+        struct Keys {
+            #[serde(with = "identities")]
+            hashes: Vec<EventKey>,
+        }
+        let cases = [
+            vec![],
+            vec![digest(0), digest(1), digest(2)],
+            vec!["ABC".into(), digest(0), "é\0legacy".into()],
+            vec![digest(0).to_uppercase(), digest(1)],
+        ];
+        for strings in &cases {
+            let original = Holder {
+                activity: vec![],
+                hashes: strings.clone(),
+            };
+            let keys = Keys {
+                hashes: strings.iter().cloned().map(Into::into).collect(),
+            };
+            let expected = serde_json::to_value(original).unwrap();
+            let actual = serde_json::to_value(keys).unwrap();
+            assert_eq!(actual["hashes"], expected["hashes"]);
+            let parsed: Keys = serde_json::from_value(actual).unwrap();
+            assert_eq!(
+                parsed
+                    .hashes
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                *strings
+            );
+            let plain: Keys = serde_json::from_value(json!({"hashes":strings})).unwrap();
+            assert_eq!(plain.hashes, parsed.hashes);
+        }
+        for a in &cases {
+            for b in &cases {
+                let a_keys: Vec<EventKey> = a.iter().cloned().map(Into::into).collect();
+                let b_keys: Vec<EventKey> = b.iter().cloned().map(Into::into).collect();
+                assert_eq!(a_keys.starts_with(&b_keys), a.starts_with(b));
+            }
+        }
+        for bad in [
+            json!("?"),
+            json!(B64.encode([1, 2, 3])),
+            json!(null),
+            json!([1]),
+        ] {
+            let old =
+                serde_json::from_value::<Holder>(json!({"activity":[],"hashes":bad})).is_err();
+            let new = serde_json::from_value::<Keys>(json!({"hashes":bad})).is_err();
+            assert_eq!(new, old);
+        }
+    }
+
     fn event(session: &str, stream: &str, n: u8, at_ms: i64, main: bool) -> NativeActivityEvent {
         NativeActivityEvent {
             session_key: session.into(),
-            event_key: digest(n),
+            event_key: digest(n).into(),
             at_ms,
             main,
             stream_key: stream.into(),
@@ -357,7 +513,21 @@ mod tests {
         let json = serde_json::to_value(&holder).unwrap();
         assert_eq!(json["activity"]["runs"].as_array().unwrap().len(), 5);
         assert_eq!(json["activity"]["runs"][0]["at"], json!([1_000, 250, -350]));
-        assert_eq!(serde_json::from_value::<Holder>(json).unwrap(), holder);
+        let original_keys = [digest(1), digest(2), digest(3)];
+        assert_eq!(
+            json["activity"]["runs"][0]["events"],
+            pack(original_keys.iter().map(String::as_str)).unwrap()
+        );
+        let decoded = serde_json::from_value::<Holder>(json).unwrap();
+        assert_eq!(decoded, holder);
+        assert!(Arc::ptr_eq(
+            &decoded.activity[0].session_key,
+            &decoded.activity[1].session_key
+        ));
+        assert!(Arc::ptr_eq(
+            &decoded.activity[0].stream_key,
+            &decoded.activity[1].stream_key
+        ));
         let plain = json!({"activity": activity, "hashes": []});
         assert_eq!(serde_json::from_value::<Holder>(plain).unwrap(), holder);
     }
@@ -381,11 +551,11 @@ mod tests {
         let stream = format!("{}:0", digest(201));
         let activity: Vec<_> = (0..1_000)
             .map(|n| NativeActivityEvent {
-                session_key: session.clone(),
-                event_key: digest((n % 250) as u8),
+                session_key: session.clone().into(),
+                event_key: digest((n % 250) as u8).into(),
                 at_ms: 1_791_983_792_038 + n * 7,
                 main: true,
-                stream_key: stream.clone(),
+                stream_key: stream.clone().into(),
             })
             .collect();
         let plain = serde_json::to_string(&activity).unwrap().len();

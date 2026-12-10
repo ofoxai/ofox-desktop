@@ -47,6 +47,27 @@ pub async fn list_sessions(
     state: State<'_, AppState>,
 ) -> Result<Vec<ManagedSession>, String> {
     let db = Arc::clone(&state.db);
+    if !state
+        .session_list_started
+        .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        crate::agent_env::ready().await;
+        let metadata_db = Arc::clone(&db);
+        let rows = tauri::async_runtime::spawn_blocking(move || {
+            session_manager::managed::list_metadata_with(Some(&metadata_db))
+        })
+        .await
+        .map_err(|e| format!("Failed to scan sessions: {e}"));
+        if rows.is_err() {
+            state
+                .session_list_started
+                .store(false, std::sync::atomic::Ordering::Release);
+            return rows;
+        }
+        // The reply carries usagePending. The visible renderer reconciles
+        // only after receiving it, so an early event cannot lose completion.
+        return rows;
+    }
     let now_ms = chrono::Utc::now().timestamp_millis();
     if !listing_starts_sync(usage_sync::last_synced_at_ms(), now_ms) {
         return listing(db).await;

@@ -46,7 +46,14 @@ const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 function failureReason(line: string): string | null {
   const text = line.replace(ANSI_ESCAPE, "").trim();
   const labeled = /^(?:错误|提示)[:：]\s*(.+)$/.exec(text);
-  if (labeled) return labeled[1].trim();
+  if (labeled) {
+    const reason = labeled[1].trim();
+    if (reason === "CLI_VERSION_CHECK_FAILED")
+      return i18n.t("toolInstall.versionCheckFailed");
+    if (reason === "CLT_INSTALL_TIMEOUT")
+      return i18n.t("toolInstall.commandLineToolsTimeout");
+    return reason;
+  }
   if (text.startsWith("✕")) return text.slice(1).trim();
   return null;
 }

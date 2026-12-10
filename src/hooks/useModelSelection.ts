@@ -12,6 +12,7 @@ import { TOOL_PROTOCOL } from "@/lib/api/manageTool";
 import {
   fetchOfoxModels,
   filterOfoxModelsByProtocol,
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   type FetchedModel,
@@ -110,8 +111,9 @@ export function useModelCatalog(tool: string, enabled = true) {
       : tool === "openclaw" || tool === "hermes"
         ? "/v1/chat/completions"
         : undefined;
-  const models =
-    tool === "workbuddy"
+  const models = ["agy", "antigravity-app"].includes(tool)
+    ? filterOfoxModelsForAntigravity(all)
+    : tool === "workbuddy"
       ? filterOfoxModelsForWorkBuddy(all)
       : tool === "pi" || tool === "dsh"
         ? filterModelsForNativeTool(all)

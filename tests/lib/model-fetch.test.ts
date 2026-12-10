@@ -1,11 +1,38 @@
 import { describe, expect, it } from "vitest";
 import {
+  filterOfoxModelsForAntigravity,
   filterOfoxModelsForOpenCode,
   filterOfoxModelsForWorkBuddy,
   pickWorkBuddyCuratedModels,
   toWorkBuddyModelSelection,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
+
+it("leads the WorkBuddy starter set with the newest compatible text model", () => {
+  const older = {
+    ...model(),
+    id: "qwen/qwen-flash",
+    pricingPrompt: "0.0000001",
+    createdAt: 1,
+  };
+  const recent = {
+    ...model(),
+    id: "minimax/minimax-m4",
+    pricingPrompt: "0.0000008",
+    createdAt: 2,
+  };
+  const video = {
+    ...model(),
+    id: "bytedance/seedance",
+    outputModalities: ["video"],
+    createdAt: 3,
+  };
+  expect(
+    pickWorkBuddyCuratedModels(
+      filterOfoxModelsForWorkBuddy([older, recent, video]),
+    )[0]?.id,
+  ).toBe(recent.id);
+});
 
 function model(overrides: Partial<FetchedModel> = {}): FetchedModel {
   return {
@@ -20,6 +47,25 @@ function model(overrides: Partial<FetchedModel> = {}): FetchedModel {
     ...overrides,
   };
 }
+
+describe("Antigravity model compatibility", () => {
+  it("accepts Gemini text models with missing metadata and excludes incompatible rows", () => {
+    const gemini = model({
+      id: "google/gemini-2.5-flash",
+      supportedEndpoints: null,
+      supportedParameters: null,
+    });
+    expect(
+      filterOfoxModelsForAntigravity([
+        gemini,
+        { ...gemini, supportedEndpoints: ["/v1/chat/completions"] },
+        { ...gemini, supportedParameters: ["temperature"] },
+        { ...gemini, outputModalities: ["image"] },
+        { ...gemini, id: "google/gemini-2.5-flash-image" },
+      ]),
+    ).toEqual([gemini]);
+  });
+});
 
 describe("WorkBuddy model compatibility", () => {
   it("keeps only text-output chat models with tool calls", () => {

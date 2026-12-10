@@ -63,6 +63,28 @@ beforeEach(async () => {
   localStorage.clear();
 });
 
+it("keeps Claude Desktop launch available while reporting an opaque credential", async () => {
+  const input = props();
+  render(
+    <BoundToolRow
+      {...input}
+      tool={{
+        ...input.tool,
+        id: "claude-desktop",
+        label: "Claude Desktop",
+        binding: {
+          ...input.tool.binding,
+          status: "credentialUnverified",
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText("凭据待核验")).toBeVisible();
+  expect(screen.queryByText("配置冲突")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "打开" }));
+  expect(input.onAction).toHaveBeenCalledWith("open", expect.anything());
+});
+
 it.each([
   ["zh", "配置"],
   ["en", "Configure"],
@@ -206,6 +228,25 @@ it.each(["unsupported", "error"])(
   },
 );
 
+it("explains unsupported tools without presenting them as a preview failure", async () => {
+  const input = props();
+  const uninstall = vi.fn();
+  mocks.invoke.mockRejectedValue("Unsupported tool: mcode");
+  render(
+    <BoundToolRow
+      {...input}
+      tool={{ ...input.tool, id: "mcode", label: "MiniMax Code" }}
+      onUninstall={uninstall}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  expect(await screen.findByText("此工具不支持自动卸载")).toBeVisible();
+  expect(screen.getByRole("menuitem", { name: /卸载/ })).toHaveAttribute(
+    "data-disabled",
+  );
+  expect(uninstall).not.toHaveBeenCalled();
+});
+
 it.each(["notInstalled", "unknown"] as const)(
   "retains usage without uninstall preview when installation is %s",
   async (status) => {
@@ -225,6 +266,43 @@ it.each(["notInstalled", "unknown"] as const)(
     expect(mocks.invoke).not.toHaveBeenCalled();
   },
 );
+
+it("offers reinstall without assistant troubleshooting when OpenClaw is absent", async () => {
+  const input = props();
+  const onAssistant = vi.fn();
+  const tool = {
+    ...input.tool,
+    id: "openclaw",
+    label: "OpenClaw",
+    installationStatus: "notInstalled" as const,
+  };
+  const { rerender } = render(
+    <BoundToolRow {...input} tool={tool} onAssistant={onAssistant} />,
+  );
+  expect(
+    screen.queryByRole("button", { name: zh.assistant.local.toolEntry }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: zh.toolLifecycle.reinstall }),
+  );
+  expect(input.onAction).toHaveBeenCalledWith("install", expect.anything());
+
+  rerender(
+    <BoundToolRow
+      {...input}
+      tool={{
+        ...tool,
+        installationStatus: "installed",
+        installationError: "Could not start OpenClaw",
+      }}
+      onAssistant={onAssistant}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: zh.assistant.local.toolEntry }),
+  );
+  expect(onAssistant).toHaveBeenCalledOnce();
+});
 
 function inList(row: React.ReactElement) {
   return render(<ListCard className={TOOL_LIST_GRID}>{row}</ListCard>);

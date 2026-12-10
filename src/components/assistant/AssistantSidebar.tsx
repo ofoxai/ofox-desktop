@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/loading-rows";
 import {
   forwardRef,
   useEffect,
@@ -502,17 +503,22 @@ export const AssistantSidebar = forwardRef<
             {unreadableRows}
           </ul>
         )}
-        {!assistant.sessions.length && !assistant.unreadable.length && (
-          <p className="px-2 py-6 text-center text-note text-ink-muted">
-            {t(
-              assistant.search
-                ? "assistant.noMatches"
-                : showTrash
-                  ? "assistant.trashEmpty"
-                  : "assistant.noConversations",
-            )}
-          </p>
+        {assistant.initialListPending && (
+          <LoadingRows label={t("assistant.loading")} />
         )}
+        {!assistant.initialListPending &&
+          !assistant.sessions.length &&
+          !assistant.unreadable.length && (
+            <p className="px-2 py-6 text-center text-note text-ink-muted">
+              {t(
+                assistant.search
+                  ? "assistant.noMatches"
+                  : showTrash
+                    ? "assistant.trashEmpty"
+                    : "assistant.noConversations",
+              )}
+            </p>
+          )}
       </div>
       <div className="flex shrink-0 items-center gap-1 border-t border-line pt-2">
         {!showTrash && (

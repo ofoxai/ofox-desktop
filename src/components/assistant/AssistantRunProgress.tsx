@@ -21,7 +21,7 @@ import type { LocalPlanStep } from "./AssistantLocalConfig";
 import { LocalTaskProgress } from "./AssistantLocalConfig";
 import type { AssistantMessage, AssistantMcpStep } from "@/lib/api/assistant";
 import { cn } from "@/lib/utils";
-import { McpSteps } from "./McpSteps";
+import { McpSteps, visibleMcpSteps } from "./McpSteps";
 
 type OperationRecord = {
   id: string;
@@ -69,7 +69,7 @@ export function AssistantRunProgress({
   completedAt,
   pptxDelivered = false,
   previewPages,
-  mcpSteps = [],
+  mcpSteps: allMcpSteps = [],
   errorCode,
 }: {
   startedAt: number;
@@ -108,6 +108,7 @@ export function AssistantRunProgress({
     (count, group) => count + group.count,
     0,
   );
+  const mcpSteps = visibleMcpSteps(allMcpSteps);
   const hasExecution =
     plan.length > 0 ||
     (live &&
@@ -216,8 +217,9 @@ export function AssistantRunProgress({
         : status === "error" || status === "failed"
           ? "failed"
           : "ended";
-  const showDelivery =
-    terminalState === "ended" && pptxDelivered && completed < plan.length;
+  const hasUnconfirmedSteps =
+    terminalState === "ended" && completed < plan.length;
+  const showDelivery = pptxDelivered && hasUnconfirmedSteps;
   const terminalTitle = showDelivery
     ? t("assistant.progress.pptxDelivered")
     : t(`assistant.progress.${terminalState}`);
@@ -227,10 +229,12 @@ export function AssistantRunProgress({
       : (showDelivery || completed === plan.length) && terminalState === "ended"
         ? CircleCheck
         : CircleDashed;
-  const count = t("assistant.progress.stepCount", {
-    completed,
-    total: plan.length,
-  });
+  const count = t(
+    hasUnconfirmedSteps
+      ? "assistant.progress.confirmedStepCount"
+      : "assistant.progress.stepCount",
+    { completed, total: plan.length },
+  );
   const operations = (items: ReturnType<typeof recentOperationGroups>) => (
     <ul
       role="list"
@@ -436,7 +440,7 @@ export function AssistantRunProgress({
               {detailMcp.length > 0 && (
                 <McpSteps
                   steps={detailMcp}
-                  showCostHint={mcpFailures.length === 0}
+                  showCostHint={!mcpFailures.some((step) => step.tool)}
                 />
               )}
               {intent && (
@@ -488,14 +492,14 @@ export function AssistantRunProgress({
               warning={null}
               plan={plan}
               paused
-              terminal
+              terminal={terminalState === "ended" ? "ended" : "unfinished"}
               collapsible={false}
               showIntent={false}
             />
             {detailMcp.length > 0 && (
               <McpSteps
                 steps={detailMcp}
-                showCostHint={mcpFailures.length === 0}
+                showCostHint={!mcpFailures.some((step) => step.tool)}
               />
             )}
           </div>

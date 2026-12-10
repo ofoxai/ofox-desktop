@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
@@ -7,42 +7,73 @@ import { copyText } from "@/lib/clipboard";
 
 const launchingKeys = new Set<string>();
 /** Shared by list and reader so switching views cannot submit two launches. */
-export function useSessionResume(sessionKey: string) {
+export function useSessionResume(sessionKey?: string) {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [command, setCommand] = useState<string>();
-  const [feedback, setFeedback] = useState<string>();
+  const activeSession = useRef(sessionKey);
+  useLayoutEffect(() => {
+    activeSession.current = sessionKey;
+    return () => {
+      activeSession.current = undefined;
+    };
+  }, [sessionKey]);
+  const [attempt, setAttempt] = useState<{
+    sessionKey: string;
+    busy: boolean;
+    command?: string;
+    feedback?: string;
+  }>();
   const launch = async () => {
-    if (launchingKeys.has(sessionKey)) return;
+    if (!sessionKey || launchingKeys.has(sessionKey)) return;
     launchingKeys.add(sessionKey);
-    setBusy(true);
-    setCommand(undefined);
-    setFeedback(undefined);
+    setAttempt({ sessionKey, busy: true });
     try {
       let result;
       try {
         result = await sessionsApi.resume(sessionKey, true);
       } catch {
+        if (activeSession.current !== sessionKey) return;
         result = await sessionsApi.resume(sessionKey, false);
       }
-      if (!result.launched) {
-        setCommand(result.command);
+      if (!result.launched && activeSession.current === sessionKey) {
         try {
           await copyText(result.command);
-          setFeedback(t("sessionExperience.resumeFallback"));
-          toast.success(t("sessionCenter.commandCopied"));
+          updateAttempt(result.command, t("sessionExperience.resumeFallback"));
+          if (activeSession.current === sessionKey) {
+            toast.success(t("sessionCenter.commandCopied"));
+          }
         } catch {
-          setFeedback(t("sessionExperience.resumeCopyFailed"));
+          updateAttempt(
+            result.command,
+            t("sessionExperience.resumeCopyFailed"),
+          );
         }
       }
     } catch (error) {
-      toast.error(String(error));
+      if (activeSession.current === sessionKey) toast.error(String(error));
     } finally {
       launchingKeys.delete(sessionKey);
-      setBusy(false);
+      setAttempt((current) =>
+        current && current.sessionKey === sessionKey
+          ? { ...current, busy: false }
+          : current,
+      );
+    }
+
+    function updateAttempt(command: string, feedback: string) {
+      setAttempt((current) =>
+        current && current.sessionKey === sessionKey
+          ? { ...current, command, feedback }
+          : current,
+      );
     }
   };
-  return { busy, command, feedback, launch };
+  const current = attempt?.sessionKey === sessionKey ? attempt : undefined;
+  return {
+    busy: current?.busy ?? false,
+    command: current?.command,
+    feedback: current?.feedback,
+    launch,
+  };
 }
 
 export function useSessionExport(sessionKey: string) {

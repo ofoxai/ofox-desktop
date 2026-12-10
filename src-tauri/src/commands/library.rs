@@ -36,6 +36,7 @@ async fn list_discovery() -> std::collections::BTreeMap<String, crate::commands:
                     path: None,
                     error: None,
                     managed_copy: None,
+                    binding_probe: None,
                 },
             )
         })
@@ -178,6 +179,7 @@ async fn skill_discovery(
                     path: None,
                     error: None,
                     managed_copy: None,
+                    binding_probe: None,
                 });
         if installed {
             entry.status = "installed".into();
@@ -1663,6 +1665,7 @@ mod mcp_target_tests {
                 path: None,
                 error: None,
                 managed_copy: None,
+                binding_probe: None,
             },
         )]
         .into_iter()

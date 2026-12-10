@@ -80,13 +80,13 @@ fn file_tool(tool: BindableTool) -> Option<Tool> {
         BindableTool::OpenCode => AppType::OpenCode,
         BindableTool::OpenClaw => AppType::OpenClaw,
         BindableTool::Hermes => AppType::Hermes,
-        BindableTool::WorkBuddy | BindableTool::Dsh | BindableTool::Pi => return None,
+        _ => return None,
     };
     Some(Tool::from_app(&app))
 }
 
 async fn is_bound(db: &Database, tool: BindableTool) -> bool {
-    if matches!(tool, BindableTool::Pi | BindableTool::Dsh) {
+    if BindableTool::native(tool.as_str()).is_some() {
         return crate::native_tools::is_bound(db, tool).await;
     }
     match file_tool(tool) {
@@ -96,7 +96,7 @@ async fn is_bound(db: &Database, tool: BindableTool) -> bool {
     }
 }
 
-const ALL_TOOLS: [BindableTool; 9] = [
+const ALL_TOOLS: [BindableTool; 17] = [
     BindableTool::Claude,
     BindableTool::Codex,
     BindableTool::Gemini,
@@ -106,6 +106,14 @@ const ALL_TOOLS: [BindableTool; 9] = [
     BindableTool::WorkBuddy,
     BindableTool::Dsh,
     BindableTool::Pi,
+    BindableTool::Grok,
+    BindableTool::Mcode,
+    BindableTool::Kimi,
+    BindableTool::Omp,
+    BindableTool::Copilot,
+    BindableTool::ClaudeDesktop,
+    BindableTool::Agy,
+    BindableTool::AntigravityApp,
 ];
 
 /// 退出登录前（登录还有效时）调用。
@@ -229,7 +237,7 @@ pub(crate) async fn rekey_unrecorded<I, Fut>(
 }
 
 async fn binding_status(db: &Database, tool: BindableTool, old_key: &str) -> BindingStatus {
-    if matches!(tool, BindableTool::Pi | BindableTool::Dsh) {
+    if BindableTool::native(tool.as_str()).is_some() {
         return crate::native_tools::binding_status(db, tool).await.status;
     }
     match file_tool(tool) {
@@ -268,7 +276,7 @@ where
         return Err("接入配置已被修改，没有自动更换。请在管理窗口检查或重新绑定。".into());
     }
     let (new_key, meta) = issue().await?;
-    let native = matches!(tool, BindableTool::Pi | BindableTool::Dsh);
+    let native = BindableTool::native(tool.as_str()).is_some();
     let written = if native {
         crate::native_tools::replace_key_with_metadata(
             db,

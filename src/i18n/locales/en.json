@@ -8,9 +8,15 @@
   "toolLaunch": {
     "failed": "Could not open the tool",
     "proxyUnavailable": "The local proxy at {{endpoint}} is unavailable. Start the proxy or restore the port forward, then try again.",
-    "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed."
+    "notInstalled": "Could not find {{tool}}. Install it first or check where it is installed.",
+    "antigravityAppUpdateRequired": "Update Antigravity App to version 2.15.0 or later.",
+    "antigravityAppProfileConflict": "Ofox could not read the Antigravity App profile, or the profile has other gateway settings. Check the profile and try again.",
+    "antigravityAppManagedGateway": "This device's administrator gateway settings take precedence over the Ofox binding.",
+    "antigravityAppUnverified": "Could not verify the Google signature for Antigravity App. Check where it was installed from."
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "The Command Line Tools installation did not finish. Complete it in the macOS installer, then try again.",
+    "versionCheckFailed": "The installer finished, but Ofox could not verify the CLI version. Check the installer output and try again.",
     "exitCode": "Installation did not finish (exit code {{code}}); please retry",
     "nodeUpgrade": {
       "title": "Update Node.js to install {{tool}}",
@@ -45,6 +51,9 @@
     }
   },
   "unbind": {
+    "claudeDesktopOwnershipChanged": "Ofox could not verify that it still owns the Claude Desktop gateway profile. Review the third-party gateway settings in Claude Desktop and try again.",
+    "claudeDesktopQuit": "Fully quit and reopen Claude Desktop to apply the restored configuration.",
+    "antigravityAppQuit": "Quit the Antigravity App you opened from Ofox to end its current connection.",
     "button": "Unbind",
     "confirm": "Confirm unbind",
     "willRestoreTitle": "Unbinding restores how this tool connected before Ofox:",
@@ -122,6 +131,10 @@
     "otherVendor": "Other"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "The response text is missing the annotations array Grok requires",
+    "claudeDesktopRelaunch": "Quit and reopen Claude Desktop to apply its third-party connection.",
+    "agyNextLaunch": "The saved model applies the next time you open Antigravity CLI from Ofox.",
+    "antigravityAppNextLaunch": "Quit Antigravity App, then open it from Ofox to apply the saved model.",
     "title": "Streaming compatibility",
     "checking": "Checking streaming compatibility…",
     "checkingModel": "Checking that this model works…",
@@ -2848,6 +2861,7 @@
     "binding": {
       "missing": "Binding configuration missing",
       "modified": "Configuration conflict",
+      "credentialUnverified": "Credential unverified",
       "envOverride": "Env variable conflict",
       "unknown": "Configuration check failed",
       "paused": "Key paused"
@@ -2886,6 +2900,7 @@
       "loading": "Checking binding configuration…",
       "missing": "Binding configuration is missing. Saving and tests are paused; you can restore the binding.",
       "modified": "Binding configuration was modified. Review the configuration conflict before making changes.",
+      "credentialUnverified": "Claude Desktop sealed the gateway key. You can open the app and switch models. Ofox checks its binding record before disconnecting. Verify the credential in Claude Desktop before replacing it.",
       "currentProvider": "The current provider is no longer Ofox",
       "unknown": "Binding configuration could not be read. You can still unbind or retry later."
     },
@@ -3137,6 +3152,7 @@
   "toolUninstall": {
     "entry": "Uninstall…",
     "previewUnavailable": "Unable to read uninstall information",
+    "unsupportedTool": "Automatic uninstall is unavailable for this tool",
     "title": "Uninstall {{tool}}",
     "description": "Review these changes before removing the program.",
     "restore": "Unbind and restore configuration where safe",
@@ -3173,6 +3189,27 @@
       "1": "Restore configuration",
       "2": "Handle API key",
       "3": "Remove program"
+    }
+  },
+  "addToolPicker": {
+    "description": "Select installed tools to connect to Ofox.",
+    "unbindDescription": "Select the tools to disconnect.",
+    "sections": "Tool binding status",
+    "available": "Available",
+    "bound": "Bound",
+    "other": "Other tools",
+    "batchSelection": "Bulk selection",
+    "selectAll": "Select all",
+    "boundBatchSelection": "Select bound tools",
+    "unbindCount": "Unbind ({{count}})",
+    "clearSelection": "Clear selection",
+    "selectMatches": "Select all matches",
+    "installed": "{{name}} is installed and selected.",
+    "viewAvailable": "View available tools",
+    "empty": {
+      "available": "No tools available to bind",
+      "bound": "No bound tools",
+      "other": "No other tools"
     }
   },
   "uiCopy": {
@@ -3308,6 +3345,7 @@
     "open": "Open console →"
   },
   "toolCatalog": {
+    "agyBind": "Connect to Ofox",
     "title": "Tool installation",
     "installedFold": "Other installed tools",
     "installFold": "Install other tools",
@@ -5720,6 +5758,7 @@
       "durationMinutes": "{{minutes}}m {{seconds}}s",
       "durationHours": "{{hours}}h {{minutes}}m",
       "stepCount": "{{completed}}/{{total}} steps",
+      "confirmedStepCount": "{{completed}}/{{total}} steps confirmed",
       "slidesPreviewed_one": "Preview generated for {{count}} slide",
       "slidesPreviewed_other": "Preview generated for {{count}} slides",
       "pptxDelivered": "PPTX delivered",
@@ -5729,6 +5768,7 @@
       "failed": "Run failed",
       "interrupted": "Interrupted",
       "unfinished": "Unfinished",
+      "unconfirmed": "Status unconfirmed",
       "mcpActivity": "Using {{name}}"
     },
     "local": {
@@ -5750,9 +5790,29 @@
       "fullMessage": "Full auto skips individual approvals only for local operations within the current request, such as repairing a launcher or an Ofox binding. This setting applies to this conversation and resets to Default when the app restarts.",
       "fullConfirm": "Turn on full auto",
       "toolEntry": "Not working? Ask the assistant",
-      "toolPrompt": "Help me diagnose and fix {{tool}}.",
-      "shortcutModel": "This diagnostic chat uses {{model}} so it can access tools.",
-      "shortcutNeedsTools": "Choose a chat model that supports tools to diagnose this computer.",
+      "diagnostic": {
+        "title": "Local diagnosis · {{tool}}",
+        "readOnly": "Local diagnosis is read-only",
+        "installation": "Installation",
+        "installed": "Installed",
+        "unknown": "Unable to verify",
+        "binding": "Binding",
+        "configured": "Managed settings match",
+        "modeLabel": "Deployment mode",
+        "profileLabel": "Active profile",
+        "mode": {
+          "thirdParty": "Third-party (3P)",
+          "other": "Other mode",
+          "unset": "Unset"
+        },
+        "profile": {
+          "ofox": "Ofox",
+          "other": "Other profile",
+          "unset": "None selected"
+        },
+        "differences": "Found {{changed}} changed fields and {{missing}} missing configuration entries.",
+        "tools": "Open Tools"
+      },
       "enable": "Enable local configuration",
       "modes": {
         "default": "Default",
@@ -5760,7 +5820,7 @@
         "fullAuto": "Full auto"
       },
       "modeNotes": {
-        "default": "Asks before repairing a launcher or an Ofox binding",
+        "default": "Applies to explicit local repair requests. Asks before changing configuration",
         "autoEdit": "Applies repairs automatically and asks before issuing a new key",
         "fullAuto": "Skips approvals for local operations within each request"
       },

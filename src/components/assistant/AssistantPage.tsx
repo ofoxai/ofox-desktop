@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { useLoadingFox } from "@/components/ui/fox-loader";
+import { LoadingRows } from "@/components/ui/loading-rows";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -51,6 +51,7 @@ import {
   LocalApprovalCard,
   LocalChangesLine,
   PermissionControl,
+  LocalDiagnosticCard,
 } from "./AssistantLocalConfig";
 import { MediaBlock } from "./MediaBlock";
 import { VideoBlock } from "./VideoBlock";
@@ -173,6 +174,7 @@ function saveSidebarCollapsed(collapsed: boolean) {
 
 interface AssistantPageProps {
   enabled?: boolean;
+  opened?: boolean;
   onLoginRequested?: () => void;
 }
 
@@ -208,25 +210,33 @@ export function AssistantLoginRequired({
 
 export function AssistantPage({
   enabled = true,
+  opened = true,
   onLoginRequested,
 }: AssistantPageProps) {
-  // Tooltips need a provider, and the root mounts none.
   return enabled ? (
-    <TooltipProvider delayDuration={300}>
-      <AssistantWorkspace />
-    </TooltipProvider>
+    <AssistantWorkspace opened={opened} />
   ) : (
     <AssistantLoginRequired onLoginRequested={onLoginRequested} />
   );
 }
 
-function AssistantWorkspace() {
-  const { t, i18n } = useTranslation();
+function AssistantWorkspace({ opened }: { opened: boolean }) {
   const assistant = useAssistant(true);
-  const opening = useLoadingFox(assistant.loading, {
-    size: "block",
-    label: t("assistant.loading"),
-  });
+  if (!opened) return null;
+  return (
+    <TooltipProvider delayDuration={300}>
+      <AssistantWorkspaceView assistant={assistant} />
+    </TooltipProvider>
+  );
+}
+
+function AssistantWorkspaceView({
+  assistant,
+}: {
+  assistant: ReturnType<typeof useAssistant>;
+}) {
+  const { t, i18n } = useTranslation();
+  const interactionActive = useInteractionActive();
   const shell = useOptionalShell();
   // A wide window (see ShellLayout): no frame, roomier sizes, a wider
   // column, and the title only where the list does not show it.
@@ -236,7 +246,8 @@ function AssistantWorkspace() {
   useEffect(() => {
     if (
       !entry ||
-      !assistant.bootstrap ||
+      !interactionActive ||
+      !assistant.bootstrap?.owner ||
       assistant.busy ||
       assistant.loading ||
       localEntryPending.current === entry.request
@@ -244,25 +255,19 @@ function AssistantWorkspace() {
       return;
     localEntryPending.current = entry.request;
     void assistant
-      .startLocalConfig(t("assistant.local.toolPrompt", { tool: entry.tool }))
-      .then((result) => {
-        if (!result) return;
+      .createLocalDiagnostic(entry.tool, i18n.resolvedLanguage)
+      .then(() => {
         shell?.consumeAssistantLocation(entry.request);
-        if (result.modelName)
-          toast(
-            t("assistant.local.shortcutModel", { model: result.modelName }),
-          );
-        if (result.needsToolModel)
-          toast.warning(t("assistant.local.shortcutNeedsTools"));
       });
   }, [
     entry,
-    assistant.bootstrap,
+    interactionActive,
+    assistant.bootstrap?.owner,
     assistant.busy,
     assistant.loading,
-    assistant.startLocalConfig,
+    assistant.createLocalDiagnostic,
     shell,
-    t,
+    i18n.resolvedLanguage,
   ]);
   const { detail, bootstrap, run, busy } = assistant;
   const [audioDialog, setAudioDialog] =
@@ -289,7 +294,6 @@ function AssistantWorkspace() {
   const visionHint = useId();
   const lengthHintId = useId();
   const queueHintId = useId();
-  const interactionActive = useInteractionActive();
   const presentationScope = `${bootstrap?.owner}:${bootstrap?.authorityGeneration}:${assistant.selectedId ?? "new"}:${assistant.selectionKey}`;
   const presentationScopeRef = useRef(presentationScope);
   presentationScopeRef.current = presentationScope;
@@ -346,6 +350,7 @@ function AssistantWorkspace() {
   const focusStarter = useRef(false);
   const focusSoon = usePendingFocus();
   const session = detail?.session;
+  const diagnostic = session?.localDiagnostic;
   const available = Boolean(
     bootstrap?.runtime.available &&
     bootstrap.models.length > 0 &&
@@ -466,6 +471,16 @@ function AssistantWorkspace() {
         liveMessage,
       ]
     : messages;
+  const networkErrorInReply =
+    assistant.error === "assistant_network_error" &&
+    assistant.errorRunId &&
+    transcript.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.status === "error" &&
+        message.runId === assistant.errorRunId &&
+        message.errorCode === assistant.error,
+    );
   const transcriptScope = `${session?.id}:${bootstrap?.owner}:${bootstrap?.authorityGeneration}`;
   const liveRun = useRef<{
     scope: string;
@@ -501,7 +516,7 @@ function AssistantWorkspace() {
       { ...liveMessage, runId: liveRunId },
     ]);
   }, [turns, liveMessage, liveRunId]);
-  const emptyTranscript = !messages.length && !assistant.stream;
+  const emptyTranscript = !messages.length && !assistant.stream && !diagnostic;
   // The newest reply keeps its actions in view; only a reply has them there.
   const newest =
     assistant.stream?.role === "assistant"
@@ -761,15 +776,14 @@ function AssistantWorkspace() {
     setUnseenBelow(false);
   }, [assistant.selectedId]);
   useEffect(() => {
-    // The retained loader can outlive the data read. Scroll only once the
-    // real transcript is mounted, including the loader's final transition.
-    if (opening.loading) return;
+    // The transcript mounts once its own read completes.
+    if (assistant.loading) return;
     const view = scroll.current;
     if (!view) return;
     if (follow.current) view.scrollTop = view.scrollHeight;
     else setUnseenBelow(true);
   }, [
-    opening.loading,
+    assistant.loading,
     assistant.stream,
     messages.length,
     assistant.localApprovals.length,
@@ -1227,7 +1241,7 @@ function AssistantWorkspace() {
     sidebar: sidebarHandle,
     scroll,
     follow,
-    transcriptReady: !opening.loading,
+    transcriptReady: !assistant.loading,
     focusSoon,
     landOnSidebar,
     composer,
@@ -1335,7 +1349,10 @@ function AssistantWorkspace() {
     return (
       <AssistantMessageView
         onEnableLocal={
-          !assistant.localConfig && !settingsLocked && !assistant.run
+          !diagnostic &&
+          !assistant.localConfig &&
+          !settingsLocked &&
+          !assistant.run
             ? () => void assistant.setLocalConfig(true)
             : undefined
         }
@@ -1793,7 +1810,11 @@ function AssistantWorkspace() {
         {assistant.error !== null && !deleteDialogOpen && !emptyTrash.open && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-3 border-b border-line bg-danger-soft px-4 py-2 text-ctl text-danger"
+            className={
+              networkErrorInReply
+                ? "sr-only"
+                : "flex items-start justify-between gap-3 border-b border-line bg-danger-soft px-4 py-2 text-ctl text-danger"
+            }
           >
             <p className="break-words">
               {t(assistantErrorKey(assistant.error))}
@@ -1803,13 +1824,15 @@ function AssistantWorkspace() {
                 </span>
               )}
             </p>
-            <Button
-              variant="icon"
-              aria-label={t("common.close")}
-              onClick={() => assistant.setError(null)}
-            >
-              <X aria-hidden className="h-3.5 w-3.5" />
-            </Button>
+            {!networkErrorInReply && (
+              <Button
+                variant="icon"
+                aria-label={t("common.close")}
+                onClick={() => assistant.setError(null)}
+              >
+                <X aria-hidden className="h-3.5 w-3.5" />
+              </Button>
+            )}
           </div>
         )}
         {/* The drop overlay covers what the files would be added to: the
@@ -1867,8 +1890,11 @@ function AssistantWorkspace() {
                 )}
                 aria-busy={assistant.loading}
               >
-                {opening.loading ? (
-                  opening.fox
+                {assistant.loading ? (
+                  <LoadingRows
+                    label={t("assistant.loading")}
+                    className="mx-auto max-w-[760px] py-3"
+                  />
                 ) : (
                   <>
                     {emptyTranscript && (
@@ -1907,6 +1933,14 @@ function AssistantWorkspace() {
                         wide ? column : "max-w-[760px]",
                       )}
                     >
+                      {diagnostic && (
+                        <LocalDiagnosticCard
+                          report={diagnostic}
+                          onOpenTools={
+                            shell ? () => shell.setActive("tools") : undefined
+                          }
+                        />
+                      )}
                       {transcriptGroups.map((group) =>
                         group.length === 1 ? (
                           renderMessage(group[0])
@@ -2342,14 +2376,23 @@ function AssistantWorkspace() {
                             {searchNote}
                           </span>
                         )}
-                        {composerModel?.tools !== false && (
-                          <PermissionControl
-                            key={`${assistant.selectedId ?? "new"}:${bootstrap?.authorityGeneration ?? 0}`}
-                            mode={assistant.localMode}
-                            disabled={settingsLocked || !!assistant.run}
-                            onMode={assistant.setLocalPermission}
-                          />
+                        {diagnostic && (
+                          <span className="px-2 text-ctl text-ink-muted">
+                            {t("assistant.local.diagnostic.readOnly")}
+                          </span>
                         )}
+                        {!diagnostic &&
+                          composerModel &&
+                          composerModel.tools !== false &&
+                          (assistant.localConfig ||
+                            (!session && localDefinition)) && (
+                            <PermissionControl
+                              key={`${assistant.selectedId ?? "new"}:${bootstrap?.authorityGeneration ?? 0}`}
+                              mode={assistant.localMode}
+                              disabled={settingsLocked || !!assistant.run}
+                              onMode={assistant.setLocalPermission}
+                            />
+                          )}
                         {/* A reply under way goes on as it began: the choice is
                       for the next message. */}
                         {

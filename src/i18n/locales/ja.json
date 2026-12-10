@@ -8,9 +8,15 @@
   "toolLaunch": {
     "failed": "ツールを開けませんでした",
     "proxyUnavailable": "ローカルプロキシ {{endpoint}} に接続できません。プロキシまたはポート転送を復旧してから再試行してください。",
-    "notInstalled": "{{tool}} が見つかりません。インストールするか、インストール先を確認してください。"
+    "notInstalled": "{{tool}} が見つかりません。インストールするか、インストール先を確認してください。",
+    "antigravityAppUpdateRequired": "Antigravity App をバージョン 2.15.0 以降に更新してください。",
+    "antigravityAppProfileConflict": "Ofox の Antigravity App プロファイルを読み取れないか、別のゲートウェイが設定されています。プロファイルを確認して再試行してください。",
+    "antigravityAppManagedGateway": "この端末の管理者ゲートウェイ設定が Ofox の連携より優先されます。",
+    "antigravityAppUnverified": "Antigravity App の Google 署名を検証できませんでした。インストール元を確認してください。"
   },
   "toolInstall": {
+    "commandLineToolsTimeout": "コマンドラインツールのインストールが完了していません。macOS のインストーラーで完了してから再試行してください。",
+    "versionCheckFailed": "インストーラーは終了しましたが、Ofox が CLI のバージョンを確認できませんでした。インストールログを確認して再試行してください。",
     "exitCode": "インストールが完了しませんでした（終了コード {{code}}）。再試行してください",
     "nodeUpgrade": {
       "title": "{{tool}} には新しい Node.js が必要です",
@@ -45,6 +51,9 @@
     }
   },
   "unbind": {
+    "claudeDesktopOwnershipChanged": "Claude Desktop のゲートウェイ設定を現在も Ofox が管理していることを確認できませんでした。Claude Desktop のサードパーティゲートウェイ設定を確認してから、もう一度お試しください。",
+    "claudeDesktopQuit": "復元した設定を適用するには、Claude Desktop を完全に終了してから開き直してください。",
+    "antigravityAppQuit": "現在の接続を終了するには、Ofox から開いた Antigravity App を終了してください。",
     "button": "連携を解除",
     "confirm": "連携を解除する",
     "willRestoreTitle": "解除すると接続方法を連携前の状態に戻します：",
@@ -122,6 +131,10 @@
     "otherVendor": "その他"
   },
   "modelCompatibility": {
+    "grokMissingAnnotations": "応答テキストに Grok が必要とする annotations 配列がありません",
+    "claudeDesktopRelaunch": "Claude Desktop を完全に終了してから開き直すと、サードパーティ接続が有効になります。",
+    "agyNextLaunch": "次回 Ofox から Antigravity CLI を起動すると、保存したモデルが使われます。",
+    "antigravityAppNextLaunch": "Antigravity App を完全に終了し、Ofox から開き直すと、保存したモデルが適用されます。",
     "title": "ストリーミング互換性",
     "checking": "ストリーミング互換性を確認中…",
     "checkingModel": "このモデルが使えるか確認しています…",
@@ -2848,6 +2861,7 @@
     "binding": {
       "missing": "連携設定がありません",
       "modified": "設定の競合",
+      "credentialUnverified": "認証情報は未確認",
       "envOverride": "環境変数の競合",
       "unknown": "設定の確認に失敗",
       "paused": "Key 一時停止中"
@@ -2886,6 +2900,7 @@
       "loading": "連携設定を確認中…",
       "missing": "連携設定がありません。保存とテストは停止中です。連携を復元できます。",
       "modified": "連携設定が変更されています。設定の競合を確認してください。",
+      "credentialUnverified": "Claude Desktop がゲートウェイキーを暗号化しました。アプリの起動とモデルの切り替えは可能です。連携解除の際は Ofox の連携記録を確認します。キーを交換する前に Claude Desktop で認証情報を確認してください。",
       "currentProvider": "現在のプロバイダーが Ofox 以外に切り替わっています",
       "unknown": "連携設定を読み取れません。連携解除または後で再試行できます。"
     },
@@ -3137,6 +3152,7 @@
   "toolUninstall": {
     "entry": "アンインストール…",
     "previewUnavailable": "アンインストール情報を読み取れません",
+    "unsupportedTool": "このツールは自動アンインストールに対応していません",
     "title": "{{tool}} をアンインストール",
     "description": "プログラムを削除する前に、以下の影響を確認してください。",
     "restore": "連携を解除し、安全に復元できる設定を戻す",
@@ -3173,6 +3189,27 @@
       "1": "設定を復元",
       "2": "API Key を処理",
       "3": "プログラムを削除"
+    }
+  },
+  "addToolPicker": {
+    "description": "インストール済みのツールを選択して Ofox に連携します。",
+    "unbindDescription": "連携を解除するツールを選択します。",
+    "sections": "ツールの連携状態",
+    "available": "連携可能",
+    "bound": "連携済み",
+    "other": "その他",
+    "batchSelection": "一括選択",
+    "selectAll": "すべて選択",
+    "boundBatchSelection": "連携済みツールの一括選択",
+    "unbindCount": "連携解除（{{count}}）",
+    "clearSelection": "選択を解除",
+    "selectMatches": "検索結果をすべて選択",
+    "installed": "{{name}} をインストールし、選択しました。",
+    "viewAvailable": "連携可能なツールを表示",
+    "empty": {
+      "available": "連携可能なツールはありません",
+      "bound": "連携済みのツールはありません",
+      "other": "その他のツールはありません"
     }
   },
   "uiCopy": {
@@ -3308,6 +3345,7 @@
     "open": "コンソールを開く →"
   },
   "toolCatalog": {
+    "agyBind": "Ofox と連携",
     "title": "ツールのインストール",
     "installedFold": "その他のインストール済みツール",
     "installFold": "その他のツールをインストール",
@@ -5720,6 +5758,7 @@
       "durationMinutes": "{{minutes}}分{{seconds}}秒",
       "durationHours": "{{hours}}時間{{minutes}}分",
       "stepCount": "{{completed}}/{{total}} ステップ",
+      "confirmedStepCount": "確認済み {{completed}}/{{total}} ステップ",
       "slidesPreviewed_one": "{{count}} 枚のスライドのプレビューを生成しました",
       "slidesPreviewed_other": "{{count}} 枚のスライドのプレビューを生成しました",
       "pptxDelivered": "PPTX を引き渡しました",
@@ -5729,6 +5768,7 @@
       "failed": "実行エラー",
       "interrupted": "中断済み",
       "unfinished": "未完了",
+      "unconfirmed": "状態未確認",
       "mcpActivity": "{{name}} を使用中"
     },
     "local": {
@@ -5750,9 +5790,29 @@
       "fullMessage": "全自動では、ランチャーや Ofox 連携の修復など、現在の依頼範囲内のローカル操作に限り、個別の確認を省略します。この設定は現在の会話でのみ有効で、アプリを再起動すると「デフォルト」に戻ります。",
       "fullConfirm": "全自動にする",
       "toolEntry": "動かない？アシスタントに相談",
-      "toolPrompt": "{{tool}} の問題を診断して修正してください。",
-      "shortcutModel": "この診断用チャットでは、ツールを使える {{model}} を使用します。",
-      "shortcutNeedsTools": "このコンピュータを診断するには、ツールに対応したチャットモデルを選んでください。",
+      "diagnostic": {
+        "title": "ローカル診断 · {{tool}}",
+        "readOnly": "ローカル診断は読み取り専用",
+        "installation": "インストール",
+        "installed": "インストール済み",
+        "unknown": "確認できません",
+        "binding": "連携状態",
+        "configured": "管理対象の設定は一致しています",
+        "modeLabel": "デプロイモード",
+        "profileLabel": "有効なプロファイル",
+        "mode": {
+          "thirdParty": "サードパーティー（3P）",
+          "other": "その他のモード",
+          "unset": "未設定"
+        },
+        "profile": {
+          "ofox": "Ofox",
+          "other": "その他のプロファイル",
+          "unset": "未選択"
+        },
+        "differences": "変更された項目が {{changed}} 件、見つからない設定が {{missing}} 件あります。",
+        "tools": "ツールを開く"
+      },
       "enable": "ローカル設定を有効にする",
       "modes": {
         "default": "デフォルト",
@@ -5760,7 +5820,7 @@
         "fullAuto": "全自動"
       },
       "modeNotes": {
-        "default": "ランチャーや Ofox 連携の修復前に確認",
+        "default": "明示的なローカル修復依頼に適用され、設定の変更前に確認します",
         "autoEdit": "修復は自動で適用し、新しいキーの発行前に確認",
         "fullAuto": "依頼範囲内のローカル操作は確認を省略"
       },

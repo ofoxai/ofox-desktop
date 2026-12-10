@@ -88,7 +88,12 @@ fn cache_key(tool: BindableTool, model: &FetchedModel) -> String {
     format!(
         "{}|{}|{}|{}",
         crate::ofox_apex::gateway_base(),
-        tool.as_str(),
+        // Grok's old probe accepted Responses text without the required annotations.
+        if tool == BindableTool::Grok {
+            "grok-stream-v2"
+        } else {
+            tool.as_str()
+        },
         model.id,
         endpoints.join(",")
     )
@@ -145,7 +150,7 @@ fn endpoint_for(protocol: &str) -> Option<&'static str> {
     }
 }
 
-fn protocols_for(
+pub(crate) fn protocols_for(
     tool: BindableTool,
     model: &FetchedModel,
 ) -> Result<Vec<&'static str>, &'static str> {
@@ -160,11 +165,19 @@ fn protocols_for(
             .unwrap_or(true)
     };
     let protocols = match tool {
-        BindableTool::Dsh | BindableTool::Pi => [ANTHROPIC, RESPONSES, CHAT]
+        BindableTool::Dsh | BindableTool::Pi | BindableTool::Mcode | BindableTool::Omp => {
+            [ANTHROPIC, RESPONSES, CHAT]
+                .into_iter()
+                .filter(|p| advertised(p))
+                .collect()
+        }
+        BindableTool::OpenCode => [RESPONSES, CHAT]
             .into_iter()
             .filter(|p| advertised(p))
             .collect(),
-        BindableTool::OpenCode => [RESPONSES, CHAT]
+        // Grok defaults to Chat Completions. Its Responses decoder requires
+        // annotations on text parts, which a translated Responses stream may omit.
+        BindableTool::Grok => [CHAT, RESPONSES]
             .into_iter()
             .filter(|p| advertised(p))
             .collect(),
@@ -172,8 +185,18 @@ fn protocols_for(
         BindableTool::OpenClaw | BindableTool::Hermes | BindableTool::WorkBuddy => {
             [CHAT].into_iter().filter(|p| advertised(p)).collect()
         }
+        BindableTool::Kimi | BindableTool::Copilot => {
+            [CHAT].into_iter().filter(|p| advertised(p)).collect()
+        }
+        BindableTool::ClaudeDesktop => [ANTHROPIC].into_iter().filter(|p| advertised(p)).collect(),
         BindableTool::Claude => vec![ANTHROPIC],
         BindableTool::Gemini => vec![GEMINI],
+        BindableTool::Agy | BindableTool::AntigravityApp => {
+            if !crate::native_tools::agy_model_allowed(model) {
+                return Err("需要支持工具调用的 Gemini 文本模型");
+            }
+            [GEMINI].into_iter().filter(|p| advertised(p)).collect()
+        }
     };
     if protocols.is_empty() {
         Err("模型目录未声明该客户端所需的协议端点")
@@ -182,10 +205,10 @@ fn protocols_for(
     }
 }
 
-fn tool_protocol(tool: BindableTool) -> &'static str {
+pub(crate) fn tool_protocol(tool: BindableTool) -> &'static str {
     match tool {
-        BindableTool::Claude => "anthropic",
-        BindableTool::Gemini => "gemini",
+        BindableTool::Claude | BindableTool::ClaudeDesktop => "anthropic",
+        BindableTool::Gemini | BindableTool::Agy | BindableTool::AntigravityApp => "gemini",
         _ => "openai",
     }
 }
@@ -217,12 +240,15 @@ pub(crate) fn native_protocol_for_save(
     model: &FetchedModel,
 ) -> Result<&'static str, String> {
     let allowed = protocols_for(tool, model).map_err(str::to_string)?;
+    if tool.is_antigravity() {
+        return Ok(GEMINI);
+    }
     if let Some(cached) = cached_protocol(&load_cache(), &cache_key(tool, model), Utc::now()) {
         if let Some(protocol) = allowed.iter().find(|p| **p == cached) {
             return Ok(*protocol);
         }
     }
-    if model.supported_endpoints.is_none() {
+    if model.supported_endpoints.is_none() && tool != BindableTool::ClaudeDesktop {
         return Err("模型目录没有声明协议，请先检测兼容性".into());
     }
     allowed
@@ -361,6 +387,19 @@ pub async fn check(
             )
         }
     };
+    // Antigravity binding and model changes use the Gemini catalog. An
+    // automatic compatibility check must never run a billable inference.
+    if tool.is_antigravity() && !force_retest {
+        return CompatibilityResult::new(
+            tool,
+            model_id,
+            Some(GEMINI),
+            "compatible",
+            "catalog",
+            None,
+        )
+        .with_allowed(&protocols);
+    }
     let key = cache_key(tool, &model);
     if force_retest {
         // A failed explicit retest must not fall back to an older success
@@ -408,7 +447,7 @@ pub async fn check(
     };
     let mut allowed = protocols.clone();
     for &protocol in &protocols {
-        match probe(protocol, model_id, &api_key).await {
+        match probe(tool, protocol, model_id, &api_key).await {
             ProbeOutcome::Compatible => {
                 save_success(key, protocol);
                 return CompatibilityResult::new(
@@ -432,11 +471,18 @@ pub async fn check(
                 )
                 .with_allowed(&allowed)
             }
+            ProbeOutcome::Incompatible(_) if tool == BindableTool::Grok && allowed.len() > 1 => {
+                allowed.retain(|candidate| *candidate != protocol);
+            }
             ProbeOutcome::Incompatible(reason)
                 if protocol == CHAT
                     || !matches!(
                         tool,
-                        BindableTool::OpenCode | BindableTool::Pi | BindableTool::Dsh
+                        BindableTool::OpenCode
+                            | BindableTool::Pi
+                            | BindableTool::Dsh
+                            | BindableTool::Mcode
+                            | BindableTool::Omp
                     ) =>
             {
                 return CompatibilityResult::new(
@@ -483,7 +529,17 @@ fn failed_http(status: u16) -> ProbeOutcome {
     }
 }
 
-async fn probe(protocol: &str, model: &str, key: &str) -> ProbeOutcome {
+async fn probe(tool: BindableTool, protocol: &str, model: &str, key: &str) -> ProbeOutcome {
+    let model = if tool.is_antigravity() {
+        match crate::native_tools::agy_wire_model(model) {
+            Ok(model) => model,
+            Err(_) => {
+                return ProbeOutcome::Incompatible("Antigravity requires a Gemini text model")
+            }
+        }
+    } else {
+        model
+    };
     let base = crate::ofox_apex::gateway_base();
     let client = crate::proxy::http_client::get();
     let mut request = match protocol {
@@ -520,10 +576,27 @@ async fn probe(protocol: &str, model: &str, key: &str) -> ProbeOutcome {
         }
         bytes.extend_from_slice(&part);
     }
-    evaluate_stream(protocol, &String::from_utf8_lossy(&bytes))
+    evaluate_stream(tool, protocol, &String::from_utf8_lossy(&bytes))
 }
 
-fn evaluate_stream(protocol: &str, body: &str) -> ProbeOutcome {
+fn grok_missing_annotations(event: &Value) -> bool {
+    let invalid_part =
+        |part: &Value| part["type"] == "output_text" && !part["annotations"].is_array();
+    let invalid_item = |item: &Value| {
+        item["type"] == "message"
+            && item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(invalid_part))
+    };
+    invalid_part(&event["part"])
+        || invalid_item(&event["item"])
+        || event
+            .pointer("/response/output")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(invalid_item))
+}
+
+fn evaluate_stream(tool: BindableTool, protocol: &str, body: &str) -> ProbeOutcome {
     let mut text_seen = false;
     let mut reasoning_seen = false;
     let mut finished = false;
@@ -561,6 +634,9 @@ fn evaluate_stream(protocol: &str, body: &str) -> ProbeOutcome {
         }
         match protocol {
             RESPONSES => {
+                if tool == BindableTool::Grok && grok_missing_annotations(&value) {
+                    return ProbeOutcome::Incompatible("output_text.annotations");
+                }
                 let event = value.get("type").and_then(Value::as_str).unwrap_or("");
                 if event == "response.output_item.added" {
                     if value.pointer("/item/type").and_then(Value::as_str) == Some("reasoning") {
@@ -703,10 +779,31 @@ mod tests {
     }
 
     #[test]
+    fn grok_responses_probe_requires_annotations_on_each_text_part() {
+        let missing = json!({"type":"output_text", "text":"hi"});
+        for event in [
+            json!({"type":"response.content_part.added","part":missing}),
+            json!({"type":"response.output_item.done","item":{"type":"message","content":[missing]}}),
+            json!({"type":"response.completed","response":{"output":[{"type":"message","content":[missing]}]}}),
+        ] {
+            let stream = format!("data: {event}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}}\n\ndata: {{\"type\":\"response.completed\"}}\n");
+            assert!(matches!(
+                evaluate_stream(BindableTool::Grok, RESPONSES, &stream),
+                ProbeOutcome::Incompatible(_)
+            ));
+            let valid = stream.replace(r#""text":"hi""#, r#""annotations":[],"text":"hi""#);
+            assert!(matches!(
+                evaluate_stream(BindableTool::Grok, RESPONSES, &valid),
+                ProbeOutcome::Compatible
+            ));
+        }
+    }
+
+    #[test]
     fn responses_reasoning_id_mismatch_is_rejected() {
         let stream = "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"id\":\"signed-id\"}}\n\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"unsigned-id\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
         assert!(matches!(
-            evaluate_stream(RESPONSES, stream),
+            evaluate_stream(BindableTool::OpenCode, RESPONSES, stream),
             ProbeOutcome::Incompatible(_)
         ));
     }
@@ -716,11 +813,11 @@ mod tests {
         let known = "event: error\ndata: {\"error\":{\"message\":\"reasoning part rs_123:0 not found\"}}\n\n";
         let unknown = "event: error\ndata: {\"error\":{\"message\":\"upstream unavailable\"}}\n\n";
         assert!(matches!(
-            evaluate_stream(RESPONSES, known),
+            evaluate_stream(BindableTool::OpenCode, RESPONSES, known),
             ProbeOutcome::Incompatible(_)
         ));
         assert!(matches!(
-            evaluate_stream(RESPONSES, unknown),
+            evaluate_stream(BindableTool::OpenCode, RESPONSES, unknown),
             ProbeOutcome::Inconclusive(_)
         ));
     }
@@ -730,11 +827,11 @@ mod tests {
         let responses = "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}\n\ndata: {\"type\":\"response.completed\"}\n\n";
         let chat = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\ndata: [DONE]\n\n";
         assert!(matches!(
-            evaluate_stream(RESPONSES, responses),
+            evaluate_stream(BindableTool::OpenCode, RESPONSES, responses),
             ProbeOutcome::Inconclusive(_)
         ));
         assert!(matches!(
-            evaluate_stream(CHAT, chat),
+            evaluate_stream(BindableTool::OpenCode, CHAT, chat),
             ProbeOutcome::Inconclusive(_)
         ));
     }
@@ -744,21 +841,21 @@ mod tests {
         let responses = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
         let chat = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
         assert!(matches!(
-            evaluate_stream(RESPONSES, responses),
+            evaluate_stream(BindableTool::OpenCode, RESPONSES, responses),
             ProbeOutcome::Compatible
         ));
         assert!(matches!(
-            evaluate_stream(CHAT, chat),
+            evaluate_stream(BindableTool::OpenCode, CHAT, chat),
             ProbeOutcome::Compatible
         ));
         let anthropic = "data:{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\ndata:{\"type\":\"message_stop\"}\n\n";
         let gemini = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n";
         assert!(matches!(
-            evaluate_stream(ANTHROPIC, anthropic),
+            evaluate_stream(BindableTool::OpenCode, ANTHROPIC, anthropic),
             ProbeOutcome::Compatible
         ));
         assert!(matches!(
-            evaluate_stream(GEMINI, gemini),
+            evaluate_stream(BindableTool::OpenCode, GEMINI, gemini),
             ProbeOutcome::Compatible
         ));
     }
@@ -767,7 +864,7 @@ mod tests {
     fn chat_message_without_delta_is_rejected() {
         let stream = "data: {\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         assert!(matches!(
-            evaluate_stream(CHAT, stream),
+            evaluate_stream(BindableTool::OpenCode, CHAT, stream),
             ProbeOutcome::Incompatible(_)
         ));
     }
@@ -812,6 +909,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/embeddings".into()]),
             supported_parameters: None,
             input_modalities: None,
@@ -827,6 +926,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(endpoints.iter().map(|e| e.to_string()).collect()),
             supported_parameters: None,
             input_modalities: None,
@@ -855,6 +956,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/chat/completions".into()]),
             supported_parameters: None,
             input_modalities: None,
@@ -907,7 +1010,7 @@ mod tests {
         ));
         let chat = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"length\"}]}\n\n";
         assert!(matches!(
-            evaluate_stream(CHAT, chat),
+            evaluate_stream(BindableTool::OpenCode, CHAT, chat),
             ProbeOutcome::Inconclusive(_)
         ));
     }
@@ -919,6 +1022,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/responses".into()]),
             supported_parameters: None,
             input_modalities: None,

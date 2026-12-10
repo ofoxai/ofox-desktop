@@ -62,7 +62,10 @@ vi.mock("@/lib/api/toolUpdates", async (importOriginal) => ({
   toolUpdatesApi: { check: vi.fn(), update: vi.fn() },
 }));
 vi.mock("@/lib/api", () => ({
-  settingsApi: { openExternal: mocks.openExternal },
+  settingsApi: {
+    openExternal: mocks.openExternal,
+    get: () => mocks.invoke("get_settings"),
+  },
 }));
 vi.mock("@/lib/api/proxy", () => ({
   proxyApi: { getProxyTakeoverStatus: vi.fn().mockResolvedValue({}) },
@@ -343,6 +346,11 @@ beforeEach(async () => {
           ),
         };
       if (command === "get_tool_versions") return localTools;
+      if (command === "get_settings") return {};
+      if (command === "get_library_summary")
+        return { instructions: 0, mcp: 0, skills: 0 };
+      if (command === "get_library_instructions")
+        return { epoch: 0, instructions: [], operations: [] };
       if (command === "ofox_list_api_keys") return [];
       if (command === "model_profiles_list") return [];
       if (command === "get_tool_install_capabilities")
@@ -398,6 +406,29 @@ describe("Console title bar of a wide window", () => {
 });
 
 describe("Console navigation", () => {
+  it("warms the first library tab without mounting it or scanning other tabs", async () => {
+    render(<ConsolePage boundTools={[]} />);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData([
+          "library",
+          "instructions",
+          "[null,null,null,null,null]",
+        ]),
+      ).toEqual({ epoch: 0, instructions: [], operations: [] }),
+    );
+    expect(document.getElementById("shell-panel-library")).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("get_library_skills");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("get_library_mcp");
+    fireEvent.click(screen.getByRole("tab", { name: "资源库" }));
+    expect(screen.getByRole("tabpanel", { name: "资源库" })).toBeVisible();
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([name]) => name === "get_library_instructions",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("silently warms the session list before the first tab visit", async () => {
     render(<ConsolePage boundTools={[]} />);
     expect(screen.queryByText("Session panel")).not.toBeInTheDocument();
@@ -547,7 +578,7 @@ describe("Console assistant", () => {
     },
   );
 
-  it("mounts the signed-in assistant on its first visit and keeps it, hidden, after", async () => {
+  it("warms the signed-in assistant at idle and reuses its hidden workspace", async () => {
     const tauri = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args) => {
       if (command === "assistant_bootstrap")
@@ -566,20 +597,28 @@ describe("Console assistant", () => {
     });
     render(<ConsolePage boundTools={[]} localSignedIn />);
     await screen.findByText("Test User");
-    expect(document.getElementById("shell-panel-assistant")).toBeNull();
-    expect(assistantCalls()).toHaveLength(0);
+    const toolsTab = screen.getByRole("tab", { name: "工具" });
+    toolsTab.focus();
+    await waitFor(() =>
+      expect(assistantCalls().map(([name]) => name)).toContain(
+        "assistant_list_sessions",
+      ),
+    );
+    const warmPanel = document.getElementById("shell-panel-assistant");
+    expect(warmPanel).not.toBeVisible();
+    expect(warmPanel).toBeEmptyDOMElement();
+    expect(toolsTab).toHaveFocus();
 
     fireEvent.click(screen.getByRole("tab", { name: "助手" }));
     const assistant = screen.getByRole("tabpanel", { name: "助手" });
+    expect(assistant).toBe(warmPanel);
     expect(assistant).toBeVisible();
     expect(
       await within(assistant).findByRole("textbox", { name: "消息" }),
     ).toBeVisible();
-    await waitFor(() =>
-      expect(assistantCalls().map(([name]) => name)).toContain(
-        "assistant_bootstrap",
-      ),
-    );
+    expect(
+      assistantCalls().filter(([name]) => name === "assistant_bootstrap"),
+    ).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("tab", { name: "工具" }));
     expect(assistant).toBeInTheDocument();
@@ -1292,12 +1331,7 @@ describe("Bound tool lifecycle", () => {
     expect(screen.getByText("2")).toBeVisible();
     fireEvent.click(fold);
     const row = screen.getByRole("group", { name: "WorkBuddy" });
-    expect(buttonNames(row)).toEqual([
-      "用不了？让助手看看",
-      "前往下载",
-      "配置",
-      "更多操作",
-    ]);
+    expect(buttonNames(row)).toEqual(["前往下载", "配置", "更多操作"]);
     expect(
       within(row).getByRole("combobox", { name: "0 个模型" }),
     ).toBeVisible();
@@ -1592,7 +1626,7 @@ describe("Bound tool lifecycle", () => {
   });
 });
 
-it("greets the first scan of the bound tools with the fox", async () => {
+it("keeps the first tool scan in the list area with no fox", async () => {
   const tauri = mocks.invoke.getMockImplementation()!;
   mocks.invoke.mockImplementation((command: string, args) =>
     command === "get_tool_versions"
@@ -1606,6 +1640,7 @@ it("greets the first scan of the bound tools with the fox", async () => {
       name: zh.pages.tools.loading,
     }),
   ).toBeVisible();
+  expect(within(tools).queryByTestId("fox-bar")).toBeNull();
 });
 
 it("keeps every page mounted when the console switches between local and signed-in mode", async () => {

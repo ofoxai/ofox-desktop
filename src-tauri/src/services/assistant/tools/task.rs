@@ -16,6 +16,32 @@ pub(crate) struct Task {
 }
 
 impl Task {
+    pub(crate) fn diagnostic_target(target: &str) -> Option<BindableTool> {
+        use BindableTool::*;
+        match target.trim().to_ascii_lowercase().as_str() {
+            "claude code" => Some(Claude),
+            "claude desktop" => Some(ClaudeDesktop),
+            "chatgpt" => Some(Codex),
+            "grok build" => Some(Grok),
+            "minimax code" => Some(Mcode),
+            "kimi code" => Some(Kimi),
+            "oh my pi" => Some(Omp),
+            "github copilot cli" => Some(Copilot),
+            "deepseek harness" => Some(Dsh),
+            "antigravity cli" => Some(Agy),
+            "antigravity app" | "antigravity desktop" => Some(AntigravityApp),
+            target => target.parse().ok(),
+        }
+    }
+
+    fn supports_repair(tool: BindableTool) -> bool {
+        use BindableTool::*;
+        matches!(
+            tool,
+            Claude | Codex | Gemini | OpenCode | OpenClaw | Hermes | WorkBuddy | Dsh | Pi
+        )
+    }
+
     /// Recognize direct, single-target requests and the localized tool-page
     /// shortcut. Only the current user message is passed in, before injecting
     /// links, attachments, skill text or any other prompt context.
@@ -68,21 +94,32 @@ impl Task {
             .find_map(|(access, rules)| {
                 rules.iter().find_map(|&(prefix, suffix)| {
                     let target = text.strip_prefix(prefix)?.strip_suffix(suffix)?.trim();
-                    let tool = match target {
-                        "claude code" => BindableTool::Claude,
-                        "claude" | "codex" | "gemini" | "opencode" | "openclaw" | "hermes"
-                        | "workbuddy" | "dsh" | "pi" => target.parse().ok()?,
-                        _ => return None,
+                    let tool = Self::diagnostic_target(target)?;
+                    let access = if Self::supports_repair(tool) {
+                        access
+                    } else {
+                        Access::Diagnose
                     };
                     Some(Self { tool, access })
                 })
             })
     }
 
+    pub fn for_run(mut self, model_tools: bool, eligible: bool, replay: bool) -> Option<Self> {
+        if !model_tools || (self.access == Access::Configure && !eligible) {
+            return None;
+        }
+        if replay {
+            self.access = Access::Diagnose;
+        }
+        Some(self)
+    }
+
     pub fn allows(self, name: &str, args: &Value) -> bool {
         args["tool"].as_str() == Some(self.tool.as_str())
             && (matches!(name, "tool_status" | "diagnose_in_folder")
                 || self.access == Access::Configure
+                    && Self::supports_repair(self.tool)
                     && matches!(name, "verify_in_folder" | "repair_launcher" | "rebind_tool"))
     }
 }
@@ -90,6 +127,38 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_and_cli_diagnoses_resolve_to_different_targets() {
+        for target in ["claude-desktop", "Claude Desktop"] {
+            let task = Task::from_user_text(&format!("帮我诊断并修复 {target}。")).unwrap();
+            assert_eq!(task.tool, BindableTool::ClaudeDesktop);
+            assert_eq!(task.access, Access::Diagnose);
+            assert!(task.allows("tool_status", &serde_json::json!({"tool":"claude-desktop"})));
+            assert!(!task.allows("rebind_tool", &serde_json::json!({"tool":"claude-desktop"})));
+        }
+        let cli = Task::from_user_text("帮我诊断并修复 Claude Code。").unwrap();
+        assert_eq!(cli.tool, BindableTool::Claude);
+        assert_eq!(cli.access, Access::Configure);
+    }
+
+    #[test]
+    fn replay_of_repair_can_inspect_only_the_original_target() {
+        let task = Task::from_user_text("帮我诊断并修复 dsh。").unwrap();
+        let read = task.for_run(true, true, true).unwrap();
+        let args = serde_json::json!({"tool":"dsh"});
+        assert!(read.allows("tool_status", &args));
+        assert!(read.allows("diagnose_in_folder", &args));
+        assert!(!read.allows("repair_launcher", &args));
+        assert!(!read.allows("rebind_tool", &args));
+        assert!(!read.allows("tool_status", &serde_json::json!({"tool":"codex"})));
+        assert!(task
+            .for_run(true, true, false)
+            .unwrap()
+            .allows("rebind_tool", &args));
+        assert!(task.for_run(false, true, true).is_none());
+        assert!(task.for_run(true, false, true).is_none());
+    }
 
     #[test]
     fn only_direct_current_message_intent_selects_a_local_task() {

@@ -242,6 +242,8 @@ mod tests {
                 name: None,
                 owned_by: None,
                 pricing_prompt: None,
+                created_at: None,
+                is_deprecated: None,
                 supported_endpoints: Some(vec!["/v1/chat/completions".into()]),
                 supported_parameters: Some(vec!["tools".into()]),
                 input_modalities: None,

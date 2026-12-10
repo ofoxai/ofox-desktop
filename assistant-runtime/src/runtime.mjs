@@ -79,6 +79,7 @@ const planningState = (enabled) => ({
   mode: "undecided",
   responseMode: "undecided",
   operationUsed: false,
+  hasOpenSteps: false,
   claims: new Set(),
   refusals: 0,
   blockedWork: false,
@@ -208,6 +209,26 @@ function beforeTunnel({ code, message }) {
   );
 }
 
+function networkCause(causes) {
+  if (causes.some(beforeTunnel)) return "proxy";
+  for (const { code } of causes) {
+    if (["ENOTFOUND", "EAI_AGAIN"].includes(code)) return "dns";
+    if (
+      code.includes("CERT") ||
+      code.startsWith("ERR_TLS_") ||
+      code.startsWith("ERR_SSL_") ||
+      code === "HOSTNAME_MISMATCH"
+    )
+      return "tls";
+    if (code === "ECONNREFUSED") return "connection_refused";
+    if (code === "ECONNRESET" || code === "UND_ERR_SOCKET")
+      return "connection_reset";
+    if (code === "ETIMEDOUT" || code.endsWith("_TIMEOUT")) return "timeout";
+    if (["ENETUNREACH", "EHOSTUNREACH"].includes(code)) return "unreachable";
+  }
+  return "unknown";
+}
+
 function networkFailure(error) {
   const causes = codedCauses(error);
   return {
@@ -216,6 +237,9 @@ function networkFailure(error) {
       (causes.length > 0 && causes.every(beforeConnecting))
     ),
     code: causes[0]?.code,
+    // Store a closed vocabulary. Exception text, endpoints and arbitrary
+    // provider error codes can contain credentials.
+    cause: networkCause(causes),
   };
 }
 
@@ -465,6 +489,10 @@ function recordRequest(
         apex: params.apex,
         modelId: target.id,
         httpStatus: outcome.responseStatus ?? null,
+        ...(outcome.network && {
+          networkCause: outcome.network.cause,
+          networkStage: outcome.network.stage,
+        }),
         requestId: outcome.requestId ?? null,
         requestIdSource: outcome.requestIdSource ?? null,
         status,
@@ -524,6 +552,11 @@ function credentialFetch({
       if (!signal.aborted) {
         outcome.network = networkFailure(error);
         if (attempt.created && !attempt.written) outcome.network.sent = false;
+        outcome.network.stage = attempt.written
+          ? "after_request_write"
+          : !outcome.network.sent
+            ? "before_request_write"
+            : "unknown";
       }
       throw error;
     }
@@ -922,7 +955,14 @@ function calendarContext(params) {
 // follow as standing instructions; blank ones add nothing.
 function systemPrompt(
   tools,
-  { instructions = "", calendar, skills, localEligible, modelSupportsTools },
+  {
+    instructions = "",
+    calendar,
+    skills,
+    localEligible,
+    localReadOnly,
+    modelSupportsTools,
+  },
 ) {
   const capabilities = tools.length
     ? [
@@ -942,10 +982,9 @@ function systemPrompt(
     );
   } else if (modelSupportsTools) {
     role.push(
-      "Mention local diagnostic capabilities only if the user asks you to inspect or repair a tool on their own computer. For that diagnosis request, suggest a direct request for one supported tool. Examples: 检查本机 Codex 当前模型 | Check my local Codex configuration | このパソコンの Codex の設定を確認してください。 If they already made a supported request, report that the requested local check could not be performed.",
-      "For a requested local repair, give one direct single-tool repair example: 帮我诊断并修复 Codex | Help me diagnose and fix Codex | Codex の問題を診断して修正してください。",
+      "When asked to inspect or repair a local tool, explain that local inspection was unavailable for this turn. Direct the user to the tool's diagnostic entry on the Tools page when available. Do not infer which tools are supported or suggest replacing the requested tool with a different one.",
     );
-    if (!localEligible)
+    if (!localEligible && !localReadOnly)
       role.push(
         "When offering a local repair, include [[enable_local_config]] so the user can enable repairs before sending that request.",
       );
@@ -1992,7 +2031,8 @@ export class AssistantRuntime {
           (!forceInitialPlan &&
             context.planning.mode === "undecided" &&
             tool.name === "beginSingleStep");
-        const capabilityText = prepareTask
+        const filterTools = textOnly || forceInitialPlan || prepareTask;
+        const guidance = prepareTask
           ? "\nTask execution preparation: Answer simple conversational questions directly in this response. For multiple operations, first call updatePlan with at least two meaningful steps. For exactly one operation, call beginSingleStep with no arguments, then execute in the next response. Do not claim unavailable tools: the following execution capabilities are already enabled and become callable after preparation, subject to their existing permissions. Never treat preparation as authorization. " +
             JSON.stringify(
               getCurrentTools(normalizeContext(transcript).messages)
@@ -2008,33 +2048,42 @@ export class AssistantRuntime {
             (context.planning.blockedWork
               ? " An additional operation was attempted and blocked. Record a meaningful multi-stage checklist now, preserve what was already completed, and then retry the blocked work after the plan is acknowledged. Do not replace the required plan with a textual explanation."
               : "")
-          : "";
+          : !summaryRequest &&
+              !compactOnly &&
+              !filterTools &&
+              context.planning.hasOpenSteps
+            ? "\nTask checklist update: Use the latest updatePlan result as the current checklist. Report meaningful status changes with updatePlan as stages finish. Before writing the final answer, report any remaining changes. A synthesis step can be complete when you have reached a supported conclusion that you are about to present. Leave blocked or unverified steps open, and skip the call if no status changed."
+            : "";
         let guided = false;
-        if (textOnly || forceInitialPlan || prepareTask)
+        if (filterTools || guidance)
           transcript = {
             ...transcript,
-            tools: [],
+            ...(filterTools ? { tools: [] } : {}),
             messages: transcript.messages.map((message) =>
               message.role === "system"
                 ? {
                     ...message,
-                    ...(capabilityText && !guided++
+                    ...(guidance && !guided++
                       ? {
                           content:
                             typeof message.content === "string"
-                              ? message.content + capabilityText
+                              ? message.content + guidance
                               : [
                                   ...message.content,
-                                  { type: "text", text: capabilityText },
+                                  { type: "text", text: guidance },
                                 ],
                         }
                       : {}),
-                    toolsAdded: (message.toolsAdded ?? []).filter(
-                      (tool) => !textOnly && isPreparationTool(tool),
-                    ),
-                    toolsRemoved: (message.toolsRemoved ?? []).filter(
-                      (tool) => !textOnly && isPreparationTool(tool),
-                    ),
+                    ...(filterTools
+                      ? {
+                          toolsAdded: (message.toolsAdded ?? []).filter(
+                            (tool) => !textOnly && isPreparationTool(tool),
+                          ),
+                          toolsRemoved: (message.toolsRemoved ?? []).filter(
+                            (tool) => !textOnly && isPreparationTool(tool),
+                          ),
+                        }
+                      : {}),
                   }
                 : message,
             ),
@@ -2360,6 +2409,7 @@ export class AssistantRuntime {
         calendar: calendarContext(params),
         skills: skillPrompt(context),
         localEligible: params.localEligible === true,
+        localReadOnly: params.localReadOnly === true,
         modelSupportsTools: params.model?.tools !== false,
       };
       const roleText = systemPrompt(customTools, promptOptions);

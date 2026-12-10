@@ -12,7 +12,9 @@ import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { settingsApi } from "@/lib/api";
 import { useOfoxAccount } from "@/hooks/useOfoxAccount";
+import { useLibraryPreload } from "@/hooks/useLibraryPreload";
 import { useSessionPreload } from "@/hooks/useSessionPreload";
+import { scheduleIdle } from "@/lib/scheduleIdle";
 import OfoxSettingsDialog from "./OfoxSettingsDialog";
 import { ToolsPanel } from "./ToolsPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -58,8 +60,8 @@ interface ConsolePageProps {
 
 /**
  * The signed-in window: the header with the 工具 / 会话 / 资源库 / 用量 / 助手
- * tabs over the open page. 工具 is always mounted; the others mount on their
- * first visit and stay mounted, hidden, so their state survives switching.
+ * tabs over the open page. 工具 is always mounted. The signed-in assistant
+ * also starts at idle, and opened pages stay mounted to retain their state.
  */
 export default function ConsolePage(props: ConsolePageProps) {
   const active = props.active ?? true;
@@ -139,6 +141,7 @@ function ConsoleShell({
 }: ShellProps) {
   const { t } = useTranslation();
   useSessionPreload(active);
+  useLibraryPreload(active);
   // One shell in both modes, so switching local ↔ signed-in keeps every
   // page mounted. The account query never fetches by itself, so local mode
   // loads nothing; only the signed-in pages are handed the account.
@@ -152,6 +155,18 @@ function ConsoleShell({
         onAction: () => onLoginRequested?.(),
       };
   const shell = useShell();
+  const assistantVisited = shell.visited.has("assistant");
+  const [assistantWarmed, setAssistantWarmed] = useState(false);
+  useEffect(() => {
+    if (!localSignedIn) {
+      setAssistantWarmed(false);
+      return;
+    }
+    if (!active || assistantVisited || assistantWarmed) return;
+    // Let the existing account boundary own the reads and event listeners.
+    // Opening the tab before idle uses that same workspace immediately.
+    return scheduleIdle(() => setAssistantWarmed(true));
+  }, [active, localSignedIn, assistantVisited, assistantWarmed]);
   // A narrow window keeps the top bar and the pages as they were; a wide
   // one has the sidebar and titled pages.
   const wide = shell.layout === "wide";
@@ -256,7 +271,7 @@ function ConsoleShell({
           </InteractionScope>
         </div>
       )}
-      {shell.visited.has("assistant") && (
+      {(assistantVisited || (localSignedIn && assistantWarmed)) && (
         <div
           {...panel("assistant")}
           // Beside the sidebar of a wide window the assistant fills the space.
@@ -265,6 +280,7 @@ function ConsoleShell({
           <InteractionScope active={shell.active === "assistant"}>
             <AccountAssistantPanel
               enabled={Boolean(localSignedIn)}
+              opened={assistantVisited}
               onLoginRequested={onLoginRequested}
             />
           </InteractionScope>

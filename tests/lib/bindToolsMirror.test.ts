@@ -71,6 +71,46 @@ describe("bindTools.mirrorBoundToolsToSettings", () => {
     expect(legacyReads).toBe(0);
   });
 
+  it("only retains Antigravity after its native binding succeeds", async () => {
+    const bind = vi.fn(async (request: Request) => {
+      const payload = (await request.json()) as { app: string };
+      expect(payload.app).toBe("agy");
+      return new HttpResponse("binding unavailable", { status: 500 });
+    });
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/ofox_bind_tool`, ({ request }) =>
+        bind(request),
+      ),
+      http.post(`${TAURI_ENDPOINT}/save_bound_tools`, () =>
+        HttpResponse.json(true),
+      ),
+    );
+    const { bindTools } = await import("@/lib/bindTools");
+    expect(await bindTools(["agy"])).toEqual([]);
+    expect(bind).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds Antigravity App independently of Antigravity CLI", async () => {
+    const bound: string[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/ofox_bind_tool`, async ({ request }) => {
+        const payload = (await request.json()) as { app: string };
+        bound.push(payload.app);
+        return HttpResponse.json(undefined);
+      }),
+      http.post(`${TAURI_ENDPOINT}/save_bound_tools`, () =>
+        HttpResponse.json(true),
+      ),
+    );
+    const { bindTools, readBoundTools } = await import("@/lib/bindTools");
+    expect(await bindTools(["agy", "antigravity-app"])).toEqual([
+      "agy",
+      "antigravity-app",
+    ]);
+    expect(bound).toEqual(["agy", "antigravity-app"]);
+    expect(readBoundTools()).toEqual(["agy", "antigravity-app"]);
+  });
+
   it("bindTools writes localStorage AND mirrors boundTools to settings", async () => {
     let savedPayload: Record<string, unknown> | null = null;
     let fullSettingsReads = 0;

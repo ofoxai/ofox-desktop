@@ -309,8 +309,8 @@ pub(crate) fn upgrade_plan(
     }
 }
 
-const OFOX_NPM_TOOLS: [&str; 7] = [
-    "claude", "codex", "gemini", "opencode", "openclaw", "dsh", "pi",
+const OFOX_NPM_TOOLS: [&str; 9] = [
+    "claude", "codex", "gemini", "opencode", "openclaw", "dsh", "pi", "kimi", "copilot",
 ];
 
 /// `npm ls -g --depth=0 --json` 里换版本后要装回来的全局包：除了 Node 自带的
@@ -372,13 +372,12 @@ pub(crate) fn global_packages(npm_ls_json: &str, except: &str) -> Vec<GlobalPack
     packages
 }
 
-/// 这台机器上装 `tool` 走不走 npm：macOS 上除了 Hermes 都走；Windows 上 Gemini、
-/// OpenCode、OpenClaw 走，Claude Code、Codex 只在国内区域走（见 `windows_install`）。
+/// Windows Claude and Codex use their native installers outside the mainland region.
 pub(crate) fn uses_npm(tool: &str, windows: bool, mainland: bool) -> bool {
     if super::tool_update::npm_package(tool).is_none() {
         return false;
     }
-    !windows || matches!(tool, "gemini" | "opencode" | "openclaw") || mainland
+    !windows || !matches!(tool, "claude" | "codex") || mainland
 }
 
 /// 范围里选中的那一段的下限和（排他）上限，安装器升级后据此确认版本够了。
@@ -923,5 +922,14 @@ mod tests {
         assert!(!uses_npm("claude", true, false));
         assert!(uses_npm("claude", true, true));
         assert!(uses_npm("gemini", true, false));
+        for tool in ["kimi", "copilot"] {
+            assert!(uses_npm(tool, false, false));
+            assert!(uses_npm(tool, true, false));
+            assert!(uses_npm(tool, true, true));
+        }
+        for tool in ["grok", "mcode", "omp"] {
+            assert!(!uses_npm(tool, false, false));
+            assert!(!uses_npm(tool, true, true));
+        }
     }
 }

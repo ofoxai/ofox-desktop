@@ -12,6 +12,7 @@ use tokio::process::Command;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const LOG_DRAIN_GRACE: Duration = Duration::from_secs(1);
 static BUSY: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
 pub(crate) const TOOL_BUSY: &str =
@@ -45,6 +46,8 @@ pub(crate) fn npm_package(tool: &str) -> Option<&'static str> {
         "openclaw" => Some("openclaw"),
         "dsh" => Some("@deepseek-ai/dsh"),
         "pi" => Some("@earendil-works/pi-coding-agent"),
+        "kimi" => Some("@moonshot-ai/kimi-code"),
+        "copilot" => Some("@github/copilot"),
         _ => None,
     }
 }
@@ -277,12 +280,41 @@ pub(crate) async fn probe_executable_in(
     let home = crate::config::get_home_dir();
     let mut command = Command::new(shell);
     command.args(["-l", "-i", "-c", &format!(
-        "printf '\\n__OFOX_BIN__%s\\n' \"$(command -v {tool})\"; printf '__OFOX_PATH__%s\\n' \"$PATH\""
+        r#"printf '\n__OFOX_BIN__%s\n' "$(command -v {tool})"; printf '__OFOX_PATH__%s\n' "$PATH""#
     )])
     // A new terminal starts in the home folder; fnm/mise would switch Node in a project folder.
     .current_dir(folder);
     let output = bounded_output(command).await?;
-    let (path, search_path) = shell_resolution(&output)?;
+    let resolution = shell_resolution(&output);
+    #[cfg(target_os = "macos")]
+    let resolution = match resolution {
+        Err(ProbeError::NotFound) if tool == "omp" => {
+            // The official installer leaves ~/.local/bin out of PATH on some shells.
+            let standalone = home.join(".local/bin/omp");
+            let metadata = match std::fs::metadata(&standalone) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ProbeError::NotFound);
+                }
+                Err(error) => return Err(format!("Could not inspect Oh My Pi: {error}").into()),
+            };
+            use std::os::unix::fs::PermissionsExt;
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return Err("Oh My Pi's default executable cannot be run".into());
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let search_path = text
+                .lines()
+                .find_map(|line| line.strip_prefix("__OFOX_PATH__"))
+                .ok_or("Could not read launch shell PATH")?;
+            Ok((
+                standalone.to_string_lossy().into_owned(),
+                search_path.to_owned(),
+            ))
+        }
+        other => other,
+    };
+    let (path, search_path) = resolution?;
     let path = PathBuf::from(path);
     if !candidate_exists(&path)? {
         return Err("Executable disappeared after the launch shell lookup".into());
@@ -918,6 +950,80 @@ fn kill_process_tree(pid: u32) {
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
+}
+
+/// Removal is verified by a fresh installation probe after the manager exits.
+/// A remaining log writer must not keep that probe from running.
+pub(crate) async fn run_removal_process<F: Fn(&str)>(
+    mut command: Command,
+    log: F,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(not(target_os = "windows"))]
+    let mut child = command
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    let mut child = {
+        use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let mut command = CommandWrap::from(command);
+        command
+            .wrap(KillOnDrop)
+            .wrap(CreationFlags(CREATE_NO_WINDOW))
+            .wrap(JobObject);
+        command.spawn().map_err(|e| e.to_string())?
+    };
+    #[cfg(unix)]
+    let _group = ProcessGroup(child.id().ok_or("Missing process ID")?);
+    #[cfg(not(target_os = "windows"))]
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    #[cfg(target_os = "windows")]
+    let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
+    let stdout = BufReader::new(stdout.ok_or("Missing stdout")?);
+    let stderr = BufReader::new(stderr.ok_or("Missing stderr")?);
+    let drain = async {
+        tokio::try_join!(forward_lines(stdout, &log), forward_lines(stderr, &log),).map(|_| ())
+    };
+    #[cfg(not(target_os = "windows"))]
+    let wait = child.wait();
+    // A Windows Job's wait includes descendants. The manager supplies the exit
+    // status, and closing the Job cleans up any descendants still in it.
+    #[cfg(target_os = "windows")]
+    let wait = child.inner_mut().wait();
+    tokio::pin!(drain, wait);
+    let (status, drained) = tokio::time::timeout(timeout, async {
+        tokio::select! {
+            status = &mut wait => status.map(|status| (status, false)).map_err(|e| e.to_string()),
+            output = &mut drain => {
+                output?;
+                wait.await.map(|status| (status, true)).map_err(|e| e.to_string())
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        "Uninstall timed out; check whether the program is still installed".to_string()
+    })??;
+    if !drained {
+        // A descendant can inherit the pipes after the manager has exited.
+        // Flush available output without letting it delay verification.
+        tokio::time::timeout(LOG_DRAIN_GRACE, drain)
+            .await
+            .unwrap_or(Ok(()))?;
+    }
+    Ok(status)
 }
 
 async fn forward_lines<R, F>(mut reader: BufReader<R>, log: &F) -> Result<(), String>

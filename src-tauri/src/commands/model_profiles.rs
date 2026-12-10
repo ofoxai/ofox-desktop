@@ -4,7 +4,6 @@ use crate::model_profiles::*;
 use crate::model_selection::{
     canonical_tool, ExpectedWrite, ProfileTarget, EXPECTED_WRITE, SELECTION_LOCK, TOOLS,
 };
-use crate::services::ofox_bind::status::BindingStatus;
 use crate::store::AppState;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -139,8 +138,9 @@ async fn preflight(auth: &OfoxAuthState, target: &ProfileTarget) -> Result<Optio
             Ok((!result.skipped.is_empty())
                 .then(|| format!("{} 个模型将按当前目录规则跳过。", result.skipped.len())))
         }
-        "pi" | "dsh" => {
-            let models = selections::catalog(auth, "openai").await?;
+        _ if BindableTool::native(tool.as_str()).is_some() => {
+            let models =
+                selections::catalog(auth, crate::native_tools::catalog_protocol(tool)).await?;
             for id in ids {
                 let model = models
                     .iter()
@@ -237,9 +237,7 @@ pub async fn model_profiles_preview(
             }
             Some("installed")
                 if !has_binding
-                    && snapshot.is_none_or(|snapshot| {
-                        snapshot.binding.status != BindingStatus::Configured
-                    }) =>
+                    && snapshot.is_none_or(|snapshot| !snapshot.binding.allows_model_edit()) =>
             {
                 item.status = PreviewStatus::Skipped;
                 item.reason = Some("modelProfiles.reasonNotBound".into());
@@ -249,7 +247,7 @@ pub async fn model_profiles_preview(
                     item.status = PreviewStatus::Skipped;
                     item.reason = Some("modelProfiles.reasonDesktopManaged".into());
                 }
-                Some(snapshot) if snapshot.binding.status != BindingStatus::Configured => {
+                Some(snapshot) if !snapshot.binding.allows_model_edit() => {
                     item.status = PreviewStatus::Blocked;
                     item.reason = Some("modelProfiles.reasonBinding".into());
                 }

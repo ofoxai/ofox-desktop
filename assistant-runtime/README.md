@@ -291,6 +291,16 @@ parameters the user stated. A video answers `queued` at once; the host asks the
 user to confirm its estimate first (not in full auto) and polls it after the
 run. An unknown outcome ends the run like any paid tool.
 
+Speech is an exception to catalog-only availability: the Host admits it only
+for an explicit current-user TTS request or the selected speech chip. Saved
+model/voice defaults, earlier replies, documents, speaker notes and Full Auto
+do not grant that permission. Explicit no-audio instructions override the
+chip. Tool schemas omit unrequested speech and the Host checks again before
+paid synthesis. Steering can only narrow the run's permission using the new
+stored user turn, without inheriting the previous chip. Ambiguous text requests
+can use the speech composer option; direct read-aloud and user-initiated media
+regeneration retain their separate native paths.
+
 With generation tools, MP3, WAV and MP4 attachments are named as references for
 `generate_video` without being read (without the tools they are `unsupported`),
 and while a generation chip is on (`hints`), a selected image reaches a model

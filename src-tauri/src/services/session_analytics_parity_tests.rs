@@ -203,7 +203,7 @@ fn activity_case<Tz: TimeZone>(case: &Value, tz: &Tz) -> Value {
         .enumerate()
         .map(|(n, timestamp)| NativeActivityEvent {
             session_key: id.into(),
-            event_key: format!("{id}:{n}"),
+            event_key: format!("{id}:{n}").into(),
             at_ms: at(timestamp.as_str().unwrap()),
             main: case["main"].as_bool().unwrap(),
             stream_key: id.into(),
@@ -401,7 +401,7 @@ fn native_parity_frozen_four_sources_match_magpie_and_all_consumers() {
             );
         }
         let input = projection_cache().read_on(&tx).unwrap();
-        let projections = listing_projections_on(&tx, &listing).unwrap().0;
+        let projections = listing_projections_on(&db, &tx, &listing).unwrap().0;
         tx.commit().unwrap();
         (input, projections)
     };

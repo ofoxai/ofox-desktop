@@ -48,6 +48,11 @@ pub(crate) fn install_script_with(
             "irm https://chatgpt.com/codex/install.ps1 | iex\n",
         )
         .to_string(),
+        "grok" => "irm https://x.ai/cli/install.ps1 | iex\n".to_string(),
+        "mcode" => "irm https://filecdn.minimax.chat/public/install.ps1 | iex\n".to_string(),
+        "omp" => {
+            "& ([scriptblock]::Create((irm https://omp.sh/install.ps1))) -Binary\n".to_string()
+        }
         "hermes" => concat!(
             "& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1)))",
             " -NonInteractive -SkipBrowser\n",
@@ -328,10 +333,21 @@ mod runner {
         emit_progress(app, tool, 2, "检查安装结果", None);
         // magpie's rule: the install worked when the CLI is there now,
         // whatever the installer's exit code says.
-        if find_tool(tool).is_some() {
+        let additional =
+            crate::commands::install_tool::ADDITIONAL_CLI_INSTALL_TOOLS.contains(&tool);
+        let ready = if additional {
+            finished.as_deref() == Some("0")
+                && crate::commands::install_tool::installed_cli_ready(tool).await
+        } else {
+            find_tool(tool).is_some()
+        };
+        if ready {
             return Ok(());
         }
-        Err(match (read_text(&error_file), finished) {
+        Err(match (read_text(&error_file), finished.as_deref()) {
+            (None, Some("0")) if additional => {
+                crate::commands::install_tool::CLI_VERSION_CHECK_FAILED.into()
+            }
             (Some(reason), _) => reason,
             (None, Some(code)) => format!("安装器已结束（退出码 {code}），但没有找到 {label}"),
             (None, None) => "安装窗口已关闭，安装没有完成".into(),
@@ -421,6 +437,22 @@ mod tests {
                     script.contains("--registry=https://registry.npmmirror.com"),
                     mainland
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn extra_cli_installers_use_their_vendor_routes_in_both_regions() {
+        for (tool, route) in [
+            ("grok", "https://x.ai/cli/install.ps1"),
+            ("mcode", "https://filecdn.minimax.chat/public/install.ps1"),
+            ("omp", "https://omp.sh/install.ps1"),
+            ("kimi", "npm.cmd install -g @moonshot-ai/kimi-code@latest"),
+            ("copilot", "npm.cmd install -g @github/copilot@latest"),
+        ] {
+            for mainland in [false, true] {
+                let script = install_script(tool, InstallHost { mainland, ..ABROAD }).unwrap();
+                assert!(script.contains(route), "{tool}: {script}");
             }
         }
     }

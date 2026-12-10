@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+mod antigravity_app;
 mod assistant;
 mod assistant_local;
 mod auth;
