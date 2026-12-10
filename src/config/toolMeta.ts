@@ -147,6 +147,15 @@ export const TOOL_META: Record<
     projectLinkLabel: "官网",
     cliBin: "agy",
   },
+  "antigravity-app": {
+    abbr: "AG",
+    label: "Antigravity App",
+    color: "bg-blue-700",
+    projectUrl: "https://antigravity.google/docs/",
+    projectLinkLabel: "官网",
+    downloadUrl: "https://antigravity.google/download",
+    launchKind: "desktopApp",
+  },
   workbuddy: {
     abbr: "WB",
     label: "WorkBuddy",
@@ -183,6 +192,7 @@ export const TOOL_ORDER = [
   "copilot",
   "claude-desktop",
   "agy",
+  "antigravity-app",
 ];
 
 /** Tool ids in `TOOL_ORDER`, deduplicated; unknown ids keep their order last. */

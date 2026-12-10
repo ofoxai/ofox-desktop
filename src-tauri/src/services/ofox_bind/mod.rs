@@ -906,6 +906,76 @@ pub(crate) async fn bind(
     bind_inner(db, tool, holder, api_key, None).await
 }
 
+/// Populate the managed model once. The catalog is read-only, and the
+/// locked settings writer rejects changes made while it was being fetched.
+pub(crate) async fn initialize_default_model(
+    db: &Database,
+    tool: Tool,
+    api_key: &str,
+    ofox_manager: &std::sync::Arc<tokio::sync::RwLock<crate::ofox_auth::OfoxAuthManager>>,
+) -> Result<(), String> {
+    use crate::commands::manage_tool::{read_model_from_settings, write_model_into_settings};
+    use crate::model_selection::{revision, ExpectedWrite, EXPECTED_WRITE};
+    use crate::services::model_fetch::{fetch_binding_catalog, preferred_binding_model};
+
+    let app = tool.app();
+    let target = tool.record_key();
+    let original_revision = revision(db, target)?;
+    let provider = db
+        .get_provider_by_id(tool.provider_id(), app.as_str())
+        .map_err(|_| "无法读取 Ofox 模型配置".to_string())?
+        .ok_or("未找到 Ofox 模型配置")?;
+    let previous = provider.settings_config;
+    let saved = read_model_from_settings(&app, &previous);
+    if !saved.trim().is_empty() || !display_model_or(tool, saved).trim().is_empty() {
+        return Ok(());
+    }
+    let access = ofox_manager
+        .read()
+        .await
+        .get_valid_access_token()
+        .await
+        .ok();
+    let catalog = fetch_binding_catalog(app.into(), access.as_deref()).await;
+    let selected = catalog
+        .as_ref()
+        .ok()
+        .and_then(|catalog| preferred_binding_model(app.into(), &catalog.models));
+    let model = match selected {
+        Some(model) => model.id.as_str(),
+        // Codex needs a model to start. Use a known Responses model only
+        // when the catalog cannot be reached.
+        None if tool == Tool::Codex && catalog.is_err() => "openai/gpt-6.2-sol",
+        None => {
+            return Err(catalog
+                .err()
+                .unwrap_or_else(|| "暂无兼容的 Ofox 对话模型".into()))
+        }
+    };
+    let mut updated = previous.clone();
+    write_model_into_settings(&app, &mut updated, model)?;
+    if tool == Tool::OpenCode {
+        let protocol = crate::model_compat::opencode_protocol_for_save(
+            selected.expect("only Codex has an offline model"),
+        )?;
+        let npm = if protocol == "responses" {
+            crate::opencode_config::OFOX_RESPONSES_NPM
+        } else {
+            crate::opencode_config::OFOX_CHAT_NPM
+        };
+        updated["models"][model]["provider"] = serde_json::json!({ "npm": npm });
+    }
+    EXPECTED_WRITE
+        .scope(
+            ExpectedWrite {
+                target: target.into(),
+                revision: original_revision,
+            },
+            persist_bound_settings(db, tool, api_key, &previous, &updated),
+        )
+        .await
+}
+
 pub(crate) async fn bind_existing(
     db: &Database,
     tool: Tool,

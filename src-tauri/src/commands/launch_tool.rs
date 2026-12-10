@@ -660,6 +660,9 @@ pub async fn launch_tool(app: AppHandle, tool_id: String) -> Result<(), String> 
     if tool_id == "agy" {
         return launch_antigravity_cli(&app).await;
     }
+    if tool_id == "antigravity-app" {
+        return super::antigravity_app::launch(&app).await;
+    }
     if tool_id == "claude-desktop" {
         return launch_claude_desktop().await;
     }

@@ -275,49 +275,21 @@ pub async fn bind_tool_to_ofox_internal(
     model_selections: Option<Vec<crate::workbuddy_config::WorkBuddyModelSelection>>,
 ) -> Result<(), String> {
     if let Some(tool) = crate::app_config::BindableTool::native(app) {
+        if tool == crate::app_config::BindableTool::AntigravityApp {
+            super::antigravity_app::supported_target().await?;
+        }
         let access = ofox_manager
             .read()
             .await
             .get_valid_access_token()
             .await
             .ok();
-        let catalog = crate::services::model_fetch::fetch_ofox_catalog(
-            crate::native_tools::catalog_protocol(tool),
-            access.as_deref(),
-            false,
-        )
-        .await?;
-        let model = catalog
-            .models
-            .iter()
-            .filter(|m| crate::native_tools::model_api(tool, m).is_ok())
-            .filter(|m| {
-                m.pricing_prompt
-                    .as_deref()
-                    .and_then(|p| p.parse::<f64>().ok())
-                    .is_some_and(|p| p > 0.0)
-            })
-            .min_by(|a, b| {
-                a.pricing_prompt
-                    .as_deref()
-                    .and_then(|p| p.parse::<f64>().ok())
-                    .unwrap_or(f64::MAX)
-                    .total_cmp(
-                        &b.pricing_prompt
-                            .as_deref()
-                            .and_then(|p| p.parse::<f64>().ok())
-                            .unwrap_or(f64::MAX),
-                    )
-            })
-            .or_else(|| {
-                catalog
-                    .models
-                    .iter()
-                    .find(|m| crate::native_tools::model_api(tool, m).is_ok())
-            })
+        let catalog =
+            crate::services::model_fetch::fetch_binding_catalog(tool, access.as_deref()).await?;
+        let model = crate::services::model_fetch::preferred_binding_model(tool, &catalog.models)
             .ok_or_else(|| {
                 format!(
-                    "No compatible OFox model is available for {}",
+                    "No compatible OFox conversation model is available for {}",
                     tool.as_str()
                 )
             })?;
@@ -333,6 +305,16 @@ pub async fn bind_tool_to_ofox_internal(
         let token = acquire_bind_token(tool.app().into(), ofox_manager).await?;
         crate::services::ofox_bind::prefetch_model_catalog(tool).await;
         crate::services::ofox_bind::bind(db, tool, holder, &token).await?;
+        if let Err(error) =
+            crate::services::ofox_bind::initialize_default_model(db, tool, &token, ofox_manager)
+                .await
+        {
+            log::warn!(
+                "Could not set the initial model for {}: {}",
+                tool.app().as_str(),
+                crate::redact::scrub_error(error)
+            );
+        }
         // 只有走 fetch_or_create_api_key 才有元数据；没有时内部直接 noop。
         crate::ofox_api_keys::mark_key_used(tool.app());
         return Ok(());

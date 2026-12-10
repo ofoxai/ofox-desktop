@@ -248,6 +248,43 @@ it.each(["notInstalled", "unknown"] as const)(
   },
 );
 
+it("offers reinstall without assistant troubleshooting when OpenClaw is absent", async () => {
+  const input = props();
+  const onAssistant = vi.fn();
+  const tool = {
+    ...input.tool,
+    id: "openclaw",
+    label: "OpenClaw",
+    installationStatus: "notInstalled" as const,
+  };
+  const { rerender } = render(
+    <BoundToolRow {...input} tool={tool} onAssistant={onAssistant} />,
+  );
+  expect(
+    screen.queryByRole("button", { name: zh.assistant.local.toolEntry }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: zh.toolLifecycle.reinstall }),
+  );
+  expect(input.onAction).toHaveBeenCalledWith("install", expect.anything());
+
+  rerender(
+    <BoundToolRow
+      {...input}
+      tool={{
+        ...tool,
+        installationStatus: "installed",
+        installationError: "Could not start OpenClaw",
+      }}
+      onAssistant={onAssistant}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: zh.assistant.local.toolEntry }),
+  );
+  expect(onAssistant).toHaveBeenCalledOnce();
+});
+
 function inList(row: React.ReactElement) {
   return render(<ListCard className={TOOL_LIST_GRID}>{row}</ListCard>);
 }

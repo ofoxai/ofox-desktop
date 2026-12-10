@@ -110,7 +110,7 @@ export const INSTALL_CATALOG: readonly InstallCatalogEntry[] = [
     officialUrl: TOOL_META[toolId].downloadUrl ?? TOOL_META[toolId].projectUrl,
     downloadOnly: TOOL_META[toolId].launchKind === "desktopApp",
     ...CORE_INSTALL_COMMANDS[toolId],
-    platformVerified: toolId !== "agy",
+    platformVerified: !["agy", "antigravity-app"].includes(toolId),
   })),
   {
     toolId: "cline",

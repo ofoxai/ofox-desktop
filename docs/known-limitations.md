@@ -211,9 +211,11 @@ simple answer before the last automatic-promotion correction. See the
 Task checklists are model-reported presentation. The shared plan tool and prompt
 guidance make multi-stage planning available without local configuration. The
 generic execution gate now requires a plan before multiple tool operations; a
-model may still omit one for purely textual work or leave it incomplete. The UI
-preserves those reported
-states rather than inferring success from tool returns or run completion.
+model may still omit one for purely textual work. While it has an open checklist,
+each normal model request reminds it to report changed steps before answering.
+If it omits the final update, a completed reply shows the confirmed count and
+labels the remaining steps as unconfirmed. The checklist keeps the last reported
+states.
 Historical summaries require new optional message metadata; older messages are
 not reconstructed into invented plans, and interrupted runs without an observed
 end time have no computed duration. Routine local operation records are live-only.
@@ -499,6 +501,7 @@ The following entries retain the specific review observations. Some contain seve
 - One macOS release launch remained blank after a long wait for the system Keychain authorization. The native window existed, and WebKit logged a content-process launch failure; quitting through the application menu and relaunching restored the interface. This recovery does not establish a root-cause fix. System authorization was handled by the user. Subsequent window acceptance is recorded separately from this observed startup limitation.
 - Development-preview screenshots use synthetic accounts and session fixtures; they do not establish live backend compatibility. Final native macOS screenshots, window placement and installation are recorded separately.
 - No live uninstall or intentional damage to real settings is part of acceptance. Sandbox tests cover those destructive paths.
+- The inherited-output uninstall regression uses a temporary command shim. The reported OpenClaw Windows stall and the Windows Job Object cleanup require native verification.
 - Real-agent configuration compatibility is version-specific. The optional Codex strict-config probe is recorded by the Rust runner; other unavailable agent probes are not claimed passed.
 - A prior manual probe left an empty app shell in system Trash. It is outside the source delivery and is not removed by these tests.
 
@@ -2340,7 +2343,7 @@ app-config directory override is configured separately from the test home.
 
 - Grok Build, MiniMax Code, Kimi Code, Oh My Pi, Copilot CLI, Claude Desktop 3P and Antigravity CLI await user acceptance on native macOS and Windows. This preview adds configuration and launch support. Session and usage readers for the seven additions are still unavailable. Library MCP and Skills retain their native adapter list. Local usage filters follow the reported reader capabilities, with the existing nine readers available when capabilities are missing.
 - Native project, profile, administrator and launch overrides can take precedence over a new default. Legacy Kimi and current Kimi Code share the same binary name, so a configured directory override or existing legacy profile guides resolution. MiniMax CLI profiles selected only through a launch flag continue to use that flag's profile.
-- Claude Desktop initially exposes compatible Claude models in 3P mode. The saved Antigravity binding applies to `agy` launched from its bound row in OFox. Antigravity App, IDE and CLI sessions started outside OFox keep their own configuration.
+- Claude Desktop initially exposes compatible Claude models in 3P mode. The Antigravity CLI and Antigravity App bindings apply when launched from their respective OFox rows. Antigravity App needs version 2.15.0 or later and a full restart to apply a model change. The model route and credentials were verified against a local endpoint on macOS App 2.36.0. Windows discovery and native launch are implemented, with native Windows acceptance pending. The standalone Antigravity IDE keeps its own configuration.
 - The installed macOS candidate bound `agy` 1.5.24 from Tools, saved a different model, and kept the binding and selection after reopening OFox. Both launches passed the active regional endpoint and the same OFox key to the process. An isolated replay of each saved profile against a loopback Gemini endpoint used its selected model and fixture credential. Live inference and Windows execution remain unverified.
 
 The Add Tools dialog offers one-click installation of Grok Build, MiniMax Code,
@@ -2351,11 +2354,21 @@ version before treating an installation as ready to bind. The macOS Oh My Pi
 probe and launcher also find the vendor's default binary outside the shell PATH.
 Claude Desktop and Antigravity retain their upstream installation paths.
 
+Add Tools can reuse local detection for up to 30 seconds. An install handled
+by OFox invalidates that inventory. An installation changed outside OFox can
+take until the next scan to appear. Initial model choices are checked against
+the regional catalogs and adapter rules. Availability through live inference
+depends on the current account and upstream route.
+
 Claude Desktop 3P can seal its gateway credential after startup. Ofox can
 identify the storage format but cannot verify the enclosed credential or infer
 which key paid for an inference. When the rest of the managed profile matches,
 the app remains launchable and model edits preserve the credential. Key changes,
-region reconciliation, recovery and unbinding require evidence of ownership.
+region reconciliation and recovery still require a verified credential. On
+explicit unbind, Ofox can remove a sealed value from its own profile if the
+binding record, gateway fields and registry entry match. It preserves local
+model edits when removing the binding. Edited gateway fields, unrecognized
+credentials and symlinked profile locations need review in Claude Desktop.
 On Windows, the Claude Desktop probe checks the Start app and the standard
 versioned EXE directory. An installation outside those sources may be missed.
 The Windows PowerShell and AppData regression fixtures do not certify a

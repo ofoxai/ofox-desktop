@@ -730,17 +730,36 @@ pub(super) fn unbind(
     dry_run: bool,
 ) -> Result<UnbindReport, String> {
     let _io = crate::config_io::lock();
-    if tool == "claude-desktop" {
-        for file in record.files.iter().filter(|file| file.secret) {
-            let live = read(&file.path)?;
-            super::extra::require_claude_credential(file, &parse(live.as_deref(), file.format)?)?;
-        }
-    }
+    let claude_sources = (tool == "claude-desktop")
+        .then(|| {
+            record
+                .files
+                .iter()
+                .map(|file| read(&file.path))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let claude_plan = claude_sources
+        .as_ref()
+        .map(|sources| super::extra::claude_unbind_record(record, sources))
+        .transpose()?;
+    let (record, sealed_profile) = claude_plan
+        .as_ref()
+        .map_or((record, None), |(adjusted, sealed_profile)| {
+            (adjusted, *sealed_profile)
+        });
     let mut report = UnbindReport::new(tool, dry_run);
     let mut txn = FileTxn::new();
     let result = (|| {
-        for file in &record.files {
-            let Some(text) = read(&file.path)? else {
+        for (index, file) in record.files.iter().enumerate() {
+            let live = read(&file.path)?;
+            if claude_sources
+                .as_ref()
+                .is_some_and(|sources| sources[index] != live)
+            {
+                return Err("Claude Desktop 配置在解绑期间已改变，请刷新后重试".into());
+            }
+            let Some(text) = live else {
                 report.warn(
                     "configAlreadyMissing",
                     Some(file.path.display().to_string()),
@@ -748,9 +767,6 @@ pub(super) fn unbind(
                 continue;
             };
             let before = parse(Some(&text), file.format)?;
-            if tool == "claude-desktop" {
-                super::extra::require_claude_credential(file, &before)?;
-            }
             let mut after = before.clone();
             let mut kept_owned_field = false;
             for owned in &file.owned {
@@ -802,7 +818,8 @@ pub(super) fn unbind(
             };
             let content = if exact {
                 file.original.clone()
-            } else if !extended
+            } else if (!extended
+                || (sealed_profile == Some(index) && serde_json::from_str::<Value>(&text).is_ok()))
                 && after.as_object().is_some_and(|v| v.is_empty())
                 && file.original.is_none()
             {

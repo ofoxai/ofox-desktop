@@ -35,6 +35,7 @@ interface ToolLogo {
 export const TOOL_LOGOS: Record<string, ToolLogo> = {
   "ofox-assistant": { src: ofox, label: "Ofox" },
   agy: { src: antigravity, label: "Antigravity CLI" },
+  "antigravity-app": { src: antigravity, label: "Antigravity App" },
   grok: { src: grok, label: "Grok Build", darkTreatment: "white" },
   mcode: { src: mcode, label: "MiniMax Code" },
   kimi: { src: kimi, label: "Kimi Code" },

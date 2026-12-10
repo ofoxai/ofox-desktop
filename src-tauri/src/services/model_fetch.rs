@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 
+use crate::app_config::BindableTool;
+
 /// 获取到的模型信息
 ///
 /// `pricing_prompt` 是上游 `pricing.prompt`（per-token 输入价，字符串如
-/// "0.000001"；免费模型为 "0"）。前端按数值排序挑「最便宜但不免费」的
-/// 默认 model，所以 Rust 端不在这里做数值解析，原样透传——上游若改成对象
-/// 形态或加单位也不会让我们出错。
+/// "0.000001"；免费模型为 "0"）。保留目录的原始精度。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedModel {
@@ -23,6 +23,8 @@ pub struct FetchedModel {
     pub name: Option<String>,
     pub owned_by: Option<String>,
     pub pricing_prompt: Option<String>,
+    pub created_at: Option<u64>,
+    pub is_deprecated: Option<bool>,
     /// 上游 `supported_endpoints`——形如 `["/v1/chat/completions", "/v1/responses"]`。
     /// 前端按需过滤（例如 Codex 只能选带 `/v1/responses` 的模型）。上游未返
     /// 该字段（老 catalog / gemini 端点）时为 `None`；调用方按"未知则不过滤"
@@ -47,11 +49,38 @@ struct ModelEntry {
     owned_by: Option<String>,
     pricing: Option<ModelPricing>,
     #[serde(default)]
+    created: Option<serde_json::Value>,
+    #[serde(default)]
+    created_at: Option<serde_json::Value>,
+    #[serde(default)]
+    is_deprecated: Option<bool>,
+    #[serde(default)]
     supported_endpoints: Option<Vec<String>>,
     #[serde(default)]
     supported_parameters: Option<Vec<String>>,
     #[serde(default)]
     architecture: Option<ModelArchitecture>,
+}
+
+impl From<ModelEntry> for FetchedModel {
+    fn from(model: ModelEntry) -> Self {
+        Self {
+            id: model.id,
+            name: model.name,
+            owned_by: model.owned_by,
+            pricing_prompt: model.pricing.and_then(|price| price.prompt),
+            created_at: catalog_timestamp(model.created.as_ref())
+                .or_else(|| catalog_timestamp(model.created_at.as_ref())),
+            is_deprecated: model.is_deprecated,
+            supported_endpoints: model.supported_endpoints,
+            supported_parameters: model.supported_parameters,
+            input_modalities: model
+                .architecture
+                .as_ref()
+                .and_then(|a| a.input_modalities.clone()),
+            output_modalities: model.architecture.and_then(|a| a.output_modalities),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +99,18 @@ struct ModelPricing {
     prompt: Option<String>,
 }
 
+fn catalog_timestamp(value: Option<&serde_json::Value>) -> Option<u64> {
+    let value = value?;
+    value.as_u64().or_else(|| {
+        let text = value.as_str()?;
+        text.parse().ok().or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .ok()
+                .and_then(|date| u64::try_from(date.timestamp()).ok())
+        })
+    })
+}
+
 /// Gemini 原生的 models 响应格式
 #[derive(Debug, Deserialize)]
 struct GeminiModelsResponse {
@@ -84,6 +125,16 @@ struct GeminiModelEntry {
     owned_by: Option<String>,
     #[serde(default)]
     pricing: Option<ModelPricing>,
+    #[serde(default)]
+    created: Option<serde_json::Value>,
+    #[serde(default, alias = "created_at")]
+    created_at: Option<serde_json::Value>,
+    #[serde(default)]
+    is_deprecated: Option<bool>,
+    #[serde(default)]
+    supported_parameters: Option<Vec<String>>,
+    #[serde(default)]
+    architecture: Option<ModelArchitecture>,
     /// Gemini catalog 端点当前不返 supported_endpoints，保留字段以便未来
     /// 上游对齐；serde(default) 让缺字段时安静降级为 None。
     #[serde(default, rename = "supportedEndpoints")]
@@ -138,6 +189,8 @@ pub fn seed_ofox_anthropic_model_ids(ids: &[&str]) {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: None,
             supported_parameters: None,
             input_modalities: None,
@@ -185,10 +238,157 @@ fn is_chat_model(id: &str) -> bool {
         || lower.contains("dall-e")
         || lower.contains("whisper")
         || lower.contains("moderation")
+        || [
+            "seedance",
+            "seedream",
+            "nano-banana",
+            "imagen-",
+            "veo-",
+            "hailuo",
+            "happyhorse",
+            "mai-image",
+        ]
+        .iter()
+        .any(|family| lower.contains(family))
     {
         return false;
     }
     true
+}
+
+fn is_conversation_model(model: &FetchedModel) -> bool {
+    !model.id.is_empty()
+        && is_chat_model(&model.id)
+        && model
+            .output_modalities
+            .as_ref()
+            .is_none_or(|outputs| outputs.iter().any(|output| output == "text"))
+        && model.supported_endpoints.as_ref().is_none_or(|endpoints| {
+            endpoints.iter().any(|endpoint| {
+                matches!(
+                    endpoint.as_str(),
+                    "/v1/chat/completions"
+                        | "/v1/responses"
+                        | "/anthropic/v1/messages"
+                        | "/gemini/v1beta/models"
+                )
+            })
+        })
+}
+
+/// Use the native protocol catalog as the authority for available models.
+/// Its entries can lack release dates and capabilities present in the public catalog.
+pub(crate) async fn fetch_binding_catalog(
+    tool: BindableTool,
+    access_token: Option<&str>,
+) -> Result<OfoxCatalog, String> {
+    let apex = crate::ofox_apex::current_apex();
+    let protocol = crate::model_compat::tool_protocol(tool);
+    let base = crate::ofox_apex::models_catalog_base_for(apex).ok_or("Unknown OFox region")?;
+    if protocol == "openai" {
+        return fetch_catalog_from(protocol, format!("{base}/v1/models"), access_token, false)
+            .await;
+    }
+    let path = if protocol == "gemini" {
+        "/gemini/v1beta/models"
+    } else {
+        "/anthropic/v1/models"
+    };
+    let (native, public) = tokio::join!(
+        fetch_catalog_from(protocol, format!("{base}{path}"), access_token, false),
+        public_openai_catalog_at(apex),
+    );
+    let mut native = native?;
+    if let Ok(public) = public {
+        enrich_native_catalog(&mut native.models, &public.models);
+    }
+    Ok(native)
+}
+
+fn enrich_native_catalog(native: &mut [FetchedModel], public: &[FetchedModel]) {
+    for model in native {
+        let Some(metadata) = public.iter().find(|row| {
+            row.id == model.id || row.id.split_once('/').is_some_and(|(_, id)| id == model.id)
+        }) else {
+            continue;
+        };
+        model.created_at = model.created_at.or(metadata.created_at);
+        model.is_deprecated = model.is_deprecated.or(metadata.is_deprecated);
+        if model.output_modalities.is_none() {
+            model.output_modalities = metadata.output_modalities.clone();
+        }
+        if model.supported_parameters.is_none() {
+            model.supported_parameters = metadata.supported_parameters.clone();
+        }
+    }
+}
+
+pub(crate) fn preferred_binding_model(
+    tool: BindableTool,
+    models: &[FetchedModel],
+) -> Option<&FetchedModel> {
+    use BindableTool::*;
+    let preferred_vendor = match tool {
+        Claude | ClaudeDesktop => Some("anthropic/"),
+        Codex | Copilot => Some("openai/"),
+        Gemini | Agy | AntigravityApp => Some("google/"),
+        Dsh => Some("deepseek/"),
+        Grok => Some("x-ai/"),
+        Mcode => Some("minimax/"),
+        Kimi => Some("moonshotai/"),
+        _ => None,
+    };
+    let openai = crate::model_compat::tool_protocol(tool) == "openai";
+    let native_family = match tool {
+        Claude | ClaudeDesktop => Some("claude-"),
+        Gemini | Agy | AntigravityApp => Some("gemini-"),
+        _ => None,
+    };
+    let preferred = |m: &FetchedModel| {
+        preferred_vendor.is_some_and(|vendor| m.id.starts_with(vendor))
+            || native_family.is_some_and(|prefix| m.id.starts_with(prefix))
+    };
+    let price = |m: &FetchedModel| {
+        m.pricing_prompt
+            .as_deref()
+            .and_then(|price| price.parse::<f64>().ok())
+            .filter(|price| price.is_finite() && *price >= 0.0)
+            .unwrap_or(f64::INFINITY)
+    };
+    models
+        .iter()
+        .filter(|model| {
+            if !is_conversation_model(model)
+                || model.is_deprecated == Some(true)
+                || crate::model_compat::protocols_for(tool, model).is_err()
+            {
+                return false;
+            }
+            // The generic catalog lists non-agent routes and requires complete
+            // text and tool-call metadata. Native Anthropic/Gemini can be sparse.
+            let supports_tools = model.supported_parameters.as_ref().map(|parameters| {
+                parameters
+                    .iter()
+                    .any(|p| matches!(p.as_str(), "tools" | "tool_choice"))
+            });
+            if openai {
+                model.output_modalities.is_some()
+                    && model.supported_endpoints.is_some()
+                    && supports_tools == Some(true)
+            } else {
+                supports_tools != Some(false)
+                    && preferred(model)
+                    && (tool != ClaudeDesktop
+                        || crate::native_tools::model_api(tool, model).is_ok())
+            }
+        })
+        .min_by(|a, b| {
+            preferred(b)
+                .cmp(&preferred(a))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| price(a).total_cmp(&price(b)))
+                .then_with(|| a.id.cmp(&b.id))
+        })
 }
 
 /// Ofox 各协议的模型列表端点。base 锁定到
@@ -357,20 +557,8 @@ async fn fetch_ofox_models_uncached(
                 .data
                 .ok_or_else(|| "模型目录响应缺少模型列表".to_string())?
                 .into_iter()
-                .filter(|m| is_chat_model(&m.id))
-                .map(|m| FetchedModel {
-                    id: m.id,
-                    name: m.name,
-                    owned_by: m.owned_by,
-                    pricing_prompt: m.pricing.and_then(|p| p.prompt),
-                    supported_endpoints: m.supported_endpoints,
-                    supported_parameters: m.supported_parameters,
-                    input_modalities: m
-                        .architecture
-                        .as_ref()
-                        .and_then(|a| a.input_modalities.clone()),
-                    output_modalities: m.architecture.and_then(|a| a.output_modalities),
-                })
+                .map(FetchedModel::from)
+                .filter(is_conversation_model)
                 .collect();
 
             models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -400,13 +588,19 @@ async fn fetch_ofox_models_uncached(
                         name: None,
                         owned_by: m.owned_by,
                         pricing_prompt: m.pricing.and_then(|p| p.prompt),
+                        created_at: catalog_timestamp(m.created.as_ref())
+                            .or_else(|| catalog_timestamp(m.created_at.as_ref())),
+                        is_deprecated: m.is_deprecated,
                         supported_endpoints: m.supported_endpoints,
-                        supported_parameters: None,
-                        input_modalities: None,
-                        output_modalities: None,
+                        supported_parameters: m.supported_parameters,
+                        input_modalities: m
+                            .architecture
+                            .as_ref()
+                            .and_then(|a| a.input_modalities.clone()),
+                        output_modalities: m.architecture.and_then(|a| a.output_modalities),
                     }
                 })
-                .filter(|m| is_chat_model(&m.id))
+                .filter(is_conversation_model)
                 .collect();
 
             models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -454,19 +648,7 @@ pub async fn fetch_models(
         .data
         .unwrap_or_default()
         .into_iter()
-        .map(|m| FetchedModel {
-            id: m.id,
-            name: m.name,
-            owned_by: m.owned_by,
-            pricing_prompt: m.pricing.and_then(|p| p.prompt),
-            supported_endpoints: m.supported_endpoints,
-            supported_parameters: m.supported_parameters,
-            input_modalities: m
-                .architecture
-                .as_ref()
-                .and_then(|a| a.input_modalities.clone()),
-            output_modalities: m.architecture.and_then(|a| a.output_modalities),
-        })
+        .map(FetchedModel::from)
         .collect();
 
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -516,11 +698,143 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: None,
             supported_parameters: None,
             input_modalities: None,
             output_modalities: None,
         }
+    }
+
+    fn conversation(id: &str, released: u64, endpoints: &[&str]) -> FetchedModel {
+        let mut model = sample_model(id);
+        model.created_at = Some(released);
+        model.supported_endpoints = Some(
+            endpoints
+                .iter()
+                .map(|endpoint| (*endpoint).into())
+                .collect(),
+        );
+        model.supported_parameters = Some(vec!["tools".into()]);
+        model.input_modalities = Some(vec!["text".into(), "image".into()]);
+        model.output_modalities = Some(vec!["text".into()]);
+        model
+    }
+
+    #[test]
+    fn defaults_follow_each_agents_protocol_and_model_family() {
+        use BindableTool::*;
+        let chat = "/v1/chat/completions";
+        let responses = "/v1/responses";
+        let messages = "/anthropic/v1/messages";
+        let gemini = "/gemini/v1beta/models";
+        let catalog = [
+            conversation("qwen/qwen-flash", 100, &[chat]),
+            conversation("openai/gpt-6.2-sol", 400, &[chat, responses]),
+            conversation("openai/next-responses", 450, &[responses]),
+            conversation("x-ai/grok-4.7", 300, &[chat, responses]),
+            conversation("deepseek/deepseek-v4.1-flash-1017", 350, &[chat]),
+            conversation("moonshotai/kimi-k3.1-pro", 360, &[chat]),
+            conversation("minimax/minimax-m4", 500, &[chat, responses]),
+            conversation("anthropic/claude-haiku-5.5", 350, &[messages]),
+            conversation("anthropic/claude-fable-5.2", 410, &[messages]),
+            conversation("google/gemini-4-hydrogen", 420, &[gemini]),
+        ];
+        for (tool, expected) in [
+            (Claude, "anthropic/claude-fable-5.2"),
+            (ClaudeDesktop, "anthropic/claude-haiku-5.5"),
+            (Codex, "openai/next-responses"),
+            (Copilot, "openai/gpt-6.2-sol"),
+            (Gemini, "google/gemini-4-hydrogen"),
+            (Agy, "google/gemini-4-hydrogen"),
+            (AntigravityApp, "google/gemini-4-hydrogen"),
+            (Grok, "x-ai/grok-4.7"),
+            (Dsh, "deepseek/deepseek-v4.1-flash-1017"),
+            (Kimi, "moonshotai/kimi-k3.1-pro"),
+            (Mcode, "minimax/minimax-m4"),
+            (OpenCode, "minimax/minimax-m4"),
+            (OpenClaw, "minimax/minimax-m4"),
+            (Hermes, "minimax/minimax-m4"),
+            (WorkBuddy, "minimax/minimax-m4"),
+            (Pi, "minimax/minimax-m4"),
+            (Omp, "minimax/minimax-m4"),
+        ] {
+            assert_eq!(
+                preferred_binding_model(tool, &catalog).unwrap().id,
+                expected,
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn latest_does_not_rank_media_transcription_or_deprecated_models() {
+        let chat = "/v1/chat/completions";
+        let valid = conversation("z-ai/glm-5.4", 1, &[chat]);
+        let mut image = conversation("vendor/illustrator", 3, &[chat]);
+        image.output_modalities = Some(vec!["image".into()]);
+        let mut video = conversation("vendor/movie", 4, &["/v1/videos"]);
+        video.output_modalities = Some(vec!["video".into()]);
+        let transcription = conversation("vendor/scribe", 5, &["/v1/audio/transcriptions"]);
+        let mut retired = conversation("vendor/retired", 6, &[chat]);
+        retired.is_deprecated = Some(true);
+        let mut no_tools = conversation("vendor/plain-text", 7, &[chat]);
+        no_tools.supported_parameters = Some(vec![]);
+        assert!(!is_conversation_model(&image));
+        assert!(!is_conversation_model(&video));
+        assert!(!is_conversation_model(&transcription));
+        assert_eq!(
+            preferred_binding_model(
+                BindableTool::OpenClaw,
+                &[image, video, transcription, retired, no_tools, valid]
+            )
+            .unwrap()
+            .id,
+            "z-ai/glm-5.4"
+        );
+    }
+
+    #[test]
+    fn native_anthropic_dates_rank_new_models_without_the_public_catalog() {
+        let catalog: ModelsResponse = serde_json::from_str(r#"{"data":[
+            {"id":"anthropic/claude-haiku-old","created_at":"2026-09-01T00:00:00Z","pricing":{"prompt":"0.000001"}},
+            {"id":"anthropic/claude-sonnet-new","created_at":"2026-12-01T00:00:00Z","pricing":{"prompt":"0.000008"}}
+        ]}"#).unwrap();
+        let models: Vec<FetchedModel> = catalog
+            .data
+            .unwrap()
+            .into_iter()
+            .map(FetchedModel::from)
+            .collect();
+        assert_eq!(
+            preferred_binding_model(BindableTool::Claude, &models)
+                .unwrap()
+                .id,
+            "anthropic/claude-sonnet-new"
+        );
+    }
+
+    #[test]
+    fn sparse_gemini_catalog_inherits_release_order_without_changing_native_endpoints() {
+        let gemini = "/gemini/v1beta/models";
+        let mut native = [
+            conversation("google/gemini-4-argon", 1, &[gemini]),
+            conversation("gemini-4-hydrogen", 1, &[gemini]),
+        ];
+        for model in &mut native {
+            model.created_at = None;
+            model.output_modalities = None;
+            model.supported_parameters = None;
+        }
+        let public = [
+            conversation("google/gemini-4-argon", 10, &["/v1/chat/completions"]),
+            conversation("google/gemini-4-hydrogen", 20, &["/v1/chat/completions"]),
+        ];
+        enrich_native_catalog(&mut native, &public);
+        let selected = preferred_binding_model(BindableTool::Agy, &native).unwrap();
+        assert_eq!(selected.id, "gemini-4-hydrogen");
+        assert_eq!(selected.supported_endpoints.as_deref().unwrap(), [gemini]);
     }
 
     #[test]

@@ -15,6 +15,11 @@ const COPILOT_MODEL: &str = "default";
 const CLAUDE_PROFILE: &str = "7f8ab401-1b57-4e39-a81a-20e8bac01979";
 const CLAUDE_CONFIG: &str = "claude_desktop_config.json";
 const CLAUDE_KEY: &str = "inferenceGatewayApiKey";
+const CLAUDE_ROUTE_FIELDS: [&str; 3] = [
+    "inferenceProvider",
+    "inferenceGatewayBaseUrl",
+    "inferenceGatewayAuthScheme",
+];
 const CLAUDE_UNVERIFIED: &str = "claude_desktop_credential_unverified";
 pub(super) const AGY_MODEL_KEY: &str = "ofox-gemini";
 const AGY_LABEL_PREFIX: &str = "OFox · ";
@@ -64,7 +69,16 @@ pub(super) fn set_claude_model(record: &Record, model_id: &str) -> Result<Record
 }
 type Change = (Vec<String>, Option<Value>, bool);
 
-pub(super) const TOOLS: [BindableTool; 7] = [Grok, Mcode, Kimi, Omp, Copilot, ClaudeDesktop, Agy];
+pub(super) const TOOLS: [BindableTool; 8] = [
+    Grok,
+    Mcode,
+    Kimi,
+    Omp,
+    Copilot,
+    ClaudeDesktop,
+    Agy,
+    AntigravityApp,
+];
 
 pub(super) fn is_extended(tool: &str) -> bool {
     TOOLS.iter().any(|candidate| candidate.as_str() == tool)
@@ -115,6 +129,7 @@ pub(super) fn directory(tool: BindableTool) -> Result<PathBuf, String> {
         Agy => crate::config::get_app_config_dir()
             .join("agy")
             .join("bound"),
+        AntigravityApp => crate::config::get_app_config_dir().join("antigravity-app"),
         _ => return Err("Unsupported agent directory".into()),
     };
     Ok(dir)
@@ -202,6 +217,7 @@ pub(super) fn primary_path(tool: BindableTool, dir: &Path) -> Result<PathBuf, St
             .join("configLibrary")
             .join(format!("{CLAUDE_PROFILE}.json")),
         Agy => dir.join("antigravity-cli").join("settings.json"),
+        AntigravityApp => dir.join("binding.json"),
         _ => return Err("Unsupported agent configuration".into()),
     })
 }
@@ -227,6 +243,14 @@ fn file(
     }
     // An existing OFox identifier without a record belongs to another writer.
     if saved.is_none() {
+        let is_claude_profile = changes.iter().any(|(key, _, _)| key == &[CLAUDE_KEY]);
+        if is_claude_profile {
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) if meta.is_file() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("Cannot safely read the Claude Desktop OFox profile".into()),
+            }
+        }
         let text = read(&target)?;
         let object = parse(text.as_deref(), format)?;
         for (key, _, _) in &changes {
@@ -238,7 +262,10 @@ fn file(
                 }
                 parent = child;
             }
-            if (key.as_slice() == AGY_MODEL_PATH
+            let protected_claude_field = is_claude_profile
+                && (key == &[CLAUDE_KEY] || CLAUDE_ROUTE_FIELDS.iter().any(|name| key == &[*name]));
+            if (protected_claude_field
+                || key.as_slice() == AGY_MODEL_PATH
                 || key.iter().any(|part| {
                     part == PROVIDER || part == CLAUDE_PROFILE || part == "ofox-desktop/default"
                 }))
@@ -311,7 +338,7 @@ fn grok_backend(api: &str) -> Result<&'static str, String> {
 pub(super) fn catalog_protocol(tool: BindableTool) -> &'static str {
     match tool {
         ClaudeDesktop => "anthropic",
-        Agy => "gemini",
+        Agy | AntigravityApp => "gemini",
         _ => "openai",
     }
 }
@@ -329,6 +356,13 @@ pub(super) fn make_plan(
     let name = model.name.as_deref().unwrap_or(id);
     let target = primary_path(tool, dir)?;
     let files = match tool {
+        AntigravityApp => vec![file(
+            target,
+            Format::Json,
+            false,
+            vec![leaf(&["model"], json!(id))],
+            prior,
+        )?],
         Agy => {
             let label = format!("{AGY_LABEL_PREFIX}{id}");
             let wire_model = super::agy_wire_model(id)?;
@@ -475,13 +509,6 @@ pub(super) fn make_plan(
         ClaudeDesktop => {
             let (normal, _) = claude_dirs()?;
             let library = dir.join("configLibrary");
-            if prior.is_none()
-                && target
-                    .try_exists()
-                    .map_err(|_| "Cannot read the Claude profile")?
-            {
-                return Err("The Claude Desktop OFox profile already exists".into());
-            }
             vec![
                 file(
                     normal.join(CLAUDE_CONFIG),
@@ -623,6 +650,7 @@ pub(super) fn scopes(
         Agy => doc["customModelsConfig"]["customModels"][AGY_MODEL_KEY]["label"]
             .as_str()
             .and_then(|label| label.strip_prefix(AGY_LABEL_PREFIX)),
+        AntigravityApp => doc["model"].as_str(),
         _ => None,
     }
     .ok_or("The OFox model is unavailable in the agent configuration")?;
@@ -632,23 +660,86 @@ pub(super) fn scopes(
     }])
 }
 
-/// Selecting a different 3P profile after binding is an explicit decision to
-/// stay in 3P mode. Leave that decision in place when removing OFox's profile.
-pub(super) fn claude_unbind_record(mut record: Record) -> Result<Record, String> {
-    let Some(meta) = record
+/// A sealed value is opaque. Explicit unbinding can remove it only from the
+/// dedicated profile created by this binding, while its route and registry
+/// entry still match the recorded settings. The adjusted record is temporary.
+pub(super) fn claude_unbind_record(
+    record: &Record,
+    sources: &[Option<String>],
+) -> Result<(Record, Option<usize>), String> {
+    let Some((registry_index, registry)) = record
         .files
         .iter()
-        .find(|file| file.format == Format::ClaudeMeta)
+        .enumerate()
+        .find(|(_, file)| file.format == Format::ClaudeMeta)
     else {
         return Err("Claude Desktop profile record is incomplete".into());
     };
-    let contents = read(&meta.path)?;
-    let meta = parse(contents.as_deref(), Format::ClaudeMeta)?;
+    let meta = parse(sources[registry_index].as_deref(), Format::ClaudeMeta)?;
+    let mut adjusted = record.clone();
+    let mut sealed_profile = None;
+    for (index, file) in record
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.secret)
+    {
+        let current = parse(sources[index].as_deref(), file.format)?;
+        if require_claude_credential(file, &current).is_ok() {
+            continue;
+        }
+        let (key_index, key) = file
+            .owned
+            .iter()
+            .enumerate()
+            .find(|(_, owned)| owned.path == [CLAUDE_KEY])
+            .ok_or(CLAUDE_UNVERIFIED)?;
+        let live_key = get(&current, &key.path);
+        let profile = primary_path(ClaudeDesktop, &record.directory)?;
+        let in_place =
+            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+        let directory_in_place =
+            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        let owns_entry = registry.owned.iter().any(|entry| {
+            entry.path == ["entries", CLAUDE_PROFILE]
+                && entry.original.is_none()
+                && entry.written.as_ref() == Some(&json!({"name":"OFox","id":CLAUDE_PROFILE}))
+                && get(&meta, &entry.path) == entry.written.as_ref()
+        });
+        let owns_route = CLAUDE_ROUTE_FIELDS.iter().all(|name| {
+            file.owned.iter().any(|field| {
+                field.path == [*name]
+                    && field.original.is_none()
+                    && field.written.as_ref().is_some_and(Value::is_string)
+                    && get(&current, &field.path) == field.written.as_ref()
+            })
+        });
+        if sealed_profile.is_some()
+            || !claude_sealed_key(&key.path, live_key)
+            || key.original.is_some()
+            || file.format != Format::Json
+            || file.path != profile
+            || record.directory != super::config_dir(ClaudeDesktop)?
+            || registry.path != profile.with_file_name("_meta.json")
+            || !in_place(&file.path)
+            || !in_place(&registry.path)
+            || !directory_in_place(&record.directory)
+            || !profile.parent().is_some_and(directory_in_place)
+            || !owns_entry
+            || !owns_route
+        {
+            return Err(CLAUDE_UNVERIFIED.into());
+        }
+        adjusted.files[index].owned[key_index].written = live_key.cloned();
+        sealed_profile = Some(index);
+    }
+
+    // A different active profile still needs third-party mode.
     if meta["appliedId"]
         .as_str()
         .is_some_and(|id| id != CLAUDE_PROFILE)
     {
-        for file in &mut record.files {
+        for file in &mut adjusted.files {
             for owned in &mut file.owned {
                 if owned.path == ["deploymentMode"] {
                     owned.written = None;
@@ -656,5 +747,5 @@ pub(super) fn claude_unbind_record(mut record: Record) -> Result<Record, String>
             }
         }
     }
-    Ok(record)
+    Ok((adjusted, sealed_profile))
 }

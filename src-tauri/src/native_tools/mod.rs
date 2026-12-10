@@ -99,7 +99,7 @@ fn endpoint_field(path: &[String]) -> bool {
 
 /// Protocol selection is based on advertised endpoints, never a vendor-name guess.
 pub(crate) fn model_api(tool: BindableTool, model: &FetchedModel) -> Result<&'static str, String> {
-    if tool != BindableTool::Agy
+    if !tool.is_antigravity()
         && extra::is_extended(tool.as_str())
         && !extra::model_allowed(tool, model)
     {
@@ -110,7 +110,7 @@ pub(crate) fn model_api(tool: BindableTool, model: &FetchedModel) -> Result<&'st
         "anthropic" => Ok("anthropic-messages"),
         "responses" => Ok("openai-responses"),
         "chatCompletions" => Ok("openai-completions"),
-        "gemini" if tool == BindableTool::Agy => Ok("gemini"),
+        "gemini" if tool.is_antigravity() => Ok("gemini"),
         _ => Err("模型没有 Pi/dsh 支持的协议".into()),
     }
 }
@@ -127,7 +127,7 @@ pub(crate) fn agy_wire_model(id: &str) -> Result<&str, String> {
     {
         Ok(model)
     } else {
-        Err("Antigravity CLI requires a Gemini text model".into())
+        Err("Antigravity requires a Gemini text model".into())
     }
 }
 
@@ -146,6 +146,23 @@ pub(crate) fn agy_launch_args(db: &Database) -> Result<[String; 2], String> {
         format!("--gemini_dir={}", record.directory.display()),
         format!("--model={}", extra::AGY_MODEL_KEY),
     ])
+}
+
+/// The caller holds BIND_LOCK while reading the saved model and spawning the app.
+pub(crate) fn antigravity_app_profile(db: &Database) -> Result<(PathBuf, String), String> {
+    let tool = BindableTool::AntigravityApp;
+    let record = require_record(db, tool)?;
+    if health(&record, tool)?.status != BindingStatus::Configured {
+        return Err("接入配置已改变，请先检查或恢复绑定".into());
+    }
+    let selected = extra::scopes(&record, tool)?;
+    let model = selected
+        .first()
+        .ok_or("No Antigravity App model is saved")?;
+    Ok((
+        record.directory,
+        agy_wire_model(&model.model_id)?.to_owned(),
+    ))
 }
 
 fn url(api: &str) -> String {
@@ -340,7 +357,7 @@ pub(crate) async fn validate_bind(
     catalog: &[FetchedModel],
 ) -> Result<(), String> {
     let _guard = BIND_LOCK.lock().await;
-    if tool == BindableTool::Agy {
+    if tool.is_antigravity() {
         if let Some(record) = common::load(db, tool.as_str())? {
             if health(&record, tool)?.status != BindingStatus::Configured {
                 return Err("接入配置已改变，请先检查或恢复绑定".into());
@@ -366,21 +383,23 @@ pub(crate) async fn bind_with_catalog(
     catalog: &[FetchedModel],
 ) -> Result<(), String> {
     let _guard = BIND_LOCK.lock().await;
-    model_api(tool, model)?;
     let previous = common::load(db, tool.as_str())?;
-    if let Some(record) = &previous {
-        if health(record, tool)?.status != BindingStatus::Configured {
+    if let Some(mut record) = previous {
+        if health(&record, tool)?.status != BindingStatus::Configured {
             return Err("接入配置已改变，请先检查或恢复绑定".into());
         }
-        if tool == BindableTool::Agy {
+        if tool.is_antigravity() || require_current_key(&record, key).is_ok() {
             return Ok(());
         }
+        replace_record_key(&mut record, key, false)?;
+        return common::commit(db, tool.as_str(), &record);
     }
+    model_api(tool, model)?;
     let directory = config_dir(tool)?;
     let record = match tool {
-        BindableTool::Pi => pi::plan(&directory, key, model, catalog, previous.as_ref())?,
-        BindableTool::Dsh => dsh::plan(&directory, key, model, catalog, previous.as_ref())?,
-        _ => extra::make_plan(tool, &directory, key, model, previous.as_ref())?,
+        BindableTool::Pi => pi::plan(&directory, key, model, catalog, None)?,
+        BindableTool::Dsh => dsh::plan(&directory, key, model, catalog, None)?,
+        _ => extra::make_plan(tool, &directory, key, model, None)?,
     };
     common::commit(db, tool.as_str(), &record)
 }
@@ -659,7 +678,6 @@ pub(crate) async fn unbind(
         Some(record) => {
             let record = match tool {
                 BindableTool::Pi => pi::unbind_record(&record)?,
-                BindableTool::ClaudeDesktop => extra::claude_unbind_record(record)?,
                 _ => record,
             };
             common::unbind(db, tool.as_str(), &record, dry_run)
@@ -715,7 +733,7 @@ pub(crate) async fn reconcile_tool_endpoint(
 
 fn reconcile_one(db: &Database, tool: BindableTool) -> Result<bool, String> {
     // Antigravity receives the currently resolved endpoint when it launches.
-    if tool == BindableTool::Agy {
+    if tool.is_antigravity() {
         return Ok(false);
     }
     let Some(mut record) = common::load(db, tool.as_str())? else {

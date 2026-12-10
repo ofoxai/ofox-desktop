@@ -90,6 +90,27 @@ describe("bindTools.mirrorBoundToolsToSettings", () => {
     expect(bind).toHaveBeenCalledTimes(1);
   });
 
+  it("binds Antigravity App independently of Antigravity CLI", async () => {
+    const bound: string[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/ofox_bind_tool`, async ({ request }) => {
+        const payload = (await request.json()) as { app: string };
+        bound.push(payload.app);
+        return HttpResponse.json(undefined);
+      }),
+      http.post(`${TAURI_ENDPOINT}/save_bound_tools`, () =>
+        HttpResponse.json(true),
+      ),
+    );
+    const { bindTools, readBoundTools } = await import("@/lib/bindTools");
+    expect(await bindTools(["agy", "antigravity-app"])).toEqual([
+      "agy",
+      "antigravity-app",
+    ]);
+    expect(bound).toEqual(["agy", "antigravity-app"]);
+    expect(readBoundTools()).toEqual(["agy", "antigravity-app"]);
+  });
+
   it("bindTools writes localStorage AND mirrors boundTools to settings", async () => {
     let savedPayload: Record<string, unknown> | null = null;
     let fullSettingsReads = 0;

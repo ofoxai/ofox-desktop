@@ -338,6 +338,8 @@ pub enum BindableTool {
     #[serde(rename = "claude-desktop")]
     ClaudeDesktop,
     Agy,
+    #[serde(rename = "antigravity-app")]
+    AntigravityApp,
 }
 
 impl BindableTool {
@@ -359,6 +361,7 @@ impl BindableTool {
             Self::Copilot => "copilot",
             Self::ClaudeDesktop => "claude-desktop",
             Self::Agy => "agy",
+            Self::AntigravityApp => "antigravity-app",
         }
     }
 
@@ -373,8 +376,13 @@ impl BindableTool {
             "copilot" => Some(Self::Copilot),
             "claude-desktop" => Some(Self::ClaudeDesktop),
             "agy" => Some(Self::Agy),
+            "antigravity-app" => Some(Self::AntigravityApp),
             _ => None,
         }
+    }
+
+    pub(crate) fn is_antigravity(self) -> bool {
+        matches!(self, Self::Agy | Self::AntigravityApp)
     }
 }
 

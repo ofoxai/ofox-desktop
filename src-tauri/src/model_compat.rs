@@ -150,7 +150,7 @@ fn endpoint_for(protocol: &str) -> Option<&'static str> {
     }
 }
 
-fn protocols_for(
+pub(crate) fn protocols_for(
     tool: BindableTool,
     model: &FetchedModel,
 ) -> Result<Vec<&'static str>, &'static str> {
@@ -191,7 +191,7 @@ fn protocols_for(
         BindableTool::ClaudeDesktop => [ANTHROPIC].into_iter().filter(|p| advertised(p)).collect(),
         BindableTool::Claude => vec![ANTHROPIC],
         BindableTool::Gemini => vec![GEMINI],
-        BindableTool::Agy => {
+        BindableTool::Agy | BindableTool::AntigravityApp => {
             if !crate::native_tools::agy_model_allowed(model) {
                 return Err("需要支持工具调用的 Gemini 文本模型");
             }
@@ -205,10 +205,10 @@ fn protocols_for(
     }
 }
 
-fn tool_protocol(tool: BindableTool) -> &'static str {
+pub(crate) fn tool_protocol(tool: BindableTool) -> &'static str {
     match tool {
         BindableTool::Claude | BindableTool::ClaudeDesktop => "anthropic",
-        BindableTool::Gemini | BindableTool::Agy => "gemini",
+        BindableTool::Gemini | BindableTool::Agy | BindableTool::AntigravityApp => "gemini",
         _ => "openai",
     }
 }
@@ -240,7 +240,7 @@ pub(crate) fn native_protocol_for_save(
     model: &FetchedModel,
 ) -> Result<&'static str, String> {
     let allowed = protocols_for(tool, model).map_err(str::to_string)?;
-    if tool == BindableTool::Agy {
+    if tool.is_antigravity() {
         return Ok(GEMINI);
     }
     if let Some(cached) = cached_protocol(&load_cache(), &cache_key(tool, model), Utc::now()) {
@@ -389,7 +389,7 @@ pub async fn check(
     };
     // Antigravity binding and model changes use the Gemini catalog. An
     // automatic compatibility check must never run a billable inference.
-    if tool == BindableTool::Agy && !force_retest {
+    if tool.is_antigravity() && !force_retest {
         return CompatibilityResult::new(
             tool,
             model_id,
@@ -530,11 +530,11 @@ fn failed_http(status: u16) -> ProbeOutcome {
 }
 
 async fn probe(tool: BindableTool, protocol: &str, model: &str, key: &str) -> ProbeOutcome {
-    let model = if tool == BindableTool::Agy {
+    let model = if tool.is_antigravity() {
         match crate::native_tools::agy_wire_model(model) {
             Ok(model) => model,
             Err(_) => {
-                return ProbeOutcome::Incompatible("Antigravity CLI requires a Gemini text model")
+                return ProbeOutcome::Incompatible("Antigravity requires a Gemini text model")
             }
         }
     } else {
@@ -909,6 +909,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/embeddings".into()]),
             supported_parameters: None,
             input_modalities: None,
@@ -924,6 +926,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(endpoints.iter().map(|e| e.to_string()).collect()),
             supported_parameters: None,
             input_modalities: None,
@@ -952,6 +956,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/chat/completions".into()]),
             supported_parameters: None,
             input_modalities: None,
@@ -1016,6 +1022,8 @@ mod tests {
             name: None,
             owned_by: None,
             pricing_prompt: None,
+            created_at: None,
+            is_deprecated: None,
             supported_endpoints: Some(vec!["/v1/responses".into()]),
             supported_parameters: None,
             input_modalities: None,

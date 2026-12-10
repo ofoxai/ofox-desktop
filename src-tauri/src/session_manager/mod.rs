@@ -8,6 +8,7 @@ pub mod search;
 #[cfg(test)]
 mod search_regression_tests;
 pub(crate) mod source_cache;
+#[cfg_attr(windows, path = "terminal/windows.rs")]
 pub mod terminal;
 pub mod title;
 pub mod transcript;

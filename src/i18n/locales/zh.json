@@ -8,7 +8,11 @@
   "toolLaunch": {
     "failed": "打开工具失败",
     "proxyUnavailable": "本机代理 {{endpoint}} 未运行。请启动代理或恢复端口转发后重试。",
-    "notInstalled": "未找到 {{tool}}，请先安装或检查安装路径"
+    "notInstalled": "未找到 {{tool}}，请先安装或检查安装路径",
+    "antigravityAppUpdateRequired": "请将 Antigravity App 更新到 2.15.0 或更高版本。",
+    "antigravityAppProfileConflict": "Ofox 的 Antigravity App 配置已有其他网关设置或无法读取，请检查后重试。",
+    "antigravityAppManagedGateway": "本机的 Antigravity 管理员网关策略优先，无法使用 Ofox 绑定。",
+    "antigravityAppUnverified": "无法验证 Antigravity App 的 Google 签名，请检查安装来源。"
   },
   "toolInstall": {
     "commandLineToolsTimeout": "命令行工具安装未完成。请在 macOS 安装窗口中完成后重试。",
@@ -47,6 +51,9 @@
     }
   },
   "unbind": {
+    "claudeDesktopOwnershipChanged": "无法确认 Claude Desktop 的网关配置仍由 Ofox 管理。请检查 Claude Desktop 的第三方网关配置后重试。",
+    "claudeDesktopQuit": "请完全退出并重开 Claude Desktop，让恢复后的配置生效。",
+    "antigravityAppQuit": "请退出从 Ofox 打开的 Antigravity App，结束当前连接。",
     "button": "解除绑定",
     "confirm": "确认解除绑定",
     "willRestoreTitle": "解除绑定会把接入方式恢复到绑定前：",
@@ -127,6 +134,7 @@
     "grokMissingAnnotations": "回复的文本缺少 Grok 所需的 annotations 数组",
     "claudeDesktopRelaunch": "完全退出后重新打开 Claude Desktop，第三方连接即可生效。",
     "agyNextLaunch": "下次从 Ofox 打开 Antigravity CLI 时会使用已保存的模型。",
+    "antigravityAppNextLaunch": "完全退出 Antigravity App，再从 Ofox 打开，即可应用保存的模型。",
     "title": "流式兼容性",
     "checking": "正在验证流式兼容性…",
     "checkingModel": "正在确认这个模型能否使用…",
@@ -2892,7 +2900,7 @@
       "loading": "正在检查绑定配置…",
       "missing": "绑定配置缺失。保存和测试已暂停，可主动恢复绑定。",
       "modified": "绑定配置已被修改。请检查配置冲突后再操作。",
-      "credentialUnverified": "Claude Desktop 已封装保存网关密钥。可以打开应用和切换模型。更换密钥或解绑前，请先在 Claude Desktop 核验凭据。",
+      "credentialUnverified": "Claude Desktop 已封装保存网关密钥。可以打开应用和切换模型。解绑时会核对 Ofox 的绑定记录。更换密钥前，请在 Claude Desktop 核验凭据。",
       "currentProvider": "当前服务商已切换为其它服务商",
       "unknown": "无法读取绑定配置。你仍可解除绑定或稍后重试。"
     },
@@ -3180,6 +3188,27 @@
       "1": "恢复配置",
       "2": "处理 API Key",
       "3": "移除程序"
+    }
+  },
+  "addToolPicker": {
+    "description": "勾选已安装且尚未绑定的工具。",
+    "unbindDescription": "勾选需要解除绑定的工具。",
+    "sections": "按绑定状态查看工具",
+    "available": "可绑定",
+    "bound": "已绑定",
+    "other": "其他工具",
+    "batchSelection": "批量选择可绑定的工具",
+    "selectAll": "全选",
+    "boundBatchSelection": "批量选择已绑定的工具",
+    "unbindCount": "解除绑定（{{count}}）",
+    "clearSelection": "取消全选",
+    "selectMatches": "全选结果",
+    "installed": "已安装并勾选 {{name}}。",
+    "viewAvailable": "查看可绑定工具",
+    "empty": {
+      "available": "暂无可绑定的工具",
+      "bound": "暂无已绑定的工具",
+      "other": "暂无其他工具"
     }
   },
   "uiCopy": {
@@ -5728,6 +5757,7 @@
       "durationMinutes": "{{minutes}}分{{seconds}}秒",
       "durationHours": "{{hours}}小时{{minutes}}分",
       "stepCount": "{{completed}}/{{total}} 步",
+      "confirmedStepCount": "已确认 {{completed}}/{{total}} 步",
       "slidesPreviewed_one": "已生成 {{count}} 页幻灯片预览",
       "slidesPreviewed_other": "已生成 {{count}} 页幻灯片预览",
       "pptxDelivered": "PPTX 已交付",
@@ -5737,6 +5767,7 @@
       "failed": "执行出错",
       "interrupted": "已中断",
       "unfinished": "未完成",
+      "unconfirmed": "状态未确认",
       "mcpActivity": "正在使用 {{name}}"
     },
     "local": {

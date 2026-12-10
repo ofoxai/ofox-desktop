@@ -217,8 +217,9 @@ export function AssistantRunProgress({
         : status === "error" || status === "failed"
           ? "failed"
           : "ended";
-  const showDelivery =
-    terminalState === "ended" && pptxDelivered && completed < plan.length;
+  const hasUnconfirmedSteps =
+    terminalState === "ended" && completed < plan.length;
+  const showDelivery = pptxDelivered && hasUnconfirmedSteps;
   const terminalTitle = showDelivery
     ? t("assistant.progress.pptxDelivered")
     : t(`assistant.progress.${terminalState}`);
@@ -228,10 +229,12 @@ export function AssistantRunProgress({
       : (showDelivery || completed === plan.length) && terminalState === "ended"
         ? CircleCheck
         : CircleDashed;
-  const count = t("assistant.progress.stepCount", {
-    completed,
-    total: plan.length,
-  });
+  const count = t(
+    hasUnconfirmedSteps
+      ? "assistant.progress.confirmedStepCount"
+      : "assistant.progress.stepCount",
+    { completed, total: plan.length },
+  );
   const operations = (items: ReturnType<typeof recentOperationGroups>) => (
     <ul
       role="list"
@@ -489,7 +492,7 @@ export function AssistantRunProgress({
               warning={null}
               plan={plan}
               paused
-              terminal
+              terminal={terminalState === "ended" ? "ended" : "unfinished"}
               collapsible={false}
               showIntent={false}
             />

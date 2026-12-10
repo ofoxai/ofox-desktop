@@ -42,8 +42,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isMac } from "@/lib/platform";
+import { isMac, isWindows } from "@/lib/platform";
+import { useSessionResume } from "@/hooks/useSessionActions";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { ResumeFeedback } from "./ResumeFeedback";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
@@ -120,6 +122,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       ) || null
     );
   }, [filteredSessions, selectedKey]);
+
+  const resume = useSessionResume(selectedSession?.sessionKey);
 
   const { data: messages = [], isLoading: isLoadingMessages } =
     useSessionMessagesQuery(
@@ -202,30 +206,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     },
     [handleCopy, t],
   );
-
-  const handleResume = async () => {
-    if (!selectedSession?.resumeCommand) return;
-
-    if (!isMac()) {
-      await handleCopy(
-        selectedSession.resumeCommand,
-        t("sessionManager.resumeCommandCopied"),
-      );
-      return;
-    }
-
-    try {
-      await sessionsApi.launchTerminal({
-        command: selectedSession.resumeCommand,
-        cwd: selectedSession.projectDir ?? undefined,
-      });
-      toast.success(t("sessionManager.terminalLaunched"));
-    } catch (error) {
-      const fallback = selectedSession.resumeCommand;
-      await handleCopy(fallback, t("sessionManager.resumeFallbackCopied"));
-      toast.error(extractErrorMessage(error) || t("sessionManager.openFailed"));
-    }
-  };
 
   const handleDeleteConfirm = async () => {
     if (!deleteTargets || deleteTargets.length === 0 || isDeleting) {
@@ -857,14 +837,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
-                        {isMac() && (
+                        {(isMac() || isWindows()) && (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
                                 size="sm"
                                 className="gap-1.5"
-                                onClick={() => void handleResume()}
-                                disabled={!selectedSession.resumeCommand}
+                                onClick={() => void resume.launch()}
+                                disabled={
+                                  resume.busy ||
+                                  !selectedSession.capabilities?.canResume
+                                }
+                                aria-label={t("sessionManager.resume", {})}
                               >
                                 <Play className="size-3.5" />
                                 <span className="hidden sm:inline">
@@ -873,7 +857,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              {selectedSession.resumeCommand
+                              {selectedSession.capabilities?.canResume
                                 ? t("sessionManager.resumeTooltip", {})
                                 : t("sessionManager.noResumeCommand", {})}
                             </TooltipContent>
@@ -906,6 +890,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         </Tooltip>
                       </div>
                     </div>
+
+                    <ResumeFeedback
+                      command={resume.command}
+                      feedback={resume.feedback}
+                    />
 
                     {/* 恢复命令预览 */}
                     {selectedSession.resumeCommand && (

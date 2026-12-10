@@ -96,7 +96,7 @@ async fn is_bound(db: &Database, tool: BindableTool) -> bool {
     }
 }
 
-const ALL_TOOLS: [BindableTool; 16] = [
+const ALL_TOOLS: [BindableTool; 17] = [
     BindableTool::Claude,
     BindableTool::Codex,
     BindableTool::Gemini,
@@ -113,6 +113,7 @@ const ALL_TOOLS: [BindableTool; 16] = [
     BindableTool::Copilot,
     BindableTool::ClaudeDesktop,
     BindableTool::Agy,
+    BindableTool::AntigravityApp,
 ];
 
 /// 退出登录前（登录还有效时）调用。
