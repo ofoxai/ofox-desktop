@@ -4,6 +4,7 @@ export interface BuildInput {
   platform: string;
   version: string;
   sourceSha: string;
+  updatePublicKey?: string;
 }
 export interface ReleaseInput {
   artifactsRoot: string;
@@ -19,6 +20,7 @@ export interface ReleaseManifest {
   schemaVersion: number;
   sourceSha: string;
   version: string;
+  updatePublicKey: string | null;
   platforms: Array<{
     platform: string;
     artifact: { file: string; sha256: string; bytes: number };
@@ -31,4 +33,5 @@ export function checkRelease(input: {
   artifactsRoot: string;
   sourceSha: string;
   version: string;
+  expectedUpdatePublicKey?: string;
 }): Promise<ReleaseManifest>;

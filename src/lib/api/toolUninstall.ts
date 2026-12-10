@@ -31,6 +31,7 @@ export interface UninstallPreview {
   sharedWith: string[];
   key: UninstallKeyPlan;
   blockedReason: UninstallBlockedReason | null;
+  confirmation: string | null;
 }
 
 /** `queued`: the server could not be reached; the key is deleted at the next sign-in. */
@@ -66,10 +67,16 @@ export const toolUninstallApi = {
    * Unbinds the tool, revokes its Ofox key and removes the program by how it was
    * installed. A failed unbind rejects before anything else is done.
    */
-  uninstall: (tool: string, operationId: string, stillBound: string[] = []) =>
+  uninstall: (
+    tool: string,
+    operationId: string,
+    confirmation: string,
+    stillBound: string[] = [],
+  ) =>
     invoke<UninstallResult>("uninstall_tool", {
       tool,
       operationId,
+      confirmation,
       stillBound,
     }),
   onProgress: (

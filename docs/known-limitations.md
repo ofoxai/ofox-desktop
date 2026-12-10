@@ -502,7 +502,8 @@ The following entries retain the specific review observations. Some contain seve
 - Development-preview screenshots use synthetic accounts and session fixtures; they do not establish live backend compatibility. Final native macOS screenshots, window placement and installation are recorded separately.
 - No live uninstall or intentional damage to real settings is part of acceptance. Sandbox tests cover those destructive paths.
 - The inherited-output uninstall regression passed with a temporary command shim on Windows Server 2022 at `d3f964c8`. The reported OpenClaw uninstall still needs verification on an installed Windows client. [Windows test job](https://github.com/ofoxai/ofox-desktop/actions/runs/48369161866/job/148536288457)
-- Grok Build's automatic uninstall handles the current default macOS vendor installation when confirmed. Custom launcher paths and Windows installs require manual removal. Older inactive binaries and shell configuration are kept. Removal logs report any staged files left by filesystem cleanup errors.
+- Grok Build's automatic uninstall handles recognized default vendor installations on macOS and Windows. Custom launchers still require manual removal. Older inactive binaries and shell configuration are kept. Removal logs report any staged files left by filesystem cleanup errors.
+- The uninstall entry covers installed tools detected in the main tools list. An unverified manager, a custom portable path, a separate WSL installation, or a Windows desktop installation without a verified registered uninstaller requires manual removal. Windows Store app data backups are stored under `%LOCALAPPDATA%\OfoxDesktop\uninstall-backups`.
 - Real-agent configuration compatibility is version-specific. The optional Codex strict-config probe is recorded by the Rust runner; other unavailable agent probes are not claimed passed.
 - A prior manual probe left an empty app shell in system Trash. It is outside the source delivery and is not removed by these tests.
 
@@ -2444,3 +2445,15 @@ invalidation and performance acceptance is pending.
 For dsh 0.2 profile diagnosis, Ofox preserves root-level plugin inserts when editing model overrides. The resource library cannot edit MCP services defined inside an insert. Retrying a local repair request allows inspection of the selected tool; a new explicit repair request is required to run another mutation.
 
 Assistant request receipts include the observed request-write stage and a bounded network failure category when a model dispatch fails before an HTTP response. Previously saved receipts have no such fields. A pre-write reset alone cannot identify which network hop closed the connection.
+
+## Desktop signing and local proxy hardening
+
+- The desktop's signed update channel requires a production Ed25519 key and a
+  release built with its public pin. Older installed releases still use the
+  legacy download catalog. The branch preview does not publish either manifest.
+- The Windows Authenticode test uses a short-lived certificate in a disposable
+  runner. Public-trust Windows signing is pending SignPath Foundation approval.
+  The test certificate is not available to the release workflow.
+- Regional fallback was exercised with country fixtures for both apexes. The
+  HTTPS endpoint's availability on a native mainland-China network has not
+  been verified.

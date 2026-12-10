@@ -45,3 +45,36 @@ release secrets, and no publishing step. It creates no tags or GitHub Releases
 and does not change the production download catalog. Official signed/notarized
 distribution remains in the separate Release workflow. Native Windows agent/UI
 acceptance is distinct from the automated Windows checks and installer build.
+
+## Isolated Windows Authenticode verification
+
+The Windows Probe verifies a fixture with a short-lived self-signed certificate.
+For an NSIS installer, dispatch Branch Packages for the tested branch with
+`verify_windows_authenticode=true`. The runner signs a temporary copy, verifies
+it using trust added only to that runner, and rejects an altered copy. The test
+removes its certificate and temporary files. The normal preview installer stays
+unsigned and no test certificate or signed test installer is published.
+
+## Authenticated desktop updates
+
+The in-app check authenticates `latest.signed.json` with an Ed25519 public key
+compiled into release builds. This envelope signs the exact bytes of
+`latest.json`, including the SHA-256 of each verified installer. The app
+downloads and verifies the selected installer before saving it through a native
+dialog. The OS receives the appropriate Internet-download metadata on Windows
+and macOS. Installation remains a separate user action.
+
+Provision `OFOX_UPDATE_PUBLIC_KEY` as a release environment variable using the
+base64-encoded raw Ed25519 public key, and provision its PKCS#8 PEM private key
+as the `OFOX_UPDATE_PRIVATE_KEY` release environment secret. Store the private
+key with the release owners outside the repository. A production release
+requires the public pin at build time and rejects a mismatched private key
+before uploading artifacts. Release publishes both the signed envelope and the
+legacy download catalog for existing clients. Keep the same trusted pin across
+upgrades. A key rotation requires a migration for installed clients.
+
+The local package helper still builds and notarizes a macOS DMG. The Release
+workflow owns publishing to R2. Unsigned branch builds without an update pin
+report that the secure update channel is unavailable. Windows public-trust
+signing will require an approved SignPath configuration and verified release
+credentials.

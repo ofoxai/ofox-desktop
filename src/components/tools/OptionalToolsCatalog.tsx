@@ -22,7 +22,9 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
+import { isMac, isWindows } from "@/lib/platform";
+import { UninstallToolDialog } from "@/components/console/UninstallToolDialog";
 import { cn } from "@/lib/utils";
 import { ToolBadge } from "./ToolBadge";
 
@@ -51,6 +53,14 @@ export const OptionalToolsCatalog = forwardRef<
   const [query, setQuery] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(true);
+  const [uninstall, setUninstall] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const uninstallTrigger = useRef<HTMLButtonElement | null>(null);
+  const installedFold = useRef<HTMLButtonElement>(null);
+  const mac = isMac();
+  const canUninstall = mac || isWindows();
   const generation = useRef(0);
   const inFlight = useRef<Promise<void> | null>(null);
   const refresh = useCallback(() => {
@@ -84,7 +94,17 @@ export const OptionalToolsCatalog = forwardRef<
     };
   }, [refresh]);
   const byId = new Map(inventory.map((r) => [r.toolId, r]));
-  const extras = INSTALL_CATALOG.filter((r) => !boundTools.includes(r.toolId));
+  const extras = INSTALL_CATALOG.filter(({ toolId }) => {
+    if (!boundTools.includes(toolId)) return true;
+    const info = byId.get(toolId);
+    // A second managed copy can be removed independently of the bound CLI.
+    return (
+      mac &&
+      toolId === "copilot" &&
+      info?.status === "installed" &&
+      info.managedCopy?.state === "managed"
+    );
+  });
   const hasCopy = (id: string) => {
     const info = byId.get(id);
     return (
@@ -102,6 +122,7 @@ export const OptionalToolsCatalog = forwardRef<
       .catch(() => toast.error(t("shell.openFailed")));
   const row = (entry: InstallCatalogEntry, isInstalled: boolean) => {
     const info = byId.get(entry.toolId);
+    const showExternal = !boundTools.includes(entry.toolId);
     const status = info?.status ?? "unknown";
     const install = getCatalogInstallCommand(entry);
     const dependency = install?.dependency ?? entry.dependency;
@@ -114,7 +135,7 @@ export const OptionalToolsCatalog = forwardRef<
                 version: info.managedCopy.version ?? "—",
               })
             : "",
-          status !== "notInstalled"
+          showExternal && status !== "notInstalled"
             ? t("toolCatalog.externalCopy", {
                 status: t(`toolCatalog.${status}`),
               })
@@ -127,15 +148,39 @@ export const OptionalToolsCatalog = forwardRef<
         ];
     const subParts = [
       ...copyParts,
-      info?.version && (!info.managedCopy || status !== "notInstalled")
+      showExternal &&
+      info?.version &&
+      (!info.managedCopy || status !== "notInstalled")
         ? info.version
         : "",
       !isInstalled && dependency
         ? t(`toolCatalog.dependencies.${dependency}`)
         : "",
     ].filter(Boolean);
-    const paths = [info?.managedCopy?.path, info?.path].filter(Boolean);
+    const paths = [info?.managedCopy?.path, showExternal && info?.path].filter(
+      Boolean,
+    );
     const subText = subParts.join(" · ");
+    const uninstallChoices =
+      canUninstall && isInstalled
+        ? [
+            ...(showExternal && status === "installed"
+              ? [{ id: entry.toolId, name: entry.label }]
+              : []),
+            ...(mac &&
+            entry.toolId === "copilot" &&
+            info?.managedCopy?.state === "managed"
+              ? [
+                  {
+                    id: "copilot-managed",
+                    name: `${entry.label} · ${t("toolCatalog.managedCopy", {
+                      version: info.managedCopy.version ?? "—",
+                    })}`,
+                  },
+                ]
+              : []),
+          ]
+        : [];
     const pill = info?.error
       ? t("toolCatalog.probeIncomplete")
       : info?.managedCopy?.state === "needsReview"
@@ -241,6 +286,24 @@ export const OptionalToolsCatalog = forwardRef<
                 {t(bindingAgy ? "uiCopy.binding" : "toolCatalog.agyBind")}
               </Button>
             )}
+          {uninstallChoices.map((choice) => {
+            const label = t("toolUninstall.title", { tool: choice.name });
+            return (
+              <Button
+                key={choice.id}
+                variant="ghost"
+                size="icon"
+                aria-label={label}
+                title={label}
+                onClick={(event) => {
+                  uninstallTrigger.current = event.currentTarget;
+                  setUninstall(choice);
+                }}
+              >
+                <Trash2 aria-hidden className="h-4 w-4" />
+              </Button>
+            );
+          })}
           <Button
             variant="ghost"
             onClick={() => open(entry.officialUrl)}
@@ -265,6 +328,7 @@ export const OptionalToolsCatalog = forwardRef<
         </p>
       )}
       <ListFold
+        ref={installedFold}
         open={installedOpen}
         onOpenChange={setInstalledOpen}
         aria-controls="extra-installed-tools"
@@ -322,6 +386,23 @@ export const OptionalToolsCatalog = forwardRef<
           </ListCard>
         </div>
       )}
+      <UninstallToolDialog
+        tool={uninstall?.id ?? null}
+        toolName={uninstall?.name}
+        onOpenChange={(open) => {
+          if (!open) setUninstall(null);
+        }}
+        returnFocus={(removed) => {
+          const trigger = uninstallTrigger.current;
+          const target =
+            !removed && trigger?.isConnected ? trigger : installedFold.current;
+          target?.focus();
+        }}
+        onCompleted={() => {
+          const active = inFlight.current;
+          void (active ? active.then(refresh) : refresh());
+        }}
+      />
     </section>
   );
 });

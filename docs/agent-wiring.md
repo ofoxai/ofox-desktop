@@ -1,5 +1,18 @@
 # Agent wiring
 
+The provider proxy listens on IPv4 loopback. Explicit takeover of Claude Code,
+Codex and Gemini uses a process-local credential in the tool's normal auth
+field. The listener accepts native requests without an `Origin` header and
+validates the local host and credential before forwarding. The credential never
+becomes provider auth. Crash recovery recognizes both the old takeover
+placeholder and the current credential format. Direct OFox bindings keep their
+normal connection and API key.
+
+Usage scripts use the selected transport without following redirects. Region
+detection uses Ofox's HTTPS endpoint and considers an unavailable or ambiguous
+response unresolved. This preserves a saved region on network failure and
+respects manually pinned preferences.
+
 This describes the implementation in this repository. External agents may change their own precedence and schemas; validate the installed version before changing it. Paths below use `~` as the user's home, not a developer-specific path. Shared policies are in [AGENTS](../AGENTS.md); unresolved limits are listed [separately](known-limitations.md).
 
 The builtin Assistant's [task progress](assistant-progress.md) is presentation
@@ -72,7 +85,7 @@ Source contracts were checked against [OpenCode v1.19.0](https://github.com/anom
 
 [tool_update](../src-tauri/src/commands/tool_update.rs) discovers the owning manager and executable instead of assuming npm: Homebrew, npm/pnpm/bun, native/vendor and desktop paths vary by tool. Hermes uses its updater where supported; unsupported sources provide reasons/manual actions. Node requirements are checked before install/update.
 
-[uninstall_tool](../src-tauri/src/commands/uninstall_tool.rs) previews first and executes the verified owning manager. Homebrew autoremove is disabled; an unrelated formula named `dsh` is never treated as the agent. Managed native files are narrowly scoped; desktop apps move to Trash where supported. Hermes automatic keep-data uninstall requires advertised compatible flags; otherwise it is manual. Unknown sources stay manual. Config, sessions and shared runtimes/data remain. Frontend passes latest `stillBound` both times, subscribes before execute and filters by `operationId`; backend results determine remaining binding/key/install state. Partial results keep failed steps and a fresh copyable remaining command visible.
+[uninstall_tool](../src-tauri/src/commands/uninstall_tool.rs) previews first and executes the verified owning manager. Homebrew autoremove is disabled; an unrelated formula named `dsh` is never treated as the agent. Native uninstall uses verified installer files. On macOS recognized desktop bundles go to Trash. On Windows current-user MSIX installs use their exact registered package and back up package data first. Supported EXE installations require a matching registry entry and vendor signatures. The tools page also offers uninstall for detected, unbound installations. Hermes automatic keep-data uninstall requires advertised compatible flags. Unverified installation sources get manual removal instructions. Config, sessions and shared runtimes remain. Frontend passes latest `stillBound` both times, subscribes before execute and filters by `operationId`; backend results determine remaining binding/key/install state. Partial results keep failed steps and a fresh copyable remaining command visible.
 
 For command-based removals, the installation probe follows the manager's exit and up to one second of final log collection. Windows owns the removal process tree in a Job Object so inherited output handles cannot hold the dialog open. Tools hides assistant troubleshooting when the probe confirms a tool is absent. Add Tools lists confirmed absent tools under Other tools. A retained binding can still be managed from the Tools page.
 

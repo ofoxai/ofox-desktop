@@ -298,8 +298,11 @@
     "settings": "Settings",
     "update": {
       "pill": "New v{{version}}",
-      "now": "Update now",
-      "openFailed": "Couldn't open the download page"
+      "now": "Download installer",
+      "openFailed": "Couldn't open the download page",
+      "verifyingDownload": "Downloading and verifying the installer…",
+      "saved": "Verified installer saved",
+      "downloadFailed": "Could not download or verify the installer"
     },
     "openFailed": "Couldn't open the link",
     "usage": {
@@ -2385,7 +2388,7 @@
         "listenAddress": {
           "label": "Listen Address",
           "placeholder": "127.0.0.1",
-          "description": "IP address the routing server listens on (recommended: 127.0.0.1)"
+          "description": "The proxy accepts connections only from this computer."
         },
         "listenPort": {
           "label": "Listen Port",
@@ -3150,6 +3153,7 @@
     }
   },
   "toolUninstall": {
+    "targetChanged": "The installation changed. Review the new uninstall details before continuing.",
     "entry": "Uninstall…",
     "previewUnavailable": "Unable to read uninstall information",
     "unsupportedTool": "Automatic uninstall is unavailable for this tool",

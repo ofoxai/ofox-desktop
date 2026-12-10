@@ -4,7 +4,7 @@
 
 use crate::error::AppError;
 use crate::proxy::types::*;
-use crate::proxy::{CircuitBreakerConfig, CircuitBreakerStats};
+use crate::proxy::{local_access, CircuitBreakerConfig, CircuitBreakerStats};
 use crate::store::AppState;
 
 /// 启动代理服务器（仅启动服务，不接管 Live 配置）
@@ -51,7 +51,9 @@ pub async fn get_proxy_status(state: tauri::State<'_, AppState>) -> Result<Proxy
 /// 获取代理配置
 #[tauri::command]
 pub async fn get_proxy_config(state: tauri::State<'_, AppState>) -> Result<ProxyConfig, String> {
-    state.proxy_service.get_config().await
+    let mut config = state.proxy_service.get_config().await?;
+    config.listen_address = local_access::HOST.into();
+    Ok(config)
 }
 
 /// 更新代理配置
@@ -73,9 +75,12 @@ pub async fn get_global_proxy_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<GlobalProxyConfig, String> {
     let db = &state.db;
-    db.get_global_proxy_config()
+    let mut config = db
+        .get_global_proxy_config()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    config.listen_address = local_access::HOST.into();
+    Ok(config)
 }
 
 /// 更新全局代理配置
@@ -84,9 +89,10 @@ pub async fn get_global_proxy_config(
 #[tauri::command]
 pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
-    config: GlobalProxyConfig,
+    mut config: GlobalProxyConfig,
 ) -> Result<(), String> {
     let db = &state.db;
+    config.listen_address = local_access::HOST.into();
     db.update_global_proxy_config(config)
         .await
         .map_err(|e| e.to_string())

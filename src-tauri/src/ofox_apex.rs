@@ -8,8 +8,7 @@
 //!   返回拼好的 base URL（dev/prod 已分支处理）
 //! - 若干 `*_url` 组合器把常用路径（device authorization、token、wallet、
 //!   register、terms 等）拼到对应 base 上
-//! - [`detect_apex_from_geo`] / [`ensure_apex_resolved`] 实现首次启动时
-//!   通过 ip-api.com 决定默认 apex
+//! - [`detect_apex_from_geo`] 从 Ofox 的 HTTPS 端点探测区域。
 //!
 //! ### Dev / Prod 分支
 //!
@@ -38,13 +37,11 @@
 //! `APEX_DOMAINS = ["ofox.ai", "ofox.io"]`，`DEFAULT_APEX = "ofox.ai"`，
 //! 路径规则 `https://app.<apex>`、`https://api.<apex>`、`https://<apex>`。
 
-use serde::Deserialize;
-
 /// 已知合法 apex 列表。新增 apex 时只改这一处 + ofox-studio 同步即可。
 const KNOWN_APEXES: &[&str] = &["ofox.ai", "ofox.io"];
 
 /// 默认 apex。`current_apex()` 在 settings 还没填好时回退到这个值，与
-/// ofox-studio 的 `DEFAULT_APEX` 一致。也在 ip-api 探测失败时使用。
+/// ofox-studio 的 `DEFAULT_APEX` 一致。也在区域探测失败时使用。
 const DEFAULT_APEX: &str = "ofox.ai";
 
 // ── Dev 端口（仅在 OFOX_USE_LOCAL=1 时生效；与 pm2 下 ofox-app / ofox-core /
@@ -103,9 +100,10 @@ const SITE_TERMS_PATH: &str = "/terms";
 #[allow(dead_code)]
 const SITE_PRIVACY_PATH: &str = "/privacy";
 
-/// ip-api.com 接口超时。短一点避免国内 dev 用户冷启动被卡 30 秒。失败兜底是
-/// `ofox.ai`，所以网络差时至多多等 5 秒就能进 LoginPage。
+// Bootstrap runs before the region is known, including on the first launch.
+const GEO_PROBE_URL: &str = "https://ofox.io/cdn-cgi/trace";
 const GEO_PROBE_TIMEOUT_SECS: u64 = 5;
+const GEO_PROBE_MAX_BYTES: usize = 4096;
 
 // ─────────────────────────────────────────────────────────────────────────
 // Apex 解析与持久化
@@ -359,86 +357,51 @@ pub fn privacy_url() -> String {
     format!("{}{}", marketing_site(), SITE_PRIVACY_PATH)
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// ip-api 探测：首次启动决定默认 apex
-// ─────────────────────────────────────────────────────────────────────────
-
-/// ip-api.com 的响应结构（仅取我们用到的字段）。完整 schema 见
-/// http://ip-api.com/json，免费版用 HTTP 即可，HTTPS 需要付费 plan。
-#[derive(Debug, Deserialize)]
-struct IpApiResponse {
-    /// ISO-3166-1 alpha-2 国家代码，如 `"CN"`、`"US"`、`"JP"`。
-    /// 失败时 `status == "fail"`，`country_code` 不返回，所以用 Option。
-    #[serde(rename = "countryCode")]
-    country_code: Option<String>,
+/// Probe the configured network path. A failed lookup is a retryable guess,
+/// so it cannot replace a saved or user-pinned apex.
+pub async fn detect_apex_from_geo() -> (&'static str, bool) {
+    probe_geo_country()
+        .await
+        .map_or((DEFAULT_APEX, false), |apex| (apex, true))
 }
 
-/// 探测当前网络出口所在国家，决定默认 apex。
-///
-/// 规则：`countryCode == "CN"` → `"ofox.io"`，其他 → `"ofox.ai"`。
-///
-/// 返回 `(apex, confident)`：
-///   - `confident == true`  探测真的拿到了 countryCode，结论可信
-///   - `confident == false` 任何错误（DNS、超时、JSON 解析、HTTP 非 2xx、
-///     缺 countryCode）导致的回退值
-///
-/// **为什么要区分**：失败回退到 `DEFAULT_APEX`（= `ofox.ai`）对国内用户是
-/// 致命的——`api.ofox.ai` 在境内根本连不通，而 [`ensure_apex_resolved`] 一旦
-/// 把它连同 `ofox_apex_resolved = true` 落盘，后续启动就永远 skip 探测，
-/// 用户被**永久**锁死在一个不可达的 apex 上，表现为登录态明明 Active 但
-/// bind 一直失败（`/openapi/api-keys` 超时）。首次启动网络抖一下就要用户
-/// 手动去设置里切，这个代价不该由回退值来承担。调用方据此决定"要不要固化"。
-///
-/// `client` 由调用方传入，复用全局带代理配置的 `reqwest::Client`
-/// （`crate::proxy::http_client::get()`）。这点对国内用户尤其重要：他们如果
-/// 配了 HTTP 代理走出墙，ip-api 看到的是代理出口 IP，会判成海外——这恰好
-/// 是用户的真实意图，不应该绕过代理。
-pub async fn detect_apex_from_geo(client: &reqwest::Client) -> (&'static str, bool) {
-    let resp = match client
-        .get("http://ip-api.com/json")
+async fn probe_geo_country() -> Option<&'static str> {
+    let client = crate::proxy::http_client::no_redirect_client().ok()?;
+    let mut response = client
+        .get(GEO_PROBE_URL)
         .timeout(std::time::Duration::from_secs(GEO_PROBE_TIMEOUT_SECS))
         .send()
         .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > GEO_PROBE_MAX_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    apex_from_geo_trace(std::str::from_utf8(&body).ok()?)
+}
+
+fn apex_from_geo_trace(body: &str) -> Option<&'static str> {
+    let mut locations = body.lines().filter_map(|line| line.strip_prefix("loc="));
+    let country = locations.next()?;
+    if locations.next().is_some()
+        || country == "XX"
+        || country.len() != 2
+        || !country.bytes().all(|byte| byte.is_ascii_uppercase())
     {
-        Ok(r) => r,
-        Err(e) => {
-            log::warn!("[OfoxApex] ip-api probe failed: {e}; falling back to {DEFAULT_APEX}");
-            return (DEFAULT_APEX, false);
-        }
-    };
-
-    if !resp.status().is_success() {
-        log::warn!(
-            "[OfoxApex] ip-api returned non-success status {}; falling back to {DEFAULT_APEX}",
-            resp.status()
-        );
-        return (DEFAULT_APEX, false);
+        return None;
     }
-
-    let parsed: IpApiResponse = match resp.json().await {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("[OfoxApex] ip-api JSON parse failed: {e}; falling back to {DEFAULT_APEX}");
-            return (DEFAULT_APEX, false);
-        }
-    };
-
-    match parsed.country_code.as_deref() {
-        Some("CN") => {
-            log::info!("[OfoxApex] ip-api countryCode=CN → ofox.io");
-            ("ofox.io", true)
-        }
-        Some(code) => {
-            log::info!("[OfoxApex] ip-api countryCode={code} → ofox.ai");
-            ("ofox.ai", true)
-        }
-        None => {
-            log::warn!(
-                "[OfoxApex] ip-api response missing countryCode; falling back to {DEFAULT_APEX}"
-            );
-            (DEFAULT_APEX, false)
-        }
-    }
+    Some(if country == "CN" {
+        "ofox.io"
+    } else {
+        DEFAULT_APEX
+    })
 }
 
 /// 用户是否手动锁定了区域。
@@ -489,8 +452,8 @@ pub(crate) fn startup_action(
 ///   同步现存工具地址、通知前端）。这就是「开不开代理都能自动选对」。
 ///
 /// 需要 `OfoxAuthState` 已经注册（切换要清登录态），所以在它之后再 spawn。
-pub async fn probe_apex_on_startup(app: &tauri::AppHandle, client: &reqwest::Client) {
-    let probe = detect_apex_from_geo(client).await;
+pub async fn probe_apex_on_startup(app: &tauri::AppHandle) {
+    let probe = detect_apex_from_geo().await;
     // The user can pin a region while the network probe is in flight. Base
     // the decision on the latest settings so a late probe cannot undo it.
     let settings = crate::settings::get_settings();
@@ -595,6 +558,15 @@ mod tests {
             assert!(model_pricing_url_for("ofox.ai", model).is_none());
         }
         assert!(model_pricing_url_for("outside.invalid", "vendor/model").is_none());
+    }
+
+    #[test]
+    fn geo_trace_accepts_only_one_valid_location() {
+        assert_eq!(apex_from_geo_trace("h=ofox.io\nloc=CN\n"), Some("ofox.io"));
+        assert_eq!(apex_from_geo_trace("loc=SG\n"), Some("ofox.ai"));
+        for trace in ["loc=XX", "loc=T1", "loc=cn", "loc=CN\nloc=US", "status=ok"] {
+            assert_eq!(apex_from_geo_trace(trace), None, "{trace}");
+        }
     }
 
     #[test]

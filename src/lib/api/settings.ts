@@ -21,7 +21,7 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   currentVersion: string;
   latestVersion: string;
-  /** 当前平台安装包直链；选不到时为通用下载页 */
+  /** Current platform installer URL from the authenticated manifest. */
   downloadUrl: string | null;
   notes: string | null;
   pubDate: string | null;
@@ -74,10 +74,14 @@ export const settingsApi = {
     return await invoke("restart_app");
   },
 
-  /** 检查 Ofox Desktop 自身更新（拉 R2 的 latest.json 比对版本）。
-   *  本应用不做自动安装——返回结果由前端引导用户手动下载。 */
+  /** Check the authenticated Ofox Desktop update manifest. */
   async checkUpdates(): Promise<UpdateCheckResult> {
     return await invoke("check_for_updates");
+  },
+
+  /** Ask where to save and verify the installer before writing it. */
+  async downloadUpdate(version: string): Promise<boolean> {
+    return await invoke("download_desktop_update", { version });
   },
 
   async isPortable(): Promise<boolean> {

@@ -1,7 +1,7 @@
 import { ArrowUpCircle, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
-import { settingsApi } from "@/lib/api";
+import { downloadDesktopUpdate } from "@/lib/desktopUpdateDownload";
 import { useUpdate } from "@/contexts/UpdateContext";
 
 /**
@@ -9,11 +9,10 @@ import { useUpdate } from "@/contexts/UpdateContext";
  *
  * 显示条件由父组件 `TrayPopoverApp` 控制（`hasUpdate && !isDismissed`），
  * 这里只负责渲染与两个动作：
- * - 前往下载：打开下载页（直链或通用下载页），随后隐藏弹窗（参考 BottomMenu）。
+ * - 下载：保存经过校验的安装包，保存后隐藏弹窗。
  * - 跳过：调 `useUpdate().dismissUpdate()`，写 localStorage 并广播事件，主窗口
  *   顶栏徽标会同步消失。
  *
- * 本应用不做自动安装，只引导用户去下载页手动更新。
  */
 export default function UpdateBanner() {
   const { t } = useTranslation();
@@ -22,13 +21,8 @@ export default function UpdateBanner() {
   const target = updateInfo?.downloadUrl;
 
   const handleDownload = async () => {
-    if (target) {
-      try {
-        await settingsApi.openExternal(target);
-      } catch (e) {
-        console.error("[UpdateBanner] open download url failed", e);
-      }
-    }
+    if (!target || !version || !(await downloadDesktopUpdate(version, t)))
+      return;
     try {
       await getCurrentWindow().hide();
     } catch (e) {
@@ -52,6 +46,7 @@ export default function UpdateBanner() {
       </div>
       <button
         onClick={() => void handleDownload()}
+        disabled={!target || !version}
         className="shrink-0 rounded-md bg-ok px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-ok"
       >
         {t("settings.goDownload", {})}

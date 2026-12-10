@@ -12,7 +12,7 @@ import {
 const sha = "a".repeat(40);
 const version = "1.3.6";
 const roots: string[] = [];
-async function fixture() {
+async function fixture(updatePublicKey?: string, windowsKey = updatePublicKey) {
   const root = await mkdtemp(join(tmpdir(), "ofox-release-proof-"));
   roots.push(root);
   const artifactsRoot = join(root, "artifacts");
@@ -41,6 +41,8 @@ async function fixture() {
       platform,
       version,
       sourceSha: sha,
+      updatePublicKey:
+        platform === "windows-x86_64" ? windowsKey : updatePublicKey,
     });
   }
   const calls: string[] = [];
@@ -72,6 +74,26 @@ async function fixture() {
     auth: { appleId: "fixture", password: "fixture", teamId: "TEAM123" },
   };
 }
+
+it("rejects different update key pins between the platform builds or publisher", async () => {
+  const current = Buffer.alloc(32, 1).toString("base64");
+  const different = Buffer.alloc(32, 2).toString("base64");
+  await expect(
+    verifyRelease(await fixture(current, different)),
+  ).rejects.toThrow("updateKeyMismatch");
+  const input = await fixture(current);
+  await expect(verifyRelease(input)).resolves.toMatchObject({
+    updatePublicKey: current,
+  });
+  await expect(
+    checkRelease({ ...input, expectedUpdatePublicKey: different }),
+  ).rejects.toThrow("updateKeyMismatch");
+  await expect(
+    checkRelease({ ...input, expectedUpdatePublicKey: current }),
+  ).resolves.toMatchObject({
+    updatePublicKey: current,
+  });
+});
 afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),

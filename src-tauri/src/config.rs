@@ -515,7 +515,7 @@ pub(crate) fn atomic_write_private_with(
 ///   写完 `sync_all` 之后才 rename：断电不会留下长度对、内容全零的文件。
 /// - 任何一步失败，临时文件都会被清掉，目标文件保持原样。
 pub fn atomic_write_with(path: &Path, data: &[u8], opts: AtomicOpts) -> Result<(), AppError> {
-    atomic_fill(path, opts, |file| file.write_all(data))
+    atomic_fill(path, opts, true, |file| file.write_all(data), |_| Ok(()))
 }
 
 /// 同 [`atomic_write_with`]，内容从 `source` 边读边写，不先整个读进内存（几百 MiB 的备份）。
@@ -524,16 +524,78 @@ pub(crate) fn atomic_copy_with(
     source: &mut dyn std::io::Read,
     opts: AtomicOpts,
 ) -> Result<(), AppError> {
-    atomic_fill(path, opts, |file| std::io::copy(source, file).map(|_| ()))
+    atomic_fill(
+        path,
+        opts,
+        true,
+        |file| std::io::copy(source, file).map(|_| ()),
+        |_| Ok(()),
+    )
+}
+
+/// Preserve the platform's Internet-download treatment on a verified installer.
+pub(crate) fn atomic_copy_internet_download(
+    path: &Path,
+    source: &mut dyn std::io::Read,
+) -> Result<(), AppError> {
+    atomic_fill(
+        path,
+        AtomicOpts::default(),
+        false,
+        |file| std::io::copy(source, file).map(|_| ()),
+        mark_internet_download,
+    )
+}
+
+#[cfg(windows)]
+fn mark_internet_download(path: &Path) -> std::io::Result<()> {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(target_os = "macos")]
+fn mark_internet_download(path: &Path) -> std::io::Result<()> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let attribute = format!("0081;{timestamp:x};Ofox Desktop;");
+    let status = std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "com.apple.quarantine", &attribute])
+        .arg(path)
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(
+            "Could not mark the download for Gatekeeper",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn mark_internet_download(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// [`atomic_write_with`] 的主体：`fill` 写临时文件，其余步骤和保证都一样。
 fn atomic_fill(
     path: &Path,
     opts: AtomicOpts,
+    follow_links: bool,
     fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+    prepare_rename: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), AppError> {
-    let target = write_target(path)?;
+    let target = if follow_links {
+        write_target(path)?
+    } else {
+        if is_symlink(path) {
+            return Err(AppError::Config(
+                "Download destination is a symbolic link".into(),
+            ));
+        }
+        path.to_path_buf()
+    };
     let file_name = target
         .file_name()
         .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?;
@@ -550,6 +612,7 @@ fn atomic_fill(
     file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     // Windows 不能重命名还开着的文件。
     drop(file);
+    prepare_rename(&tmp).map_err(|e| AppError::io(&tmp, e))?;
 
     rename_over(&tmp, &target).map_err(|e| AppError::IoContext {
         context: format!("原子替换失败: {} -> {}", tmp.display(), target.display()),

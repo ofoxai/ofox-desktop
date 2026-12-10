@@ -22,6 +22,7 @@ const preview = {
   sharedWith: ["chatgpt"],
   key: "keepShared",
   blockedReason: null,
+  confirmation: "confirmed",
 };
 beforeEach(() => {
   vi.resetAllMocks();
@@ -62,6 +63,30 @@ it("explains shared data and key retention, then keeps partial results and a cop
   expect(screen.getByRole("button", { name: "复制命令" })).toBeVisible();
   await waitFor(() => expect(changed).toHaveBeenCalled());
 });
+it("requires the user to review a changed installation", async () => {
+  mocks.invoke.mockImplementation(async (command) => {
+    if (command === "uninstall_tool_preview") return preview;
+    throw "UNINSTALL_TARGET_CHANGED";
+  });
+  render(
+    <UninstallToolDialog
+      tool="codex"
+      onOpenChange={vi.fn()}
+      onCompleted={vi.fn()}
+    />,
+  );
+  await screen.findByText("~/.codex");
+  fireEvent.click(screen.getByRole("button", { name: "卸载" }));
+  expect(
+    await screen.findByText("安装状态已变化，请重新确认卸载信息后再继续。"),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "卸载" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "卸载" })).toBeEnabled(),
+  );
+});
+
 it("explains blocked removal without offering execution", async () => {
   mocks.invoke.mockResolvedValue({ ...preview, blockedReason: "appRunning" });
   render(

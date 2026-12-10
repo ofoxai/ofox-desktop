@@ -38,8 +38,7 @@ pub async fn mutate(
         if !settings.ofox_apex_resolved.unwrap_or(false)
             && !settings.ofox_apex_pinned.unwrap_or(false)
         {
-            let client = crate::proxy::http_client::get();
-            crate::ofox_apex::probe_apex_on_startup(app, &client).await;
+            crate::ofox_apex::probe_apex_on_startup(app).await;
         }
         crate::services::assistant::tools::transaction::check_active()?;
     }
@@ -64,13 +63,14 @@ pub async fn mutate(
             return lifecycle_result(name, result);
         }
         "uninstall_tool" => {
-            let result = super::uninstall_tool::uninstall_tool(
+            let result = super::uninstall_tool::execute_tool_uninstall(
                 app.clone(),
-                state,
-                auth,
-                tool.as_str().into(),
-                operation.into(),
+                &state,
+                &auth,
+                tool.as_str(),
+                operation,
                 None,
+                &[],
             )
             .await
             .and_then(|v| serde_json::to_value(v).map_err(|_| "unknown_outcome".into()));

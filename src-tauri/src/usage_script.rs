@@ -105,10 +105,10 @@ pub async fn execute_usage_script(
     })?;
 
     // 5. 验证请求 URL（HTTPS 强制 + 同源检查）
-    validate_request_url(&request.url, base_url, is_custom_template)?;
+    let url = validate_request_url(&request.url, base_url, is_custom_template)?;
 
     // 6. 发送 HTTP 请求
-    let response_data = send_http_request(&request, timeout_secs).await?;
+    let response_data = send_http_request(&request, url, timeout_secs).await?;
 
     // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
     let result: Value = {
@@ -220,9 +220,25 @@ struct RequestConfig {
 }
 
 /// 发送 HTTP 请求
-async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
-    // 使用全局 HTTP 客户端（已包含代理配置）
-    let client = crate::proxy::http_client::get();
+async fn send_http_request(
+    config: &RequestConfig,
+    url: Url,
+    timeout_secs: u64,
+) -> Result<String, AppError> {
+    use crate::proxy::http_client;
+
+    let client = if is_loopback_host(&url) {
+        http_client::direct_no_redirect_client()
+    } else {
+        http_client::no_redirect_client()
+    }
+    .map_err(|_| {
+        AppError::localized(
+            "usage_script.request_failed",
+            "无法创建用量请求客户端",
+            "Could not create the usage request client",
+        )
+    })?;
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -235,9 +251,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         )
     })?;
 
-    let mut req = client
-        .request(method.clone(), &config.url)
-        .timeout(request_timeout);
+    let mut req = client.request(method, url).timeout(request_timeout);
 
     // 添加请求头
     for (k, v) in &config.headers {
@@ -250,41 +264,30 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     }
 
     // 发送请求
-    let resp = req.send().await.map_err(|e| {
+    let resp = req.send().await.map_err(|_| {
         AppError::localized(
             "usage_script.request_failed",
-            format!("请求失败: {e}"),
-            format!("Request failed: {e}"),
+            "用量请求失败",
+            "Usage request failed",
         )
     })?;
 
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| {
-        AppError::localized(
-            "usage_script.read_response_failed",
-            format!("读取响应失败: {e}"),
-            format!("Failed to read response: {e}"),
-        )
-    })?;
-
     if !status.is_success() {
-        let preview = if text.len() > 200 {
-            let mut safe_cut = 200usize;
-            while !text.is_char_boundary(safe_cut) {
-                safe_cut = safe_cut.saturating_sub(1);
-            }
-            format!("{}...", &text[..safe_cut])
-        } else {
-            text.clone()
-        };
         return Err(AppError::localized(
             "usage_script.http_error",
-            format!("HTTP {status} : {preview}"),
-            format!("HTTP {status} : {preview}"),
+            format!("用量请求返回 HTTP {status}"),
+            format!("Usage request returned HTTP {status}"),
         ));
     }
 
-    Ok(text)
+    resp.text().await.map_err(|_| {
+        AppError::localized(
+            "usage_script.read_response_failed",
+            "读取用量响应失败",
+            "Could not read the usage response",
+        )
+    })
 }
 
 /// 验证脚本返回值（支持单对象或数组）
@@ -438,10 +441,8 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
         )
     })?;
 
-    let is_loopback = is_loopback_host(&parsed_url);
-
     // 必须是 HTTPS（允许 localhost 用于开发）
-    if parsed_url.scheme() != "https" && !is_loopback {
+    if !uses_supported_transport(&parsed_url) {
         return Err(AppError::localized(
             "usage_script.base_url_https_required",
             "base_url 必须使用 HTTPS 协议（localhost 除外）",
@@ -475,7 +476,7 @@ fn validate_request_url(
     request_url: &str,
     base_url: &str,
     is_custom_template: bool,
-) -> Result<(), AppError> {
+) -> Result<Url, AppError> {
     // 解析请求 URL
     let parsed_request = Url::parse(request_url).map_err(|e| {
         AppError::localized(
@@ -485,11 +486,7 @@ fn validate_request_url(
         )
     })?;
 
-    let is_request_loopback = is_loopback_host(&parsed_request);
-
-    // 必须使用 HTTPS（允许 localhost 用于开发）
-    // 自定义模板模式下，允许用户自行决定是否使用 HTTP（用户需自行承担安全风险）
-    if !is_custom_template && parsed_request.scheme() != "https" && !is_request_loopback {
+    if !uses_supported_transport(&parsed_request) {
         return Err(AppError::localized(
             "usage_script.request_https_required",
             "请求 URL 必须使用 HTTPS 协议（localhost 除外）",
@@ -509,20 +506,13 @@ fn validate_request_url(
             )
         })?;
 
-        // 核心安全检查：必须与 base_url 同源（相同域名和端口）
-        if parsed_request.host_str() != parsed_base.host_str() {
+        if parsed_request.scheme() != parsed_base.scheme()
+            || parsed_request.host() != parsed_base.host()
+        {
             return Err(AppError::localized(
                 "usage_script.request_host_mismatch",
-                format!(
-                    "请求域名 {} 与 base_url 域名 {} 不匹配（必须是同源请求）",
-                    parsed_request.host_str().unwrap_or("unknown"),
-                    parsed_base.host_str().unwrap_or("unknown")
-                ),
-                format!(
-                    "Request host {} must match base_url host {} (same-origin required)",
-                    parsed_request.host_str().unwrap_or("unknown"),
-                    parsed_base.host_str().unwrap_or("unknown")
-                ),
+                "请求协议和域名必须与 base_url 一致",
+                "The request scheme and host must match base_url",
             ));
         }
 
@@ -553,7 +543,11 @@ fn validate_request_url(
         }
     }
 
-    Ok(())
+    Ok(parsed_request)
+}
+
+fn uses_supported_transport(url: &Url) -> bool {
+    url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(url))
 }
 
 /// 判断 URL 是否指向本机（localhost / loopback）
@@ -569,6 +563,82 @@ fn is_loopback_host(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_scripts_require_https_for_remote_requests_including_custom_scripts() {
+        assert!(validate_request_url("http://example.test/usage", "", true).is_err());
+        assert!(validate_request_url("https://example.test/usage", "", true).is_ok());
+        assert!(validate_request_url("http://127.0.0.1:8080/usage", "", true).is_ok());
+        assert!(validate_request_url(
+            "http://127.0.0.1:8080/usage",
+            "https://127.0.0.1:8080",
+            false,
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn usage_requests_stop_at_redirects() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/usage"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/moved", server.uri())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/moved"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let request = RequestConfig {
+            url: format!("{}/usage", server.uri()),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        assert!(
+            send_http_request(&request, Url::parse(&request.url).unwrap(), 3)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn loopback_usage_requests_bypass_an_explicit_proxy() {
+        use crate::proxy::http_client;
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _sandbox = crate::test_sandbox::sandbox();
+        let local = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        Mock::given(path("/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("local"))
+            .expect(1)
+            .mount(&local)
+            .await;
+        let previous = http_client::get_current_proxy_url();
+        http_client::update_proxy(Some(&proxy.uri())).unwrap();
+        let request = RequestConfig {
+            url: format!("{}/usage", local.uri()),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let response = send_http_request(&request, Url::parse(&request.url).unwrap(), 3).await;
+        http_client::update_proxy(previous.as_deref()).unwrap();
+        assert_eq!(response.unwrap(), "local");
+        assert!(proxy.received_requests().await.unwrap().is_empty());
+    }
 
     #[test]
     fn test_https_bypass_prevention() {

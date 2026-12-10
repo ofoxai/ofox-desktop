@@ -38,6 +38,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify Authenticode using an isolated test certificate
+        timeout-minutes: 3
+        shell: powershell
+        run: .\scripts\tests\test-desktop-authenticode.ps1
+
       # Diagnostic matrix only: rejected API combinations are retained in logs,
       # while the native Rust core tests below remain the production gate.
       - name: Diagnose directory-relative document rename APIs

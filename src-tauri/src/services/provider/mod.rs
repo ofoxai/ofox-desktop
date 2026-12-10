@@ -355,8 +355,8 @@ base_url = "http://localhost:8080"
             live.get("env")
                 .and_then(|env| env.get("ANTHROPIC_API_KEY"))
                 .and_then(|v| v.as_str()),
-            Some("PROXY_MANAGED"),
-            "takeover placeholder should stay intact"
+            Some(crate::proxy::local_access::token()),
+            "legacy takeovers should be refreshed to the current local credential"
         );
         assert_eq!(
             live.get("env")

@@ -48,6 +48,13 @@ pub(crate) fn npm_package(tool: &str) -> Option<&'static str> {
         "pi" => Some("@earendil-works/pi-coding-agent"),
         "kimi" => Some("@moonshot-ai/kimi-code"),
         "copilot" => Some("@github/copilot"),
+        "mcode" => Some("@minimax-ai/code"),
+        "omp" => Some("@oh-my-pi/pi-coding-agent"),
+        "cline" => Some("cline"),
+        "crush" => Some("@charmland/crush"),
+        "codebuddy" => Some("@tencent-ai/codebuddy-code"),
+        "deveco-code" => Some("@deveco/deveco-code"),
+        "deveco-cli" => Some("@deveco/deveco-cli"),
         _ => None,
     }
 }
@@ -483,6 +490,7 @@ pub(crate) fn plan(tool: &str, install: &Installation) -> Result<UpdatePlan, Str
             let expected = match tool {
                 "claude" => "claude-code",
                 "gemini" => "gemini-cli",
+                "goose-cli" => "block-goose-cli",
                 other => other,
             };
             if formula != expected {
