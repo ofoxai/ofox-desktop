@@ -3153,6 +3153,7 @@
     }
   },
   "toolUninstall": {
+    "targetChanged": "The installation changed. Review the new uninstall details before continuing.",
     "entry": "Uninstall…",
     "previewUnavailable": "Unable to read uninstall information",
     "unsupportedTool": "Automatic uninstall is unavailable for this tool",

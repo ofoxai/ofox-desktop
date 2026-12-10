@@ -440,34 +440,39 @@ fn workbuddy_registry_candidate(field: &str, value: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn workbuddy_registry_candidates() -> Result<Vec<PathBuf>, String> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let root = match RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
-    {
-        Ok(root) => root,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("Could not query installed applications: {error}")),
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+        RegKey,
     };
     let mut candidates = Vec::new();
-    for name in root.enum_keys() {
-        let name = name.map_err(|error| error.to_string())?;
-        let key = root.open_subkey(name).map_err(|error| error.to_string())?;
-        let display_name: String = match key.get_value("DisplayName") {
-            Ok(value) => value,
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let root = match RegKey::predef(hive)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
+        {
+            Ok(root) => root,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(format!("Could not query installed applications: {error}")),
         };
-        if !display_name.to_ascii_lowercase().contains("workbuddy") {
-            continue;
-        }
-        for field in ["DisplayIcon", "InstallLocation"] {
-            let value: String = match key.get_value(field) {
+        for name in root.enum_keys() {
+            let name = name.map_err(|error| error.to_string())?;
+            let key = root.open_subkey(name).map_err(|error| error.to_string())?;
+            let display_name: String = match key.get_value("DisplayName") {
                 Ok(value) => value,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.to_string()),
             };
-            if let Some(path) = workbuddy_registry_candidate(field, &value) {
-                candidates.push(path);
+            if !display_name.to_ascii_lowercase().contains("workbuddy") {
+                continue;
+            }
+            for field in ["DisplayIcon", "InstallLocation"] {
+                let value: String = match key.get_value(field) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.to_string()),
+                };
+                if let Some(path) = workbuddy_registry_candidate(field, &value) {
+                    candidates.push(path);
+                }
             }
         }
     }

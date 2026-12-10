@@ -63,13 +63,14 @@ pub async fn mutate(
             return lifecycle_result(name, result);
         }
         "uninstall_tool" => {
-            let result = super::uninstall_tool::uninstall_tool(
+            let result = super::uninstall_tool::execute_tool_uninstall(
                 app.clone(),
-                state,
-                auth,
-                tool.as_str().into(),
-                operation.into(),
+                &state,
+                &auth,
+                tool.as_str(),
+                operation,
                 None,
+                &[],
             )
             .await
             .and_then(|v| serde_json::to_value(v).map_err(|_| "unknown_outcome".into()));
