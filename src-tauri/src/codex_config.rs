@@ -199,19 +199,20 @@ pub fn update_codex_toml_field(toml_str: &str, field: &str, value: &str) -> Resu
                 doc["model_providers"] = toml_edit::table();
             }
 
-            if let Some(model_providers) = doc["model_providers"].as_table_mut() {
-                // Ensure [model_providers.<provider_key>] table exists
-                if !model_providers.contains_key(&provider_key) {
-                    model_providers[&provider_key] = toml_edit::table();
-                }
-
-                if let Some(provider_table) = model_providers[&provider_key].as_table_mut() {
-                    if trimmed.is_empty() {
-                        provider_table.remove("base_url");
-                    } else {
-                        provider_table["base_url"] = toml_edit::value(trimmed);
-                    }
-                }
+            let model_providers = doc["model_providers"]
+                .as_table_like_mut()
+                .ok_or("Invalid Codex model_providers table")?;
+            if !model_providers.contains_key(&provider_key) {
+                model_providers.insert(&provider_key, toml_edit::table());
+            }
+            let provider_table = model_providers
+                .get_mut(&provider_key)
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .ok_or("Invalid active Codex provider")?;
+            if trimmed.is_empty() {
+                provider_table.remove("base_url");
+            } else {
+                provider_table.insert("base_url", toml_edit::value(trimmed));
             }
         }
         "model" => {

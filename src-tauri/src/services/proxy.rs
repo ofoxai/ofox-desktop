@@ -1822,7 +1822,8 @@ impl ProxyService {
     }
 
     fn codex_takeover_config(original: &str, url: &str) -> Result<String, String> {
-        let mut doc = original
+        let updated = crate::codex_config::update_codex_toml_field(original, "base_url", url)?;
+        let mut doc = updated
             .parse::<toml_edit::DocumentMut>()
             .map_err(|_| "Invalid Codex proxy configuration".to_owned())?;
         let model_provider = doc
@@ -1836,7 +1837,9 @@ impl ProxyService {
             .and_then(|providers| providers.get_mut(&model_provider))
             .and_then(toml_edit::Item::as_table_like_mut)
             .ok_or("Invalid active Codex provider")?;
-        provider.insert("base_url", toml_edit::value(url));
+        if provider.get("base_url").and_then(toml_edit::Item::as_str) != Some(url) {
+            return Err("Codex proxy address could not be configured".into());
+        }
         provider.remove("env_key");
         provider.remove("auth");
         provider.insert("requires_openai_auth", toml_edit::value(false));
