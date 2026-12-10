@@ -21,11 +21,13 @@ pub struct BindingProbe {
     pub error: Option<String>,
 }
 
-fn catalog_binary(tool: &str) -> Option<&'static str> {
+pub(crate) fn catalog_binary(tool: &str) -> Option<&'static str> {
     match tool {
         "cline" => Some("cline"),
         "crush" => Some("crush"),
         "codebuddy" => Some("codebuddy"),
+        "deveco-code" => Some("deveco"),
+        "deveco-cli" => Some("devecocli"),
         "aider" => Some("aider"),
         "goose-cli" => Some("goose"),
         _ => None,
@@ -148,8 +150,8 @@ mod tests {
     #[test]
     fn product_identity_is_not_a_guessed_binary_or_bind_target() {
         assert_eq!(catalog_binary("goose-cli"), Some("goose"));
-        assert_eq!(catalog_binary("deveco-code"), None);
-        assert_eq!(catalog_binary("deveco-cli"), None);
+        assert_eq!(catalog_binary("deveco-code"), Some("deveco"));
+        assert_eq!(catalog_binary("deveco-cli"), Some("devecocli"));
         assert_eq!(catalog_binary("crush;echo injected"), None);
     }
 }

@@ -17,6 +17,8 @@ import type { UninstallResult } from "@/lib/api/toolUninstall";
 
 interface Props {
   tool: string | null;
+  toolName?: string;
+  returnFocus?: (removed: boolean) => void;
   onOpenChange: (open: boolean) => void;
   onCompleted: (result: UninstallResult) => void;
 }
@@ -28,6 +30,8 @@ export function UninstallToolDialog(props: Props) {
 }
 function UninstallContent({
   tool,
+  toolName,
+  returnFocus,
   onOpenChange,
   onCompleted,
 }: Props & { tool: string }) {
@@ -41,6 +45,7 @@ function UninstallContent({
   });
   const plan = preview.data;
   const result = job.result;
+  const targetChanged = job.error === "UNINSTALL_TARGET_CHANGED";
   const command =
     result?.status === "removed" || (result && job.running)
       ? null
@@ -57,6 +62,11 @@ function UninstallContent({
     >
       <DialogContent
         aria-busy={job.running}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus) return;
+          event.preventDefault();
+          returnFocus(result?.status === "removed");
+        }}
         onEscapeKeyDown={(event) => {
           if (job.running) event.preventDefault();
         }}
@@ -64,7 +74,9 @@ function UninstallContent({
       >
         <DialogHeader>
           <DialogTitle>
-            {t("toolUninstall.title", { tool: TOOL_META[tool]?.label ?? tool })}
+            {t("toolUninstall.title", {
+              tool: toolName ?? TOOL_META[tool]?.label ?? tool,
+            })}
           </DialogTitle>
           <DialogDescription>
             {t("toolUninstall.description")}
@@ -76,7 +88,8 @@ function UninstallContent({
           )}
           {(preview.error || job.error) && (
             <p role="alert" className="break-words text-danger">
-              {preview.error || job.error}
+              {preview.error ||
+                (targetChanged ? t("toolUninstall.targetChanged") : job.error)}
             </p>
           )}
           {plan && !result && (
@@ -197,16 +210,26 @@ function UninstallContent({
             {t(result ? "common.close" : "common.cancel")}
           </Button>
           {!job.running &&
-            (preview.error || (!result && plan?.blockedReason)) && (
-              <Button variant="secondary" onClick={preview.retry}>
+            (targetChanged ||
+              preview.error ||
+              (!result && plan?.blockedReason)) && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  job.clearError();
+                  preview.retry();
+                }}
+              >
                 {t("common.retry")}
               </Button>
             )}
           {plan?.installed && !plan.blockedReason && !result && (
             <Button
               variant="danger"
-              disabled={job.running}
-              onClick={() => void job.run(tool)}
+              disabled={job.running || targetChanged || !plan.confirmation}
+              onClick={() => {
+                if (plan.confirmation) void job.run(tool, plan.confirmation);
+              }}
             >
               {t("toolUninstall.confirm")}
             </Button>
