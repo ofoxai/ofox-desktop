@@ -48,8 +48,8 @@ it("subscribes before executing, ignores other operations, and submits once with
   const completed = vi.fn();
   const { result } = renderHook(() => useToolUninstall(completed));
   act(() => {
-    void result.current.run("codex");
-    void result.current.run("codex");
+    void result.current.run("codex", "confirmed");
+    void result.current.run("codex", "confirmed");
   });
   expect(mocks.invoke).not.toHaveBeenCalled();
   localStorage.setItem("ofox-bound-tools", '["codex","chatgpt"]');
@@ -58,6 +58,7 @@ it("subscribes before executing, ignores other operations, and submits once with
   });
   expect(mocks.invoke).toHaveBeenCalledTimes(1);
   const [, args] = mocks.invoke.mock.calls[0];
+  expect(args.confirmation).toBe("confirmed");
   expect(args.stillBound).toEqual(["codex", "chatgpt"]);
   act(() =>
     handler({
@@ -94,7 +95,7 @@ it("does not execute if subscription fails", async () => {
   mocks.listen.mockRejectedValue(new Error("cannot subscribe"));
   const { result } = renderHook(() => useToolUninstall(vi.fn()));
   await act(async () => {
-    await result.current.run("claude");
+    await result.current.run("claude", "confirmed");
   });
   expect(mocks.invoke).not.toHaveBeenCalled();
   expect(result.current.error).toContain("cannot subscribe");
@@ -111,7 +112,7 @@ it("disposes a delayed subscription after unmount and never starts removal", asy
   );
   const { result, unmount } = renderHook(() => useToolUninstall(vi.fn()));
   act(() => {
-    void result.current.run("claude");
+    void result.current.run("claude", "confirmed");
   });
   unmount();
   await act(async () => {
@@ -143,7 +144,7 @@ it("finishes binding persistence but drops callbacks after an in-flight uninstal
   const completed = vi.fn();
   const { result, unmount } = renderHook(() => useToolUninstall(completed));
   act(() => {
-    void result.current.run("codex");
+    void result.current.run("codex", "confirmed");
   });
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   unmount();
@@ -166,7 +167,7 @@ it("calls the latest mounted completion callback", async () => {
     { initialProps: { completed: old } },
   );
   act(() => {
-    void result.current.run("codex");
+    void result.current.run("codex", "confirmed");
   });
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   rerender({ completed: latest });
@@ -185,7 +186,7 @@ it("rechecks ownership between listener readiness and command startup", async ()
   );
   const { result, unmount } = renderHook(() => useToolUninstall(vi.fn()));
   act(() => {
-    void result.current.run("claude");
+    void result.current.run("claude", "confirmed");
   });
   await act(async () => {
     ready(vi.fn());
