@@ -21,7 +21,7 @@ pub struct BindingProbe {
     pub error: Option<String>,
 }
 
-fn catalog_binary(tool: &str) -> Option<&'static str> {
+pub(crate) fn catalog_binary(tool: &str) -> Option<&'static str> {
     match tool {
         "cline" => Some("cline"),
         "crush" => Some("crush"),

@@ -7,6 +7,11 @@
 //! The orchestration below it takes every side effect through [`Effects`], so
 //! tests can check the order of the steps without touching a real tool.
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
 use serde::Serialize;
 use serde_json::json;
 use std::borrow::Cow;
@@ -71,7 +76,13 @@ pub(crate) enum Action {
     },
     /// Unlink exact executable and launcher entries without recursive removal.
     #[cfg(target_os = "macos")]
-    RemoveGrok(Vec<GrokRemovalFile>),
+    RemoveExecutables(Vec<ExecutableRemoval>),
+    #[cfg(target_os = "macos")]
+    RemoveMiniMax(macos::MiniMaxInstallation),
+    #[cfg(target_os = "macos")]
+    RemoveManagedCopilot,
+    #[cfg(target_os = "windows")]
+    Windows(windows::Removal),
     /// Move a macOS app bundle to the Trash.
     Trash(PathBuf),
 }
@@ -88,14 +99,14 @@ pub(crate) struct UninstallPlan {
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GrokRemovalFile {
+pub(crate) struct ExecutableRemoval {
     path: PathBuf,
     device: u64,
     inode: u64,
 }
 
 #[cfg(target_os = "macos")]
-impl GrokRemovalFile {
+impl ExecutableRemoval {
     fn new(path: PathBuf, symlink: bool) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
 
@@ -131,6 +142,7 @@ pub(crate) struct ManualOnly {
 }
 
 /// Why an installed desktop app cannot be removed right now.
+#[cfg(any(not(target_os = "windows"), test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Blocked {
     Manual(ManualOnly),
@@ -308,7 +320,25 @@ pub(crate) fn uninstall_plan(
     install: &Installation,
     facts: &Facts,
 ) -> Result<UninstallPlan, ManualOnly> {
+    #[cfg(target_os = "windows")]
+    if facts
+        .owner
+        .as_ref()
+        .map_or(true, |owner| owner.source == "native")
+    {
+        if let Some(plan) = windows::vendor_plan(tool, install, facts) {
+            return Ok(plan);
+        }
+    }
     let Ok(update) = &facts.owner else {
+        #[cfg(target_os = "macos")]
+        if let Some(plan) = if tool == "aider" {
+            macos::aider_plan(install, facts)
+        } else {
+            macos::vendor_plan(tool, install, facts)
+        } {
+            return Ok(plan);
+        }
         return Err(manual(
             UninstallSource::Unknown,
             suggested_command(tool, install),
@@ -380,6 +410,11 @@ fn is_homebrew_agent(tool: &str, name: &str) -> bool {
         "gemini" => &["gemini-cli"],
         "opencode" => &["opencode"],
         "openclaw" => &["openclaw"],
+        "grok" => &["grok"],
+        "kimi" => &["kimi", "kimi-code"],
+        "omp" => &["omp", "oh-my-pi"],
+        "copilot" => &["copilot", "copilot-cli"],
+        "goose-cli" => &["block-goose-cli"],
         _ => &[],
     };
     known.contains(&name)
@@ -597,25 +632,27 @@ fn grok_macos_plan(install: &Installation, facts: &Facts) -> Option<UninstallPla
     {
         return None;
     }
-    let binary = GrokRemovalFile::new(install.real.clone(), false)?;
-    let mut files = vec![GrokRemovalFile::launcher(launcher, &binary.path)?];
+    let binary = ExecutableRemoval::new(install.real.clone(), false)?;
+    let mut files = vec![ExecutableRemoval::launcher(launcher, &binary.path)?];
     files.extend(
         ["agent", "gork"]
             .into_iter()
-            .filter_map(|name| GrokRemovalFile::launcher(bin.join(name), &binary.path)),
+            .filter_map(|name| ExecutableRemoval::launcher(bin.join(name), &binary.path)),
     );
     files.push(binary);
     Some(UninstallPlan {
         source: UninstallSource::Native,
         removes: files.iter().map(|file| shown(&file.path, &home)).collect(),
-        action: Action::RemoveGrok(files),
+        action: Action::RemoveExecutables(files),
         command: None,
         keeps: keeps_shown(facts),
     })
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 const WINDOWS_CHATGPT_UNINSTALL: &str = "winget uninstall --id 9PLM9XGG6VKS --source msstore";
 
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn app_plan(
     tool: &str,
     app: &DesktopInstallation,
@@ -631,13 +668,26 @@ pub(crate) fn app_plan(
         })
     };
     match (tool, os) {
-        ("chatgpt", Os::Mac) => {
+        ("chatgpt" | "workbuddy" | "claude-desktop" | "antigravity-app", Os::Mac) => {
             if running {
                 return Err(Blocked::AppRunning);
             }
             let bundle = app.path.clone();
-            let is_bundle = bundle.extension().is_some_and(|ext| ext == "app");
-            if !is_bundle || reaches_data(&bundle, &facts.keeps) {
+            let supported_names: &[&str] = match tool {
+                "chatgpt" => &["ChatGPT.app", "Codex.app"],
+                "workbuddy" => &["WorkBuddy.app"],
+                "claude-desktop" => &["Claude.app"],
+                "antigravity-app" => &["Antigravity.app"],
+                _ => &[],
+            };
+            let is_bundle = bundle
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| supported_names.contains(&name));
+            if !is_bundle
+                || std::fs::symlink_metadata(&bundle).is_ok_and(|entry| entry.is_symlink())
+                || reaches_data(&bundle, &facts.keeps)
+            {
                 return Err(manual_app(None, UninstallBlock::UnknownSource));
             }
             Ok(UninstallPlan {
@@ -822,13 +872,25 @@ pub struct UninstallResult {
 /// What the machine looks like for one tool.
 #[derive(Debug, Clone)]
 pub(crate) enum Inspection {
+    #[cfg(target_os = "macos")]
+    ManagedCopilot {
+        path: PathBuf,
+        verified: bool,
+    },
     NotInstalled,
+    #[cfg(target_os = "windows")]
+    WindowsApp {
+        app: DesktopInstallation,
+        plan: Option<Box<UninstallPlan>>,
+        running: bool,
+    },
     Cli {
         install: Installation,
         owner: Result<UpdatePlan, String>,
         hermes_help: Option<String>,
         hermes_dry_run: Option<String>,
     },
+    #[cfg(any(not(target_os = "windows"), test))]
     App {
         app: DesktopInstallation,
         running: bool,
@@ -848,6 +910,9 @@ pub(crate) trait Effects {
     /// Revoke the tool's Ofox key (or queue its deletion) and clear the local copy.
     async fn retire_key(&self, tool: &str) -> UninstallKeyOutcome;
     fn forget_bound(&self, tool: &str) -> Result<(), String>;
+    async fn check_ready(&self, _action: &Action) -> Result<(), String> {
+        Ok(())
+    }
     /// Run the removal; every line it prints goes to `log`.
     async fn execute(&self, action: &Action, log: &(dyn Fn(&str) + Sync)) -> Result<(), String>;
 }
@@ -894,8 +959,20 @@ impl UninstallBlock {
     }
 }
 
+fn has_ofox_binding(tool: &str) -> bool {
+    tool.parse::<BindableTool>()
+        .is_ok_and(|bindable| bindable.as_str() == tool || tool == "chatgpt")
+}
+
 fn check_tool(tool: &str) -> Result<(), String> {
-    if UNINSTALLABLE.contains(&tool) {
+    #[cfg(target_os = "macos")]
+    if macos::is_managed_copilot(tool) {
+        return Ok(());
+    }
+    if UNINSTALLABLE.contains(&tool)
+        || (cfg!(any(target_os = "macos", target_os = "windows"))
+            && (has_ofox_binding(tool) || super::install_catalog::catalog_binary(tool).is_some()))
+    {
         Ok(())
     } else {
         Err(format!("Unsupported tool: {tool}"))
@@ -933,8 +1010,29 @@ fn kept_data(tool: &str) -> Vec<PathBuf> {
         "pi" => native(BindableTool::Pi).into_iter().collect(),
         "dsh" => native(BindableTool::Dsh).into_iter().collect(),
         "grok" => native(BindableTool::Grok).into_iter().collect(),
-        "workbuddy" => vec![home.join(".workbuddy")],
-        _ => vec![],
+        "workbuddy" => vec![
+            home.join(".workbuddy"),
+            home.join("Library/Application Support/WorkBuddy"),
+        ],
+        "claude-desktop" => {
+            let support = home.join("Library/Application Support");
+            let mut paths = vec![support.join("Claude"), support.join("Claude-3p")];
+            paths.extend(native(BindableTool::ClaudeDesktop));
+            paths
+        }
+        "agy" => vec![
+            home.join(".gemini/antigravity-cli"),
+            config::get_app_config_dir().join("agy"),
+        ],
+        "antigravity-app" => vec![
+            home.join(".gemini/antigravity"),
+            home.join("Library/Application Support/Antigravity"),
+            config::get_app_config_dir().join("antigravity-app"),
+        ],
+        _ => BindableTool::native(tool)
+            .and_then(native)
+            .into_iter()
+            .collect(),
     };
     candidates
         .into_iter()
@@ -989,6 +1087,30 @@ fn decide(
 ) -> Decision {
     match inspection {
         Inspection::NotInstalled => Decision::NotInstalled,
+        #[cfg(target_os = "windows")]
+        Inspection::WindowsApp { plan, running, .. } => {
+            if *running {
+                Decision::AppRunning
+            } else if let Some(plan) = plan {
+                Decision::Plan(plan.as_ref().clone())
+            } else {
+                Decision::Manual(manual(UninstallSource::App, None))
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Inspection::ManagedCopilot { path, verified } => {
+            if *verified {
+                Decision::Plan(UninstallPlan {
+                    source: UninstallSource::Native,
+                    action: Action::RemoveManagedCopilot,
+                    command: None,
+                    removes: vec![shown(path, home)],
+                    keeps: keeps.iter().map(|path| shown(path, home)).collect(),
+                })
+            } else {
+                Decision::Manual(manual(UninstallSource::Unknown, None))
+            }
+        }
         Inspection::Cli {
             install,
             owner,
@@ -1002,7 +1124,7 @@ fn decide(
                 hermes_help: hermes_help.clone(),
                 hermes_dry_run: hermes_dry_run.clone(),
             };
-            let plan = if tool == "grok" {
+            let plan = if tool == "grok" && os != Os::Windows {
                 let reason = if os == Os::Mac {
                     UninstallBlock::UnknownSource
                 } else {
@@ -1027,6 +1149,7 @@ fn decide(
                 Err(manual) => Decision::Manual(manual),
             }
         }
+        #[cfg(any(not(target_os = "windows"), test))]
         Inspection::App { app, running } => {
             let facts = Facts {
                 home: home.to_path_buf(),
@@ -1058,8 +1181,15 @@ pub(crate) async fn preview<E: Effects>(
     let decision = decide(tool, &inspection, &home, keeps.clone(), effects.os());
 
     let registry = bound_registry(still_bound);
-    let report = effects.unbind(tool, &others(&registry, tool), true).await?;
-    let key = if !report.shared_kept_by.is_empty() {
+    let shared_with = if has_ofox_binding(tool) {
+        effects
+            .unbind(tool, &others(&registry, tool), true)
+            .await?
+            .shared_kept_by
+    } else {
+        Vec::new()
+    };
+    let key = if !shared_with.is_empty() {
         UninstallKey::KeepShared
     } else if has_recorded_key(tool) {
         UninstallKey::Revoke
@@ -1076,7 +1206,7 @@ pub(crate) async fn preview<E: Effects>(
         keeps: keeps.iter().map(|keep| shown(keep, &home)).collect(),
         manual_command: None,
         bound: registry.iter().any(|bound| bound == tool),
-        shared_with: report.shared_kept_by,
+        shared_with,
         key,
         blocked_reason: None,
     };
@@ -1107,7 +1237,12 @@ pub(crate) async fn preview<E: Effects>(
 fn remaining_path(inspection: &Inspection, home: &Path) -> Option<String> {
     match inspection {
         Inspection::NotInstalled => None,
+        #[cfg(target_os = "windows")]
+        Inspection::WindowsApp { app, .. } => Some(shown(&app.path, home)),
+        #[cfg(target_os = "macos")]
+        Inspection::ManagedCopilot { path, .. } => Some(shown(path, home)),
         Inspection::Cli { install, .. } => Some(shown(&install.path, home)),
+        #[cfg(any(not(target_os = "windows"), test))]
         Inspection::App { app, .. } => Some(shown(&app.path, home)),
     }
 }
@@ -1141,25 +1276,32 @@ pub(crate) async fn uninstall<E: Effects>(
         }
     };
 
-    emit_line(sink, STEP_UNBIND, "Restoring the tool's configuration");
-    let report = effects
-        .unbind(tool, &others(&bound_registry(still_bound), tool), false)
-        .await?;
+    effects.check_ready(&plan.action).await?;
 
-    emit_line(sink, STEP_KEY, "Revoking the Ofox key");
-    let key = if report.shared_kept_by.is_empty() {
-        effects.retire_key(tool).await
+    let (report, key) = if has_ofox_binding(tool) {
+        emit_line(sink, STEP_UNBIND, "Restoring the tool's configuration");
+        let report = effects
+            .unbind(tool, &others(&bound_registry(still_bound), tool), false)
+            .await?;
+
+        emit_line(sink, STEP_KEY, "Revoking the Ofox key");
+        let key = if report.shared_kept_by.is_empty() {
+            effects.retire_key(tool).await
+        } else {
+            UninstallKeyOutcome::KeptShared
+        };
+        if let Err(error) = effects.forget_bound(tool) {
+            log::warn!("[uninstall] could not update the bound-tools registry for {tool}: {error}");
+            emit_line(
+                sink,
+                STEP_KEY,
+                &format!("Could not update the bound tools: {error}"),
+            );
+        }
+        (Some(report), key)
     } else {
-        UninstallKeyOutcome::KeptShared
+        (None, UninstallKeyOutcome::None)
     };
-    if let Err(error) = effects.forget_bound(tool) {
-        log::warn!("[uninstall] could not update the bound-tools registry for {tool}: {error}");
-        emit_line(
-            sink,
-            STEP_KEY,
-            &format!("Could not update the bound tools: {error}"),
-        );
-    }
 
     emit_line(sink, STEP_REMOVE, "Removing the program");
     let log = |line: &str| emit_line(sink, STEP_REMOVE, line);
@@ -1178,7 +1320,7 @@ pub(crate) async fn uninstall<E: Effects>(
         Err(_) => (UninstallStatus::StillPresent, None),
     };
     Ok(UninstallResult {
-        unbind: Some(report),
+        unbind: report,
         key,
         status,
         remaining_path,
@@ -1249,7 +1391,10 @@ fn remove_paths(paths: &[PathBuf], log: &(dyn Fn(&str) + Sync)) -> Result<(), St
 }
 
 #[cfg(target_os = "macos")]
-fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+fn remove_executables(
+    files: &[ExecutableRemoval],
+    log: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
     use std::{
         ffi::{CStr, CString},
         io,
@@ -1257,7 +1402,7 @@ fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> 
         os::unix::ffi::OsStrExt,
     };
 
-    let require_identity = |directory: RawFd, name: &CStr, file: &GrokRemovalFile| {
+    let require_identity = |directory: RawFd, name: &CStr, file: &ExecutableRemoval| {
         let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
         let read = unsafe {
             libc::fstatat(
@@ -1273,7 +1418,7 @@ fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> 
         let metadata = unsafe { metadata.assume_init() };
         if (metadata.st_dev as u64, metadata.st_ino) != (file.device, file.inode) {
             return Err(io::Error::other(
-                "Grok installation changed; check the uninstall preview again",
+                "The installation changed; check the uninstall preview again",
             ));
         }
         Ok(())
@@ -1297,11 +1442,8 @@ fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> 
 
     let mut entries = Vec::with_capacity(files.len());
     for file in files {
-        let parent = file
-            .path
-            .parent()
-            .ok_or("Missing Grok installation directory")?;
-        let name = file.path.file_name().ok_or("Missing Grok file name")?;
+        let parent = file.path.parent().ok_or("Missing executable directory")?;
+        let name = file.path.file_name().ok_or("Missing executable name")?;
         let name = CString::new(name.as_bytes()).map_err(|error| error.to_string())?;
         let staged = CString::new(format!(".ofox-uninstall-{}", uuid::Uuid::new_v4()))
             .map_err(|error| error.to_string())?;
@@ -1352,7 +1494,8 @@ fn remove_grok_files(files: &[GrokRemovalFile], log: &(dyn Fn(&str) + Sync)) -> 
         if let Err(error) = removal {
             let path = file.path.with_file_name(staged.to_string_lossy().as_ref());
             log(&format!("Could not remove {}: {error}", path.display()));
-            first_error.get_or_insert("Some staged Grok files could not be removed".to_string());
+            first_error
+                .get_or_insert("Some staged executable files could not be removed".to_string());
         } else {
             log(&format!("Removed {}", file.path.display()));
         }
@@ -1400,7 +1543,39 @@ pub(crate) async fn perform(
             remove_empty_dirs(empty_dirs, log)
         }
         #[cfg(target_os = "macos")]
-        Action::RemoveGrok(files) => remove_grok_files(files, log),
+        Action::RemoveExecutables(files) => remove_executables(files, log),
+        #[cfg(target_os = "macos")]
+        Action::RemoveMiniMax(installation) => {
+            if bundle_running(&installation.prefix).await? {
+                return Err("Quit MiniMax Code before uninstalling it".into());
+            }
+            if !installation.unchanged() {
+                return Err(
+                    "The MiniMax installation changed; check the uninstall preview again".into(),
+                );
+            }
+            trash_bundle(&installation.prefix)?;
+            log(&format!(
+                "Moved {} to the Trash",
+                installation.prefix.display()
+            ));
+            remove_executables(&installation.launchers, log)
+        }
+        #[cfg(target_os = "macos")]
+        Action::RemoveManagedCopilot => {
+            use crate::services::catalog_lifecycle::operation;
+            let plan = operation::prepare("copilot", operation::Action::Uninstall).await?;
+            let id = plan["operationId"]
+                .as_str()
+                .ok_or("Missing Copilot uninstall plan")?;
+            let result = operation::run(id, |_| {}).await?;
+            if result["state"] != "ok" {
+                return Err("Could not remove the Ofox-managed Copilot copy".into());
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "windows")]
+        Action::Windows(removal) => windows::execute(removal, log, timeout).await,
         Action::Run {
             program,
             args,
@@ -1413,6 +1588,12 @@ pub(crate) async fn perform(
             run_command(command, log, timeout).await
         }
         Action::Trash(bundle) => {
+            #[cfg(target_os = "macos")]
+            if bundle_running(bundle).await?
+                || !std::fs::symlink_metadata(bundle).is_ok_and(|entry| entry.is_dir())
+            {
+                return Err("Quit the app and check the uninstall preview again".into());
+            }
             trash_bundle(bundle)?;
             log(&format!("Moved {} to the Trash", bundle.display()));
             Ok(())
@@ -1513,27 +1694,64 @@ async fn detect_chatgpt() -> Result<Option<DesktopInstallation>, String> {
 }
 
 async fn inspect_app(tool: &str) -> Result<Inspection, String> {
-    let found = if tool == "chatgpt" {
-        detect_chatgpt().await?
-    } else {
-        super::misc::find_workbuddy_app().await?
+    let found = match tool {
+        "chatgpt" => detect_chatgpt().await?,
+        "workbuddy" => super::misc::find_workbuddy_app().await?,
+        #[cfg(target_os = "macos")]
+        "claude-desktop" | "antigravity-app" => macos::detect_app(tool).await?,
+        #[cfg(target_os = "windows")]
+        "claude-desktop" => match windows::packaged_app(tool).await? {
+            Some(app) => Some(app),
+            None => super::launch_tool::claude_desktop_target()
+                .await?
+                .map(|(path, version)| DesktopInstallation {
+                    path,
+                    version,
+                    error: None,
+                }),
+        },
+        #[cfg(target_os = "windows")]
+        "antigravity-app" => super::antigravity_app::target()
+            .await?
+            .map(|(path, version)| DesktopInstallation {
+                path,
+                version,
+                error: None,
+            }),
+        _ => return Err("Unsupported desktop application".into()),
     };
     let Some(app) = found else {
         return Ok(Inspection::NotInstalled);
     };
-    #[cfg(target_os = "macos")]
-    let running = bundle_running(&app.path).await?;
-    // Windows removes it by hand, so whether it runs does not matter.
-    #[cfg(not(target_os = "macos"))]
-    let running = false;
-    Ok(Inspection::App { app, running })
+    #[cfg(target_os = "windows")]
+    {
+        let facts = Facts {
+            home: crate::config::get_home_dir(),
+            keeps: kept_data(tool),
+            owner: Err("A desktop application requires an installed owner".into()),
+            hermes_help: None,
+            hermes_dry_run: None,
+        };
+        let (plan, running) = match windows::desktop_plan(tool, &app, &facts).await? {
+            Some((plan, running)) => (Some(Box::new(plan)), running),
+            None => (None, false),
+        };
+        Ok(Inspection::WindowsApp { app, plan, running })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let running = bundle_running(&app.path).await?;
+        #[cfg(not(target_os = "macos"))]
+        let running = false;
+        Ok(Inspection::App { app, running })
+    }
 }
 
 /// `hermes uninstall --help` (can this Hermes keep its data without asking
 /// questions?) and, when it advertises one, `hermes uninstall --dry-run` (what
 /// would it remove?). Both only print. Not asked on Windows, where Hermes is left
 /// to the user.
-#[cfg(not(target_os = "windows"))]
 async fn hermes_uninstall_output(install: &Installation, flag: &str) -> Option<String> {
     let mut command = tokio::process::Command::new(&install.path);
     command
@@ -1545,11 +1763,6 @@ async fn hermes_uninstall_output(install: &Installation, flag: &str) -> Option<S
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(target_os = "windows")]
-async fn hermes_uninstall_output(_install: &Installation, _flag: &str) -> Option<String> {
-    None
 }
 
 async fn hermes_probe(install: &Installation) -> (Option<String>, Option<String>) {
@@ -1564,12 +1777,9 @@ async fn hermes_probe(install: &Installation) -> (Option<String>, Option<String>
 }
 
 async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
-    use super::tool_update::{probe, probe_executable, resolve_plan, ProbeError};
-    let probe_result = if tool == "grok" {
-        probe_executable(tool).await
-    } else {
-        probe(tool).await
-    };
+    use super::tool_update::{probe_executable, resolve_plan, ProbeError};
+    let binary = super::install_catalog::catalog_binary(tool).unwrap_or(tool);
+    let probe_result = probe_executable(binary).await;
     let install = match probe_result {
         Ok(install) => install,
         Err(ProbeError::NotFound) => return Ok(Inspection::NotInstalled),
@@ -1606,8 +1816,22 @@ impl Live {
 }
 
 async fn inspect_machine(tool: &str) -> Result<Inspection, String> {
+    #[cfg(target_os = "macos")]
+    if macos::is_managed_copilot(tool) {
+        use crate::services::catalog_lifecycle::operation;
+        let Some(copy) = operation::inventory() else {
+            return Ok(Inspection::NotInstalled);
+        };
+        let path = copy["path"]
+            .as_str()
+            .ok_or("Missing managed Copilot path")?;
+        return Ok(Inspection::ManagedCopilot {
+            path: PathBuf::from(path),
+            verified: copy["state"] == "managed",
+        });
+    }
     match tool {
-        "chatgpt" | "workbuddy" => inspect_app(tool).await,
+        "chatgpt" | "workbuddy" | "claude-desktop" | "antigravity-app" => inspect_app(tool).await,
         _ => inspect_cli(tool).await,
     }
 }
@@ -1615,6 +1839,23 @@ async fn inspect_machine(tool: &str) -> Result<Inspection, String> {
 impl Effects for Live {
     fn os(&self) -> Os {
         Os::current()
+    }
+
+    async fn check_ready(&self, action: &Action) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let Action::RemoveMiniMax(installation) = action {
+            if bundle_running(&installation.prefix).await? || !installation.unchanged() {
+                return Err("Quit MiniMax Code and check the uninstall preview again".into());
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Action::Windows(windows::Removal::MiniMax { prefix, .. }) = action {
+            if windows::running_under(prefix).await? {
+                return Err("Quit MiniMax Code before uninstalling it".into());
+            }
+        }
+        let _ = action;
+        Ok(())
     }
 
     async fn inspect(&self, tool: &str) -> Result<Inspection, String> {
@@ -2485,6 +2726,89 @@ Would inspect/remove:
 
     // ---- desktop app ------------------------------------------------------
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn every_bindable_tool_is_admitted_to_the_desktop_uninstall_flow() {
+        let registry = include_str!("../../../src/config/toolMeta.ts");
+        let order = registry
+            .split_once("export const TOOL_ORDER = [")
+            .unwrap()
+            .1
+            .split_once("];")
+            .unwrap()
+            .0;
+        let missing: Vec<_> = order
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .filter(|tool| check_tool(tool).is_err())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Missing desktop uninstall previews: {missing:?}"
+        );
+        assert!(check_tool("arbitrary-command").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_standalone_cli_uninstalls_only_the_active_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let cases = [
+            (
+                "agy",
+                ".local/bin/agy",
+                ".gemini/antigravity-cli/settings.json",
+            ),
+            ("omp", ".local/bin/omp", ".omp/agent/config.yml"),
+            (
+                "kimi",
+                ".kimi-code/bin/kimi",
+                ".kimi-code/sessions/saved.json",
+            ),
+        ];
+        for (tool, binary, data) in cases {
+            let binary = home.join(binary);
+            let data = home.join(data);
+            fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            fs::write(&binary, [0xCF, 0xFA, 0xED, 0xFE]).unwrap();
+            touch(&data, "keep my data");
+            crate::config::set_file_mode(&binary, 0o755).unwrap();
+            let unrelated = binary.with_file_name("other-tool");
+            touch(&unrelated, "keep this executable");
+            let installation = install(&binary, &binary);
+            let mut proof = facts(&home, unknown());
+            proof.keeps = vec![data.clone()];
+            let plan = uninstall_plan(tool, &installation, &proof).unwrap();
+            assert_eq!(plan.source, UninstallSource::Native);
+            assert_eq!(plan.removes, [shown(&binary, &home)]);
+            assert!(data.exists() && unrelated.exists());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recognized_desktop_apps_use_the_trash_and_refuse_running_bundles() {
+        let temp = tempfile::tempdir().unwrap();
+        let proof = facts(temp.path(), unknown());
+        for (tool, name) in [
+            ("claude-desktop", "Claude.app"),
+            ("antigravity-app", "Antigravity.app"),
+            ("workbuddy", "WorkBuddy.app"),
+        ] {
+            let bundle = temp.path().join("Applications").join(name);
+            fs::create_dir_all(&bundle).unwrap();
+            let detected = app(&bundle);
+            let plan = app_plan(tool, &detected, false, Os::Mac, &proof).unwrap();
+            assert_eq!(plan.source, UninstallSource::App);
+            assert_eq!(plan.removes, [format!("~/Applications/{name}")]);
+            assert_eq!(
+                app_plan(tool, &detected, true, Os::Mac, &proof).unwrap_err(),
+                Blocked::AppRunning
+            );
+        }
+    }
+
     fn app(path: &Path) -> DesktopInstallation {
         DesktopInstallation {
             path: path.into(),
@@ -3253,7 +3577,7 @@ Would inspect/remove:
         let error = perform(&plan.action, &|_| {}, UNINSTALL_TIMEOUT)
             .await
             .unwrap_err();
-        assert!(error.contains("Grok installation changed"));
+        assert!(error.contains("The installation changed"));
         assert!(binary.exists());
         assert_eq!(
             fs::read_to_string(&launcher).unwrap(),

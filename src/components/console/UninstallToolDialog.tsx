@@ -17,6 +17,8 @@ import type { UninstallResult } from "@/lib/api/toolUninstall";
 
 interface Props {
   tool: string | null;
+  toolName?: string;
+  returnFocus?: () => void;
   onOpenChange: (open: boolean) => void;
   onCompleted: (result: UninstallResult) => void;
 }
@@ -28,6 +30,8 @@ export function UninstallToolDialog(props: Props) {
 }
 function UninstallContent({
   tool,
+  toolName,
+  returnFocus,
   onOpenChange,
   onCompleted,
 }: Props & { tool: string }) {
@@ -57,6 +61,11 @@ function UninstallContent({
     >
       <DialogContent
         aria-busy={job.running}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus) return;
+          event.preventDefault();
+          returnFocus();
+        }}
         onEscapeKeyDown={(event) => {
           if (job.running) event.preventDefault();
         }}
@@ -64,7 +73,9 @@ function UninstallContent({
       >
         <DialogHeader>
           <DialogTitle>
-            {t("toolUninstall.title", { tool: TOOL_META[tool]?.label ?? tool })}
+            {t("toolUninstall.title", {
+              tool: toolName ?? TOOL_META[tool]?.label ?? tool,
+            })}
           </DialogTitle>
           <DialogDescription>
             {t("toolUninstall.description")}

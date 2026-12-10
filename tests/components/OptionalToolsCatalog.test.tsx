@@ -50,6 +50,27 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("independent tool installation catalog", () => {
   it.each([
+    { os: "macOS", userAgent: "Macintosh", platform: "MacIntel" },
+    { os: "Windows", userAgent: "Windows NT 10.0", platform: "Win32" },
+  ])(
+    "opens the uninstall preview for an installed and unbound $os agent",
+    async ({ userAgent, platform }) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      render(<OptionalToolsCatalog boundTools={["codex"]} />);
+      const row = within(
+        await screen.findByRole("group", { name: "GitHub Copilot CLI" }),
+      );
+      await userEvent.click(
+        row.getByRole("button", { name: "卸载 GitHub Copilot CLI" }),
+      );
+      expect(
+        await screen.findByRole("dialog", { name: "卸载 GitHub Copilot CLI" }),
+      ).toBeVisible();
+    },
+  );
+
+  it.each([
     "Claude Code",
     "Codex",
     "OpenCode",
@@ -225,16 +246,19 @@ describe("independent tool installation catalog", () => {
     expect(screen.getByText(/Ofox 管理副本.*1.0.98/)).toBeVisible();
     expect(screen.queryByText("未安装")).not.toBeInTheDocument();
   });
-  it("gives every installed row the same official guide, with no Copilot-only management", async () => {
+  it("keeps the official guide alongside the standard macOS uninstall action", async () => {
     render(<OptionalToolsCatalog boundTools={["codex"]} />);
     const row = await screen.findByRole("group", {
       name: "GitHub Copilot CLI",
     });
     expect(
-      within(row)
-        .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["官方说明"]);
+      within(row).getByRole("button", {
+        name: "查看 GitHub Copilot CLI 官方说明",
+      }),
+    ).toBeEnabled();
+    expect(
+      within(row).getByRole("button", { name: "卸载 GitHub Copilot CLI" }),
+    ).toBeEnabled();
     expect(screen.queryByText("安装管理")).toBeNull();
     expect(localStorage.getItem("ofox-bound-tools")).toBe('["codex"]');
   });
