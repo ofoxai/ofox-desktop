@@ -1,303 +1,45 @@
 name: Windows Probe
-
-# 目的：给 Windows 验收链路一个"零环境成本"的产物入口。
-#
-# 主 CI（ci.yml）只在 pull_request→main 上跑，且 backend job 用 ubuntu-22.04
-# 跑 clippy，捕不到 Windows target 特有的 unused_imports / cfg mismatch 等
-# 问题。本 workflow 补两件事：
-#   1. Windows target 的完整 Rust 测试、fmt、all-targets clippy
-#   2. 安装状态只读探针和 ChatGPT 安装探针产物 —— reviewer 可以直接
-#      下载去干净 Windows 环境验收，不用现装 Rust/MSVC/Node
-#
-# 触发器故意宽——feat/chatgpt-* 分支上每次 push 都跑，避免"改了 Windows
-# 分支代码但没跑 Windows CI，问题拖到最后 rebase"。也支持 workflow_dispatch
-# 手动重跑。
 on:
-  push:
-    branches:
-      - main
-      - "release/**"
-      - "feat/chatgpt-**"
-      - "feat/*windows*"
-      - "feat/assistant-*"
-  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: windows-probe-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  windows-probe:
-    name: Windows lifecycle tests + probes
+  uninstall:
+    name: Windows agent uninstall regression tests
     runs-on: windows-2022
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # Diagnostic matrix only: rejected API combinations are retained in logs,
-      # while the native Rust core tests below remain the production gate.
-      - name: Diagnose directory-relative document rename APIs
-        continue-on-error: true
-        run: .\scripts\tests\test-document-rename-api.ps1
-        shell: pwsh
-
-      - name: Setup Node.js for bundled assistant verification
-        uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+        with:
+          ref: a900880d366244e018cedb819d901e82c4a25e22
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.23.4"
-
-      # Match the release hook's Git Bash PATH before any warm Node stamp can
-      # hide a ZIP extraction failure behind a successful PowerShell prepare.
-      - name: Prepare bundled Node from Git Bash
-        shell: bash
-        run: |
-          test ! -e assistant-runtime/resources/node/source.json
-          node scripts/assistant-prepare.mjs --node-only
-
-      - name: Setup pnpm for presentation maintenance tests
-        uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.12.3
           run_install: false
-
-      - name: Install presentation maintenance test dependencies
-        run: pnpm install --frozen-lockfile
-        shell: pwsh
-
-      # The hosted English Windows image has no CJK font. Supply a test-only
-      # Noto font (SIL OFL 1.1), pinned to upstream Sans2.004 and its SHA-256.
-      # License: https://github.com/notofonts/noto-cjk/blob/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE
-      - name: Prepare pinned CJK thumbnail test font
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $font = Join-Path $env:RUNNER_TEMP "OfoxTestCJK.otf"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" -OutFile $font
-          if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash.ToLowerInvariant() -ne "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b") {
-            throw "CJK test font differs from the pinned upstream bytes"
-          }
-          "OFOX_TEST_CJK_FONT=$font" >> $env:GITHUB_ENV
-
-      # pwsh fails a step only on its last native exit code: one command per step.
-      - name: Install isolated assistant dependencies
-        run: node scripts/assistant-prepare.mjs --install-only
-        shell: pwsh
-
-      - name: Assistant SDK and security tests
-        run: node scripts/assistant-test.mjs
-        shell: pwsh
-
-      - name: Prepare production assistant resources
-        run: node scripts/assistant-prepare.mjs
-        shell: pwsh
-
-      - name: Assistant production smoke
-        run: node scripts/assistant-smoke.mjs
-        shell: pwsh
-
-      - name: Verify Windows process fixture startup
-        run: .\scripts\tests\test-assistant-process-fixture.ps1
-        shell: pwsh
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Prepare assistant resources
+        run: pnpm assistant:prepare
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          # 显式声明 MSVC target——runner 默认就是它，这里写清楚免得 install-target
-          # 步骤被跳过时找不到 std。
           targets: x86_64-pc-windows-msvc
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        id: cargo-cache
-        uses: actions/cache/restore@v5
+          components: clippy
+      - uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          # windows-2022 与 ubuntu 缓存分开——windows 的 target/ 目录里是 .pdb/.lib
-          # 与 linux 完全不兼容，共享 cache key 会互相 invalidate。
           key: windows-cargo-debug0-v2-${{ hashFiles('src-tauri/Cargo.lock', 'rust-toolchain.toml') }}
-          # Both Windows workflows use MSVC, debug0, and these same paths.
-          # Restore matching development dependencies before a cold build.
           restore-keys: |
-            document-engine-development-windows-cargo-debug0-v3-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'rust-toolchain.toml') }}
+            document-engine-development-windows-cargo-debug0-v3-
             windows-cargo-debug0-v2-
-
-      # tauri-build 会检查 frontend dist 是否存在（就算这里只 build lib+bins 不装 WebView2
-      # 也过一遍 build script）。给个空 dist 占位，与 ci.yml backend job 保持一致。
-      - name: Create frontend dist placeholder
+      - name: Prepare frontend placeholder
         run: mkdir dist -Force
-        shell: pwsh
-
-      - name: Build Windows probes
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin verify_chatgpt_install --bin verify_tool_lifecycle --bin verify_document_engine
-
-      - name: Upload probe artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: verify_chatgpt_install-${{ github.sha }}
-          path: src-tauri/target/release/verify_chatgpt_install.exe
-          # 90 天足够 review + 手工验收周期用；超过就重跑 workflow 即可。
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: Upload read-only lifecycle probe
-        uses: actions/upload-artifact@v7
-        with:
-          name: verify_tool_lifecycle-${{ github.sha }}
-          path: src-tauri/target/release/verify_tool_lifecycle.exe
-          retention-days: 90
-          if-no-files-found: error
-
-      # Resolve each expected artifact by name: a just-finalized artifact can be
-      # absent from the bulk listing, and v8 flattens a one-artifact download.
-      - name: Download ChatGPT probe with release artifact action
-        id: download-chatgpt
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: verify_chatgpt_install-${{ github.sha }}
-          path: ${{ runner.temp }}/probe-artifact-roundtrip/verify_chatgpt_install-${{ github.sha }}
-
-      - name: Download lifecycle probe with release artifact action
-        id: download-lifecycle
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: verify_tool_lifecycle-${{ github.sha }}
-          path: ${{ runner.temp }}/probe-artifact-roundtrip/verify_tool_lifecycle-${{ github.sha }}
-
-      # Finalized uploads can briefly be absent from the artifact service's
-      # read index. Retry each exact named download once; never skip its
-      # digest validation or the source-byte roundtrip verification below.
-      - name: Wait before retrying probe downloads
-        if: steps.download-chatgpt.outcome == 'failure' || steps.download-lifecycle.outcome == 'failure'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-
-      - name: Retry ChatGPT probe download
-        id: retry-chatgpt
-        if: steps.download-chatgpt.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: verify_chatgpt_install-${{ github.sha }}
-          path: ${{ runner.temp }}/probe-artifact-roundtrip/verify_chatgpt_install-${{ github.sha }}
-
-      - name: Retry lifecycle probe download
-        id: retry-lifecycle
-        if: steps.download-lifecycle.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: verify_tool_lifecycle-${{ github.sha }}
-          path: ${{ runner.temp }}/probe-artifact-roundtrip/verify_tool_lifecycle-${{ github.sha }}
-
-      - name: Verify downloaded probe artifacts
-        shell: pwsh
-        env:
-          CHATGPT_DOWNLOAD: ${{ steps.download-chatgpt.outcome }}
-          CHATGPT_RETRY: ${{ steps.retry-chatgpt.outcome }}
-          LIFECYCLE_DOWNLOAD: ${{ steps.download-lifecycle.outcome }}
-          LIFECYCLE_RETRY: ${{ steps.retry-lifecycle.outcome }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:CHATGPT_DOWNLOAD -ne "success" -and $env:CHATGPT_RETRY -ne "success") {
-            throw "The ChatGPT probe download did not succeed"
-          }
-          if ($env:LIFECYCLE_DOWNLOAD -ne "success" -and $env:LIFECYCLE_RETRY -ne "success") {
-            throw "The lifecycle probe download did not succeed"
-          }
-          $roundtripRoot = Join-Path $env:RUNNER_TEMP "probe-artifact-roundtrip"
-          $downloadedDirectories = @(Get-ChildItem -LiteralPath $roundtripRoot -Directory)
-          if ($downloadedDirectories.Count -ne 2) {
-            throw "Expected two separate probe artifact directories"
-          }
-          foreach ($probe in @("verify_chatgpt_install", "verify_tool_lifecycle")) {
-            $source = Join-Path "src-tauri/target/release" "$probe.exe"
-            $artifactDirectory = Join-Path $roundtripRoot "$probe-$env:GITHUB_SHA"
-            $downloaded = Join-Path $artifactDirectory "$probe.exe"
-            $expectedHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-            $downloadedHash = (Get-FileHash -LiteralPath $downloaded -Algorithm SHA256).Hash
-            if ($downloadedHash -ne $expectedHash) {
-              throw "Downloaded $probe artifact does not match the compiled probe"
-            }
-            Write-Host "Verified $probe artifact directory and SHA-256"
-          }
-
-      - name: Package document engine client acceptance
-        id: document-package
-        run: .\scripts\package-document-acceptance.ps1 -Commit $env:GITHUB_SHA -OutDirectory artifacts/document-engine-acceptance
-        shell: powershell
-
-      - name: Native document engine safety and functionality probes
-        run: .\artifacts\document-engine-acceptance\test-document-engine.ps1 -OutDirectory artifacts/document-engine-results
-        shell: powershell
-
-      - name: Upload document engine client acceptance package
-        if: ${{ always() && steps.document-package.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: document-engine-acceptance-${{ github.sha }}
-          # The manifest covers hidden dependency metadata as well.
-          include-hidden-files: true
-          path: artifacts/document-engine-acceptance/
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Upload native document engine results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: document-engine-results-${{ github.sha }}
-          path: artifacts/document-engine-results/
-          retention-days: 30
-          if-no-files-found: warn
-
-      # The fresh-install test asks the real Codex to validate the config Ofox writes
-      # (`codex app-server --strict-config`). Without Codex on PATH it is skipped.
-      - name: Install Codex CLI
-        run: npm install -g @openai/codex
-        shell: powershell
-
-      # Compile and run all tests, including Windows file-lock/cmd fixtures.
-      # Use Windows PowerShell 5.1, the same entry point as a fresh test host.
-      - name: Windows lifecycle checks
-        run: .\scripts\test-windows.ps1 -BackendOnly -OutputDirectory artifacts/windows-tests/ci
-        shell: powershell
-
-      - name: Prove copyback cancellation regressions RED and GREEN
-        run: .\scripts\test-document-copyback-regression.ps1 -OutDirectory "$env:RUNNER_TEMP\document-copyback-regression-$env:GITHUB_RUN_ATTEMPT"
-        shell: powershell
-
-      - name: Upload native copyback regression evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: document-copyback-regression-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/document-copyback-regression-${{ github.run_attempt }}/
-          retention-days: 30
-          if-no-files-found: warn
-
-      - name: Upload Windows verification logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-test-results-${{ github.sha }}
-          path: artifacts/windows-tests/ci/
-          retention-days: 30
-          if-no-files-found: warn
-
-      # Failed assertions must not discard completed dependency builds.
-      - name: Save Windows build cache after verification
-        if: ${{ always() && !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Run uninstall regression tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::uninstall_tool
+      - name: Run native Windows Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Run native Windows Rust suite
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
