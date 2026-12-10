@@ -15,7 +15,7 @@
     "@earendil-works/pi-coding-agent": "1.5.0",
     "@earendil-works/pi-mcp": "1.5.0",
     "@napi-rs/canvas": "1.0.13",
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "7.1.1",
     "pdfjs-dist": "6.4.299",
     "pyodide": "314.0.7",
     "saxes": "5.0.1",
