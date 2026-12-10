@@ -1,8 +1,7 @@
 import { ArrowUpCircle } from "lucide-react";
-import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useUpdate } from "@/contexts/UpdateContext";
-import { settingsApi } from "@/lib/api";
+import { downloadDesktopUpdate } from "@/lib/desktopUpdateDownload";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,11 +28,8 @@ export function UpdatePill({
   const version = updateInfo?.availableVersion;
   const downloadUrl = updateInfo?.downloadUrl;
   const openDownload = () => {
-    if (!downloadUrl) return;
-    settingsApi.openExternal(downloadUrl).catch((e) => {
-      console.error("[UpdatePill] open download url failed", e);
-      toast.error(t("shell.update.openFailed"));
-    });
+    if (!downloadUrl || !version) return;
+    void downloadDesktopUpdate(version, t);
   };
 
   const label = version

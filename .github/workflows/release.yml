@@ -87,6 +87,10 @@ jobs:
           #   r2_prefix: release/linux/x64
           #   ext: AppImage
     runs-on: ${{ matrix.os }}
+    env:
+      # Public pin is compiled into the native updater. The private key is
+      # available only to the metadata signing step in the publish job.
+      OFOX_UPDATE_PUBLIC_KEY: ${{ vars.OFOX_UPDATE_PUBLIC_KEY }}
     # 构建只签名并提交公证；独立 verify-artifacts 作业完成等待和验签。
     timeout-minutes: 120
     outputs:
@@ -95,6 +99,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Require an update verification key for publishing
+        if: github.event_name == 'push' || inputs.dry_run == false
+        shell: bash
+        run: |
+          if ! [[ "${OFOX_UPDATE_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "Configure the release environment's OFOX_UPDATE_PUBLIC_KEY before publishing." >&2
+            exit 1
+          fi
 
       # 版本号是发版的唯一真相来源：三处必须一致，且 tag 前缀要对得上。
       # 打错 tag 是最容易犯的错，这里直接失败比发出错版本强。
@@ -424,6 +437,9 @@ jobs:
     name: Publish to R2
     needs: [build, verify-artifacts]
     environment: release
+    concurrency:
+      group: ofox-desktop-update-channel
+      cancel-in-progress: false
     # Only publish the exact bytes approved by verify-artifacts; never re-sign/repack here.
     runs-on: macos-15
     timeout-minutes: 30
@@ -437,6 +453,7 @@ jobs:
       BASE_URL: https://desktop.ofox.ai
       DOWNLOAD_PAGE: https://ofox.ai/download
       VERSION: ${{ needs.build.outputs.version }}
+      OFOX_UPDATE_PUBLIC_KEY: ${{ vars.OFOX_UPDATE_PUBLIC_KEY }}
 
     steps:
       - uses: actions/checkout@v4
@@ -469,6 +486,65 @@ jobs:
             echo "aws_secret_access_key=${R2_SECRET_ACCESS_KEY}"
           } > ~/.aws/credentials
           chmod 600 ~/.aws/credentials
+
+      - name: Prepare update manifests
+        shell: bash
+        env:
+          ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 cp "s3://${BUCKET}/latest.json" old.json \
+            --endpoint-url "$endpoint" --only-show-errors
+          node <<'NODE' > latest.json
+          const fs = require('node:fs');
+          const proof = JSON.parse(fs.readFileSync('artifacts/verified-release.json', 'utf8'));
+          const old = JSON.parse(fs.readFileSync('old.json', 'utf8'));
+          const { VERSION, BASE_URL, DOWNLOAD_PAGE } = process.env;
+          if (!/^\d+\.\d+\.\d+$/.test(old.version) || !/^\d+\.\d+\.\d+$/.test(VERSION)) {
+            throw new Error('Invalid version in update channel');
+          }
+          const previous = old.version.split('.').map(BigInt);
+          const current = VERSION.split('.').map(BigInt);
+          const changed = current.findIndex((part, index) => part !== previous[index]);
+          if (changed !== -1 && current[changed] < previous[changed]) {
+            throw new Error('Cannot replace a newer desktop update');
+          }
+          const prefixes = {
+            'darwin-aarch64': 'release/mac/arm',
+            'windows-x86_64': 'release/windows/x64',
+            'linux-x86_64': 'release/linux/x64',
+          };
+          const downloads = {};
+          for (const [platform, url] of Object.entries(old.downloads ?? {})) {
+            if (!Object.hasOwn(prefixes, platform) || typeof url !== 'string') continue;
+            const prefix = `${BASE_URL}/${prefixes[platform]}/`;
+            if (url.startsWith(prefix) && /^ofox_desktop_\d+\.\d+\.\d+\.(dmg|exe|AppImage)$/.test(url.slice(prefix.length))) {
+              downloads[platform] = url;
+            }
+          }
+          const sha256 = {};
+          for (const { platform, artifact } of proof.platforms) {
+            downloads[platform] = `${BASE_URL}/${prefixes[platform]}/${artifact.file}`;
+            sha256[platform] = artifact.sha256;
+          }
+          if (changed === -1 && proof.platforms.some(({ platform, artifact }) => old.sha256?.[platform] !== artifact.sha256)) {
+            throw new Error('Cannot replace the installers of an already published version');
+          }
+          console.log(JSON.stringify({
+            version: VERSION,
+            pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            notes: "",
+            downloads,
+            sha256,
+            downloadPage: DOWNLOAD_PAGE,
+          }, null, 2));
+          NODE
+
+      - name: Sign the update manifest
+        env:
+          OFOX_UPDATE_PRIVATE_KEY: ${{ secrets.OFOX_UPDATE_PRIVATE_KEY }}
+        run: node scripts/sign-desktop-update.mjs latest.json latest.signed.json
 
       - name: Upload installers to R2
         shell: bash
@@ -518,9 +594,9 @@ jobs:
           done
           echo "✅ 安装包上传完成"
 
-      # latest.json 必须「合并」而非「覆盖」：各平台可能在不同时间独立发版，
-      # 直接覆盖会抹掉其他平台的 downloads key。
-      - name: Update latest.json
+      # The signed object is self-contained. Keep the plain endpoint for older
+      # clients and the website, using the same manifest bytes.
+      - name: Upload the signed manifest and legacy download catalog
         shell: bash
         env:
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -528,84 +604,31 @@ jobs:
           set -euo pipefail
           ENDPOINT="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
 
-          # 拉现有清单；不存在则从空对象起步
-          if aws s3 cp "s3://${BUCKET}/latest.json" old.json \
-               --endpoint-url "$ENDPOINT" --only-show-errors 2>/dev/null; then
-            echo "▶ 已拉取现有 latest.json"
-          else
-            echo '{}' > old.json
-            echo "▶ 无现有 latest.json，新建"
-          fi
-
-          # 本次构建覆盖了哪些平台
-          PLATFORMS=""
-          for dir in artifacts/build-*; do
-            [ -d "$dir" ] || continue
-            PLATFORMS="${PLATFORMS} ${dir#artifacts/build-}"
+          for manifest in latest.json latest.signed.json; do
+            aws s3 cp "$manifest" "s3://${BUCKET}/$manifest" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/json" \
+              --cache-control "no-cache, max-age=0" \
+              --only-show-errors
           done
-
-          VERSION="$VERSION" BASE_URL="$BASE_URL" DOWNLOAD_PAGE="$DOWNLOAD_PAGE" \
-          PLATFORMS="$PLATFORMS" node <<'NODE' > latest.json
-          const fs = require('fs');
-          const old = JSON.parse(fs.readFileSync('old.json', 'utf8'));
-          const { VERSION, BASE_URL, DOWNLOAD_PAGE, PLATFORMS } = process.env;
-
-          const PREFIX = {
-            'darwin-aarch64': 'release/mac/arm',
-            'windows-x86_64': 'release/windows/x64',
-            'linux-x86_64':   'release/linux/x64',
-          };
-          const EXT = {
-            'darwin-aarch64': 'dmg',
-            'windows-x86_64': 'exe',
-            'linux-x86_64':   'AppImage',
-          };
-
-          // 保留其他平台既有条目，只更新本次构建的平台
-          const downloads = { ...(old.downloads || {}) };
-          for (const p of PLATFORMS.trim().split(/\s+/).filter(Boolean)) {
-            downloads[p] = `${BASE_URL}/${PREFIX[p]}/ofox_desktop_${VERSION}.${EXT[p]}`;
-          }
-
-          console.log(JSON.stringify({
-            version: VERSION,
-            pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-            notes: old.notes ?? "",   // 默认留空，避免撑爆检查更新 toast
-            downloads,
-            downloadPage: DOWNLOAD_PAGE,
-          }, null, 2));
-          NODE
-
-          echo "▶ 新 latest.json:"
-          cat latest.json
-
-          aws s3 cp latest.json "s3://${BUCKET}/latest.json" \
-            --endpoint-url "$ENDPOINT" \
-            --content-type "application/json" \
-            --cache-control "no-cache, max-age=0" \
-            --only-show-errors
-          echo "✅ 清单已更新"
 
       - name: Verify published manifest
         shell: bash
         run: |
           set -euo pipefail
-          echo "▶ 拉取 ${BASE_URL}/latest.json"
-          # CDN 可能有短暂缓存，重试几次
           for i in 1 2 3 4 5; do
-            PUBLISHED=$(curl -fsSL "${BASE_URL}/latest.json" || echo '{}')
-            GOT=$(echo "$PUBLISHED" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version || ''" 2>/dev/null || echo "")
-            if [ "$GOT" = "$VERSION" ]; then
-              echo "$PUBLISHED"
-              echo "✅ 线上清单版本 = $VERSION"
+            if curl -fsS --max-time 20 "${BASE_URL}/latest.signed.json" -o live.signed.json &&
+                cmp -s live.signed.json latest.signed.json &&
+                curl -fsS --max-time 20 "${BASE_URL}/latest.json" -o live.json &&
+                cmp -s live.json latest.json; then
+              echo "Verified both published update manifests for $VERSION"
               exit 0
             fi
-            echo "⏳ 线上仍为 '${GOT}'，等待 CDN 刷新 (${i}/5)..."
+            echo "Waiting for the CDN update manifests (${i}/5)"
             sleep 10
           done
-          echo "⚠️ 线上清单未在预期时间内更新到 $VERSION —— 可能是 CDN 缓存，请手动核对" >&2
-          # 上传已成功，缓存滞后不应判定发版失败
-          exit 0
+          echo "The published update manifests differ from the verified release." >&2
+          exit 1
 
       # 把 R2 上的同一份安装包挂到 GitHub Release，tag 页面上就能直接下载。
       - name: Create GitHub Release

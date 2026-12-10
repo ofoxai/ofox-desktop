@@ -1,3 +1,4 @@
+import { downloadDesktopUpdate } from "@/lib/desktopUpdateDownload";
 import { SettingsHealthBanner } from "./SettingsHealthBanner";
 import {
   useCallback,
@@ -7,10 +8,8 @@ import {
   useState,
   type Ref,
 } from "react";
-import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import { settingsApi } from "@/lib/api";
 import { useOfoxAccount } from "@/hooks/useOfoxAccount";
 import { useLibraryPreload } from "@/hooks/useLibraryPreload";
 import { useSessionPreload } from "@/hooks/useSessionPreload";
@@ -301,12 +300,8 @@ function ConsoleShell({
         cancelText={t("update.later")}
         onConfirm={() => {
           markPrompted();
-          const target = updateInfo?.downloadUrl;
-          if (target) {
-            settingsApi.openExternal(target).catch((e) => {
-              console.error("[ConsolePage] open download url failed", e);
-              toast.error(t("settings.openReleaseNotesFailed"));
-            });
+          if (updateInfo?.downloadUrl) {
+            void downloadDesktopUpdate(updateInfo.availableVersion, t);
           }
         }}
         onCancel={() => {

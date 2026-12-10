@@ -166,8 +166,7 @@ pub async fn ofox_set_apex(next_apex: String, app: tauri::AppHandle) -> Result<b
 pub async fn ofox_set_apex_auto(app: tauri::AppHandle) -> Result<ApexState, String> {
     crate::settings::mutate_settings(|s| s.ofox_apex_pinned = None)
         .map_err(|e| format!("写入 settings 失败: {e}"))?;
-    let client = crate::proxy::http_client::get();
-    let (detected, confident) = crate::ofox_apex::detect_apex_from_geo(&client).await;
+    let (detected, confident) = crate::ofox_apex::detect_apex_from_geo().await;
     if confident && detected != crate::ofox_apex::current_apex() {
         apply_apex_switch(&app, detected, false)
             .await

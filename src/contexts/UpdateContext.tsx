@@ -15,7 +15,7 @@ export interface UpdateInfo {
   availableVersion: string;
   notes?: string;
   pubDate?: string;
-  /** 当前平台安装包直链；选不到时为通用下载页。 */
+  /** Current platform installer URL from the authenticated update manifest. */
   downloadUrl?: string | null;
 }
 
@@ -87,8 +87,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     setError(null);
 
     try {
-      // Ofox 自托管链路：拉 R2 的 latest.json 比对版本。本应用不做自动安装，
-      // 发现新版只引导用户去下载页手动安装。
+      // The backend authenticates the manifest and checks the current platform.
       const result = await settingsApi.checkUpdates();
 
       if (result.hasUpdate) {

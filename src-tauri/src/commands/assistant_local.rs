@@ -38,8 +38,7 @@ pub async fn mutate(
         if !settings.ofox_apex_resolved.unwrap_or(false)
             && !settings.ofox_apex_pinned.unwrap_or(false)
         {
-            let client = crate::proxy::http_client::get();
-            crate::ofox_apex::probe_apex_on_startup(app, &client).await;
+            crate::ofox_apex::probe_apex_on_startup(app).await;
         }
         crate::services::assistant::tools::transaction::check_active()?;
     }

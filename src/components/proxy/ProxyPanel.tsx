@@ -60,13 +60,11 @@ export function ProxyPanel({
   const updateGlobalConfig = useUpdateGlobalProxyConfig();
 
   // 监听地址/端口的本地状态（端口用字符串以支持完全清空）
-  const [listenAddress, setListenAddress] = useState("127.0.0.1");
   const [listenPort, setListenPort] = useState("15721");
 
   // 同步全局配置到本地状态
   useEffect(() => {
     if (globalConfig) {
-      setListenAddress(globalConfig.listenAddress);
       setListenPort(String(globalConfig.listenPort));
     }
   }, [globalConfig]);
@@ -124,27 +122,6 @@ export function ProxyPanel({
   const handleSaveBasicConfig = async () => {
     if (!globalConfig) return;
 
-    // 校验地址格式（简单的 IP 地址或 localhost 校验）
-    const addressTrimmed = listenAddress.trim();
-    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
-    const isValidAddress =
-      addressTrimmed === "localhost" ||
-      addressTrimmed === "0.0.0.0" ||
-      (ipv4Regex.test(addressTrimmed) &&
-        addressTrimmed.split(".").every((n) => {
-          const num = parseInt(n);
-          return num >= 0 && num <= 255;
-        }));
-    if (!isValidAddress) {
-      toast.error(
-        t("proxy.settings.invalidAddress", {
-          defaultValue:
-            "地址无效，请输入有效的 IP 地址（如 127.0.0.1）或 localhost",
-        }),
-      );
-      return;
-    }
-
     // 严格校验端口：必须是纯数字
     const portTrimmed = listenPort.trim();
     if (!/^\d+$/.test(portTrimmed)) {
@@ -167,7 +144,7 @@ export function ProxyPanel({
     try {
       await updateGlobalConfig.mutateAsync({
         ...globalConfig,
-        listenAddress: addressTrimmed,
+        listenAddress: "127.0.0.1",
         listenPort: port,
       });
       toast.success(
@@ -523,21 +500,10 @@ export function ProxyPanel({
                       defaultValue: "监听地址",
                     })}
                   </Label>
-                  <Input
-                    id="listen-address"
-                    value={listenAddress}
-                    onChange={(e) => setListenAddress(e.target.value)}
-                    placeholder={t(
-                      "proxy.settings.fields.listenAddress.placeholder",
-                      {
-                        defaultValue: "127.0.0.1",
-                      },
-                    )}
-                  />
+                  <Input id="listen-address" value="127.0.0.1" readOnly />
                   <p className="text-xs text-muted-foreground">
                     {t("proxy.settings.fields.listenAddress.description", {
-                      defaultValue:
-                        "代理服务器监听的 IP 地址（推荐 127.0.0.1）",
+                      defaultValue: "代理仅接受此电脑上的连接。",
                     })}
                   </p>
                 </div>

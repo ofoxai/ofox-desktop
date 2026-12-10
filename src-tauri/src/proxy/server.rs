@@ -9,7 +9,7 @@
 //! a direct (non-proxied) CLI request.
 
 use super::{
-    failover_switch::FailoverSwitchManager, handlers, log_codes::srv as log_srv,
+    failover_switch::FailoverSwitchManager, handlers, local_access, log_codes::srv as log_srv,
     provider_router::ProviderRouter, providers::gemini_shadow::GeminiShadowStore, types::*,
     ProxyError,
 };
@@ -90,26 +90,24 @@ impl ProxyServer {
             return Err(ProxyError::AlreadyRunning);
         }
 
-        let addr: SocketAddr =
-            format!("{}:{}", self.config.listen_address, self.config.listen_port)
-                .parse()
-                .map_err(|e| ProxyError::BindFailed(format!("无效的地址: {e}")))?;
+        let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.config.listen_port));
 
         // 创建关闭通道
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
-        // 构建路由
-        let app = self.build_router();
 
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
+        let app = self.build_router(addr.port());
 
         log::info!("[{}] 代理服务器启动于 {addr}", log_srv::STARTED);
 
         // 更新全局代理端口，用于系统代理检测
-        crate::proxy::http_client::set_proxy_port(self.config.listen_port);
+        crate::proxy::http_client::set_proxy_port(addr.port());
 
         // 保存关闭句柄
         *self.shutdown_tx.write().await = Some(shutdown_tx);
@@ -117,8 +115,8 @@ impl ProxyServer {
         // 更新状态
         let mut status = self.state.status.write().await;
         status.running = true;
-        status.address = self.config.listen_address.clone();
-        status.port = self.config.listen_port;
+        status.address = local_access::HOST.into();
+        status.port = addr.port();
         drop(status);
 
         // 记录启动时间
@@ -129,6 +127,7 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -142,7 +141,7 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
                             let original_cases = {
@@ -193,8 +192,10 @@ impl ProxyServer {
                     _ = &mut shutdown_rx => {
                         break;
                     }
+                    _ = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
+            connections.shutdown().await;
 
             // 服务器停止后更新状态
             state.status.write().await.running = false;
@@ -205,8 +206,8 @@ impl ProxyServer {
         *self.server_handle.write().await = Some(handle);
 
         Ok(ProxyServerInfo {
-            address: self.config.listen_address.clone(),
-            port: self.config.listen_port,
+            address: local_access::HOST.into(),
+            port: addr.port(),
             started_at: chrono::Utc::now().to_rfc3339(),
         })
     }
@@ -277,7 +278,7 @@ impl ProxyServer {
         );
     }
 
-    fn build_router(&self) -> Router {
+    fn build_router(&self, port: u16) -> Router {
         Router::new()
             // 健康检查
             .route("/health", get(handlers::health_check))
@@ -326,6 +327,10 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", post(handlers::handle_gemini))
             // 提高默认请求体大小限制（避免 413 Payload Too Large）
             .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+            .layer(axum::middleware::from_fn_with_state(
+                port,
+                local_access::authorize,
+            ))
             .with_state(self.state.clone())
     }
 
@@ -350,5 +355,121 @@ impl ProxyServer {
             .provider_router
             .reset_provider_breaker(provider_id, app_type)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http::{Request, StatusCode};
+    use tower::Service;
+
+    #[tokio::test]
+    async fn local_proxy_requires_credentials_for_health() {
+        let server = ProxyServer::new(
+            ProxyConfig::default(),
+            Arc::new(Database::memory().unwrap()),
+            None,
+        );
+        let request = Request::builder()
+            .uri("/health")
+            .header("host", "127.0.0.1:15721")
+            .body(Body::empty())
+            .unwrap();
+        let response = server.build_router(15721).call(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn local_proxy_rejects_browser_origins_and_invalid_hosts() {
+        let server = ProxyServer::new(
+            ProxyConfig::default(),
+            Arc::new(Database::memory().unwrap()),
+            None,
+        );
+        let router = server.build_router(15721);
+        for header in ["authorization", "x-api-key", "x-goog-api-key"] {
+            let value = if header == "authorization" {
+                format!("Bearer {}", local_access::token())
+            } else {
+                local_access::token().to_owned()
+            };
+            for (host, origin, expected) in [
+                ("127.0.0.1:15721", None, StatusCode::OK),
+                ("localhost:15721", None, StatusCode::OK),
+                ("example.test:15721", None, StatusCode::FORBIDDEN),
+                ("127.0.0.1:15721", Some("null"), StatusCode::FORBIDDEN),
+                (
+                    "127.0.0.1:15721",
+                    Some("https://example.test"),
+                    StatusCode::FORBIDDEN,
+                ),
+            ] {
+                let mut builder = Request::builder().uri("/health").header("host", host);
+                if let Some(origin) = origin {
+                    builder = builder.header("origin", origin);
+                }
+                let request = builder
+                    .header(header, value.as_str())
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(
+                    router.clone().call(request).await.unwrap().status(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn local_proxy_binds_loopback_for_legacy_listen_addresses() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let config = ProxyConfig {
+            listen_address: "0.0.0.0".into(),
+            listen_port: 0,
+            ..Default::default()
+        };
+        let server = ProxyServer::new(config, Arc::new(Database::memory().unwrap()), None);
+        let info = server.start().await.unwrap();
+        assert_eq!(info.address, local_access::HOST);
+        assert_ne!(info.port, 0);
+        let mut connection = BufReader::new(
+            tokio::net::TcpStream::connect((local_access::HOST, info.port))
+                .await
+                .unwrap(),
+        );
+        let request = format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
+            info.port,
+            local_access::token(),
+        );
+        connection
+            .get_mut()
+            .write_all(request.as_bytes())
+            .await
+            .unwrap();
+        let mut status = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            connection.read_line(&mut status),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(status.starts_with("HTTP/1.1 200"));
+        server.stop().await.unwrap();
+        let mut remaining = Vec::new();
+        let closed = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            connection.read_to_end(&mut remaining),
+        )
+        .await
+        .unwrap();
+        if let Err(error) = closed {
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        }
+        crate::proxy::http_client::set_proxy_port(ProxyConfig::default().listen_port);
     }
 }

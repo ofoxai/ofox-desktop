@@ -251,7 +251,7 @@ pub(crate) async fn launch(app: &AppHandle) -> Result<(), String> {
     let settings = crate::settings::get_settings();
     if !settings.ofox_apex_resolved.unwrap_or(false) && !settings.ofox_apex_pinned.unwrap_or(false)
     {
-        crate::ofox_apex::probe_apex_on_startup(app, &crate::proxy::http_client::get()).await;
+        crate::ofox_apex::probe_apex_on_startup(app).await;
     }
     let auth = app.state::<super::ofox_auth::OfoxAuthState>();
     let state = app.state::<crate::AppState>();

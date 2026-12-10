@@ -1,5 +1,18 @@
 # Agent wiring
 
+The provider proxy listens on IPv4 loopback. Explicit takeover of Claude Code,
+Codex and Gemini uses a process-local credential in the tool's normal auth
+field. The listener accepts native requests without an `Origin` header and
+validates the local host and credential before forwarding. The credential never
+becomes provider auth. Crash recovery recognizes both the old takeover
+placeholder and the current credential format. Direct OFox bindings keep their
+normal connection and API key.
+
+Usage scripts use the selected transport without following redirects. Region
+detection uses Ofox's HTTPS endpoint and considers an unavailable or ambiguous
+response unresolved. This preserves a saved region on network failure and
+respects manually pinned preferences.
+
 This describes the implementation in this repository. External agents may change their own precedence and schemas; validate the installed version before changing it. Paths below use `~` as the user's home, not a developer-specific path. Shared policies are in [AGENTS](../AGENTS.md); unresolved limits are listed [separately](known-limitations.md).
 
 The builtin Assistant's [task progress](assistant-progress.md) is presentation

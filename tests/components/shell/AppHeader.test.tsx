@@ -21,7 +21,10 @@ const mocks = vi.hoisted(() => ({
     },
     dismissUpdate: vi.fn(),
   },
-  openExternal: vi.fn().mockResolvedValue(undefined),
+  downloadUpdate: vi.fn().mockResolvedValue(true),
+  toastLoading: vi.fn().mockReturnValue("update-download"),
+  toastSuccess: vi.fn(),
+  toastDismiss: vi.fn(),
   toastError: vi.fn(),
 }));
 
@@ -33,9 +36,16 @@ vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => mocks.update,
 }));
 vi.mock("@/lib/api", () => ({
-  settingsApi: { openExternal: mocks.openExternal },
+  settingsApi: { downloadUpdate: mocks.downloadUpdate },
 }));
-vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
+vi.mock("sonner", () => ({
+  toast: {
+    loading: mocks.toastLoading,
+    success: mocks.toastSuccess,
+    dismiss: mocks.toastDismiss,
+    error: mocks.toastError,
+  },
+}));
 
 function Page({
   page,
@@ -231,7 +241,7 @@ describe("UpdatePill", () => {
     expect(screen.queryByRole("button", { name: /新版本/ })).toBeNull();
   });
 
-  it("names the new version and offers 立即更新 and 跳过此版本", async () => {
+  it("downloads the advertised version through the native verifier and offers to skip it", async () => {
     mocks.update.hasUpdate = true;
     mocks.update.updateInfo = {
       availableVersion: "1.4.0",
@@ -242,19 +252,16 @@ describe("UpdatePill", () => {
     expect(pill).toHaveClass("bg-brand-soft");
 
     await userEvent.click(pill);
-    await userEvent.click(screen.getByRole("menuitem", { name: "立即更新" }));
-    expect(mocks.openExternal).toHaveBeenCalledWith(
-      "https://example.test/Ofox.dmg",
-    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "下载安装包" }));
+    expect(mocks.downloadUpdate).toHaveBeenCalledWith("1.4.0");
 
     await userEvent.click(pill);
     await userEvent.click(screen.getByRole("menuitem", { name: "跳过此版本" }));
     expect(mocks.update.dismissUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it("says so when the download page cannot be opened", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.openExternal.mockRejectedValueOnce(new Error("denied"));
+  it("reports a failed installer download or signature check", async () => {
+    mocks.downloadUpdate.mockRejectedValueOnce(new Error("denied"));
     mocks.update.hasUpdate = true;
     mocks.update.updateInfo = {
       availableVersion: "1.4.0",
@@ -265,10 +272,12 @@ describe("UpdatePill", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "新版本 v1.4.0" }),
     );
-    await userEvent.click(screen.getByRole("menuitem", { name: "立即更新" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "下载安装包" }));
 
     await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith("无法打开下载页面"),
+      expect(mocks.toastError).toHaveBeenCalledWith("无法下载或校验安装包", {
+        id: "update-download",
+      }),
     );
   });
 });

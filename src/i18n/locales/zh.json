@@ -298,8 +298,11 @@
     "settings": "设置",
     "update": {
       "pill": "新版本 v{{version}}",
-      "now": "立即更新",
-      "openFailed": "无法打开下载页面"
+      "now": "下载安装包",
+      "openFailed": "无法打开下载页面",
+      "verifyingDownload": "正在下载并校验安装包…",
+      "saved": "已保存经校验的安装包",
+      "downloadFailed": "无法下载或校验安装包"
     },
     "openFailed": "无法打开链接",
     "usage": {
@@ -2385,7 +2388,7 @@
         "listenAddress": {
           "label": "监听地址",
           "placeholder": "127.0.0.1",
-          "description": "路由服务器监听的 IP 地址（推荐 127.0.0.1）"
+          "description": "代理仅接受此电脑上的连接。"
         },
         "listenPort": {
           "label": "监听端口",

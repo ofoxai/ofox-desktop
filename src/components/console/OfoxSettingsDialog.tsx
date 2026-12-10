@@ -1,3 +1,4 @@
+import { downloadDesktopUpdate } from "@/lib/desktopUpdateDownload";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -282,9 +283,7 @@ export default function OfoxSettingsDialog({
   }, [loggingOut, refetch, onOpenChange, t]);
 
   const handleCheckUpdate = useCallback(async () => {
-    // 查自托管清单（Cloudflare R2 上的 desktop.ofox.ai/latest.json），与当前
-    // 版本比对；有新版引导用户手动下载，不做应用内自动安装。详见 `tool-release`
-    // skill 与 `misc.rs::check_for_updates`。
+    // Compare the authenticated release manifest with the installed version.
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
@@ -299,17 +298,9 @@ export default function OfoxSettingsDialog({
             ? {
                 label: t("uiCopy.download"),
                 onClick: () => {
-                  // 先关掉设置弹窗——Radix Dialog 的 focus trap / pointer-events
-                  // 锁定会吞掉浮在它之上的 sonner toast action 点击，关闭后再
-                  // 打开外链才可靠。
+                  // Release the settings dialog focus trap before the save dialog.
                   onOpenChange(false);
-                  settingsApi.openExternal(url).catch((err) => {
-                    console.error(
-                      "[OfoxSettingsDialog] openExternal failed",
-                      err,
-                    );
-                    toast.error(t("uiCopy.openDownloadFailed"));
-                  });
+                  void downloadDesktopUpdate(result.latestVersion, t);
                 },
               }
             : undefined,

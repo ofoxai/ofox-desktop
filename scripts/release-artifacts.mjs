@@ -62,12 +62,24 @@ async function installer(root, platform, version) {
     throw new Error("unexpectedArtifact");
   return { file, ...(await digest(join(root, file))) };
 }
+
+function updatePin(value) {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string") throw new Error("invalidUpdatePublicKey");
+  const key = Buffer.from(value.trim(), "base64");
+  if (key.length !== 32 || key.toString("base64") !== value.trim()) {
+    throw new Error("invalidUpdatePublicKey");
+  }
+  return key.toString("base64");
+}
+
 export async function recordBuild({
   root,
   output,
   platform,
   version,
   sourceSha,
+  updatePublicKey,
 }) {
   requireInput(sourceSha, version);
   const result = {
@@ -75,6 +87,7 @@ export async function recordBuild({
     sourceSha,
     version,
     platform,
+    updatePublicKey: updatePin(updatePublicKey),
     artifact: await installer(root, platform, version),
   };
   await saveJson(output, result);
@@ -271,6 +284,7 @@ export async function verifyRelease({
   )
     throw new Error("unexpectedArtifact");
   const records = [];
+  let publicKey;
   // Validate every platform before any notarization/stapling side effect.
   for (const platform of Object.keys(platforms)) {
     const build = await json(
@@ -283,6 +297,11 @@ export async function verifyRelease({
       build.platform !== platform
     )
       throw new Error("buildProvenanceMismatch");
+    const buildKey = updatePin(build.updatePublicKey);
+    if (publicKey !== undefined && buildKey !== publicKey) {
+      throw new Error("updateKeyMismatch");
+    }
+    publicKey = buildKey;
     const artifact = await installer(
       join(artifactsRoot, `build-${platform}`),
       platform,
@@ -330,6 +349,7 @@ export async function verifyRelease({
     schemaVersion: 1,
     sourceSha,
     version,
+    updatePublicKey: publicKey,
     verifiedAt: new Date().toISOString(),
     platforms: records,
   };
@@ -337,7 +357,12 @@ export async function verifyRelease({
   return manifest;
 }
 
-export async function checkRelease({ artifactsRoot, sourceSha, version }) {
+export async function checkRelease({
+  artifactsRoot,
+  sourceSha,
+  version,
+  expectedUpdatePublicKey,
+}) {
   requireInput(sourceSha, version);
   const proof = await json(join(artifactsRoot, "verified-release.json"));
   if (
@@ -348,6 +373,12 @@ export async function checkRelease({ artifactsRoot, sourceSha, version }) {
     proof.platforms.length !== 2
   )
     throw new Error("verificationProvenanceMismatch");
+  if (
+    expectedUpdatePublicKey !== undefined &&
+    updatePin(proof.updatePublicKey) !== updatePin(expectedUpdatePublicKey)
+  ) {
+    throw new Error("updateKeyMismatch");
+  }
   const expectedDirectories = [
     "verified-release.json",
     ...Object.keys(platforms).map((platform) => `build-${platform}`),
@@ -397,6 +428,7 @@ async function main() {
       root: "dist-release",
       output: "build-provenance.json",
       platform: process.env.RELEASE_PLATFORM,
+      updatePublicKey: process.env.OFOX_UPDATE_PUBLIC_KEY,
     });
   else if (mode === "verify")
     await verifyRelease({
@@ -412,7 +444,11 @@ async function main() {
       },
     });
   else if (mode === "check")
-    await checkRelease({ ...shared, artifactsRoot: "artifacts" });
+    await checkRelease({
+      ...shared,
+      artifactsRoot: "artifacts",
+      expectedUpdatePublicKey: process.env.OFOX_UPDATE_PUBLIC_KEY,
+    });
   else
     throw new Error("usage: release-artifacts.mjs record-build|verify|check");
   console.log(`Release artifacts ${mode} passed for ${shared.sourceSha}`);

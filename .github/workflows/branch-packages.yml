@@ -6,6 +6,11 @@ on:
   push:
     branches: ["release/**"]
   workflow_dispatch:
+    inputs:
+      verify_windows_authenticode:
+        description: Verify the Windows installer with an isolated test certificate
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -202,6 +207,12 @@ jobs:
           fs.mkdirSync('dist-release');
           fs.copyFileSync(path.join(directory, files[0]), `dist-release/ofox_desktop_${version}.${extension}`);
           NODE
+      - name: Verify test Authenticode on an installer copy
+        if: runner.os == 'Windows' && inputs.verify_windows_authenticode
+        shell: powershell
+        env:
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: .\scripts\tests\test-desktop-authenticode.ps1 -InstallerPath "dist-release/ofox_desktop_$env:VERSION.exe"
       - name: Record source and SHA-256
         shell: bash
         env:

@@ -389,8 +389,7 @@ pub async fn ofox_bind_tool(
         // New native configurations must use the completed region decision.
         // The existing probe retains the documented fallback when offline and
         // reconciles managed URLs on the next successful startup detection.
-        let client = crate::proxy::http_client::get();
-        crate::ofox_apex::probe_apex_on_startup(&app_handle, &client).await;
+        crate::ofox_apex::probe_apex_on_startup(&app_handle).await;
     }
     // `modelSelection` remains accepted for compatibility with older renderer
     // builds while the multi-model UI sends `modelSelections`.

@@ -2444,3 +2444,15 @@ invalidation and performance acceptance is pending.
 For dsh 0.2 profile diagnosis, Ofox preserves root-level plugin inserts when editing model overrides. The resource library cannot edit MCP services defined inside an insert. Retrying a local repair request allows inspection of the selected tool; a new explicit repair request is required to run another mutation.
 
 Assistant request receipts include the observed request-write stage and a bounded network failure category when a model dispatch fails before an HTTP response. Previously saved receipts have no such fields. A pre-write reset alone cannot identify which network hop closed the connection.
+
+## Desktop signing and local proxy hardening
+
+- The desktop's signed update channel requires a production Ed25519 key and a
+  release built with its public pin. Older installed releases still use the
+  legacy download catalog. The branch preview does not publish either manifest.
+- The Windows Authenticode test uses a short-lived certificate in a disposable
+  runner. Public-trust Windows signing is pending SignPath Foundation approval.
+  The test certificate is not available to the release workflow.
+- Regional fallback was exercised with country fixtures for both apexes. The
+  HTTPS endpoint's availability on a native mainland-China network has not
+  been verified.

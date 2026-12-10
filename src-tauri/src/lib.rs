@@ -1183,8 +1183,7 @@ pub fn run() {
             // OfoxAuthState 注册之后）。再安全迁移各工具现存的 OFox 网关地址。
             let apex_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let client = crate::proxy::http_client::get();
-                crate::ofox_apex::probe_apex_on_startup(&apex_handle, &client).await;
+                crate::ofox_apex::probe_apex_on_startup(&apex_handle).await;
                 if let Some(state) = apex_handle.try_state::<crate::store::AppState>() {
                     if !commands::ofox_apex::reconcile_tool_endpoints(&state.db).await {
                         log::warn!("[OfoxApex] startup retained tool endpoint conflicts");
@@ -1519,6 +1518,7 @@ pub fn run() {
             commands::set_log_config,
             commands::restart_app,
             commands::check_for_updates,
+            commands::download_desktop_update,
             commands::is_portable_mode,
             commands::copy_text_to_clipboard,
             commands::get_claude_plugin_status,

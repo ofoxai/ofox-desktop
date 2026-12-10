@@ -100,6 +100,8 @@ indexmap = { version = "2", features = ["serde"] }
 rust_decimal = "1.33"
 uuid = { version = "1.11", features = ["v4"] }
 sha2 = "0.10"
+ring = "0.17"
+subtle = "2.6"
 sha1 = "0.10"
 json5 = "0.4"
 json-five = "0.3.1"

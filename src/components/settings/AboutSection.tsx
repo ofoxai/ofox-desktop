@@ -1,3 +1,4 @@
+import { downloadDesktopUpdate } from "@/lib/desktopUpdateDownload";
 import { useCallback, useEffect, useState } from "react";
 import { Copy, ExternalLink, Info, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -58,8 +59,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   }, [t]);
 
   const handleCheckUpdate = useCallback(async () => {
-    // Ofox Desktop 自托管更新：拉 R2 的 latest.json 比对版本。本应用不做自动
-    // 安装，发现新版只提示并引导用户去下载页手动安装。
+    // Compare the authenticated release manifest with the installed version.
     setIsCheckingUpdate(true);
     try {
       const result = await settingsApi.checkUpdates();
@@ -80,13 +80,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             ? {
                 label: t("settings.goDownload"),
                 onClick: () => {
-                  settingsApi.openExternal(target).catch((error) => {
-                    console.error(
-                      "[AboutSection] open download url failed",
-                      error,
-                    );
-                    toast.error(t("settings.openReleaseNotesFailed"));
-                  });
+                  void downloadDesktopUpdate(result.latestVersion, t);
                 },
               }
             : undefined,

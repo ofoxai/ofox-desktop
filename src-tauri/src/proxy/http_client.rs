@@ -243,6 +243,17 @@ pub(crate) fn mcp_check_client() -> Result<Client, String> {
         .map_err(|_| "MCP client unavailable".into())
 }
 
+/// Scope the redirect policy to requests that validate or pin their destination.
+pub(crate) fn no_redirect_client() -> Result<Client, String> {
+    let builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30));
+    configure_client_proxy(builder, get_current_proxy_url().as_deref())?
+        .build()
+        .map_err(|_| "HTTP client unavailable".into())
+}
+
 /// Paid media operations must never follow redirects or replay a POST.
 /// Reuse the global client's proxy policy while keeping this stricter
 /// redirect policy scoped to media requests.
