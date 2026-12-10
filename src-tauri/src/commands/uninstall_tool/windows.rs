@@ -451,12 +451,11 @@ pub(super) async fn check_ready(action: &Removal) -> Result<(), String> {
         } => {
             scan_backup(source).await?;
         }
-        Removal::MiniMax { prefix, install } => {
+        Removal::MiniMax { prefix, install }
             if running_under(prefix).await?
-                || minimax_receipt(prefix, prefix).as_ref() != Some(install)
-            {
-                return Err("Quit MiniMax Code and check the uninstall preview again".into());
-            }
+                || minimax_receipt(prefix, prefix).as_ref() != Some(install) =>
+        {
+            return Err("Quit MiniMax Code and check the uninstall preview again".into());
         }
         _ => {}
     }

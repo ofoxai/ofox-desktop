@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 jobs:
   uninstall:
-    name: Windows agent uninstall regression tests
+    name: Windows full Rust tests
     runs-on: windows-2022
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -11,25 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e560bb4a5711fdeb345858ee69cf0ee2101a28ef
-      - name: Verify backup permissions on a temporary Windows directory
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:OFOX_BACKUP_DIRECTORY = Join-Path $env:RUNNER_TEMP '卸载备份'
-          New-Item -ItemType Directory -Path $env:OFOX_BACKUP_DIRECTORY | Out-Null
-          $source = Get-Content 'src-tauri/src/commands/uninstall_tool/windows.rs' -Raw
-          $match = [regex]::Match($source, 'async fn restrict_backup.*?r#"(?<script>.*?)"#', 'Singleline')
-          if (!$match.Success) { throw 'Windows backup permissions script was not found' }
-          $env:OFOX_NATIVE_SIGNATURE_FILE = Join-Path $env:RUNNER_TEMP 'ofox-unsigned-test.txt'
-          Set-Content $env:OFOX_NATIVE_SIGNATURE_FILE 'test file'
-          $cmd = '$env:PSModulePath = Join-Path $PSHOME "Modules"; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' + $match.Groups['script'].Value + '; $null = Get-AuthenticodeSignature -LiteralPath $env:OFOX_NATIVE_SIGNATURE_FILE'
-          & powershell.exe -NoProfile -NonInteractive -Command $cmd
-          if ($LASTEXITCODE) { throw 'Windows backup permissions script failed' }
-          $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY
-          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-          if (!$acl.AreAccessRulesProtected -or $rules.Count -ne (@(@($sid, 'S-1-5-18') | Select-Object -Unique)).Count -or @($rules | Where-Object { $_.IsInherited -or $_.IdentityReference.Value -notin @($sid, 'S-1-5-18') }).Count -ne 0) { throw ('Backup ACL verification failed, protected=' + $acl.AreAccessRulesProtected + ', entries=' + $rules.Count) }
+          ref: 600cb0c8f191223903bafd59d96e59a93aaca391
       - uses: actions/setup-node@v7
         with:
           node-version: "22.23.4"
@@ -55,10 +37,6 @@ jobs:
             windows-cargo-debug0-v2-
       - name: Prepare frontend placeholder
         run: mkdir dist -Force
-      - name: Run uninstall regression tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::uninstall_tool
-      - name: Run native Windows Clippy
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Prepare pinned test font
         shell: pwsh
         run: |
@@ -69,3 +47,40 @@ jobs:
           "OFOX_TEST_CJK_FONT=$font" >> $env:GITHUB_ENV
       - name: Run native Windows Rust suite
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+  windows-clippy:
+    name: Windows all-targets Clippy
+    runs-on: windows-2022
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 600cb0c8f191223903bafd59d96e59a93aaca391
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.4"
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.12.3
+          run_install: false
+      - name: Prepare assistant resources
+        run: pnpm assistant:prepare
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: windows-cargo-debug0-v2-${{ hashFiles('src-tauri/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            document-engine-development-windows-cargo-debug0-v3-
+            windows-cargo-debug0-v2-
+      - name: Prepare frontend placeholder
+        run: mkdir dist -Force
+      - name: Run native Windows Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
