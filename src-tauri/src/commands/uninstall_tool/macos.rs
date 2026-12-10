@@ -51,7 +51,7 @@ impl MiniMaxInstallation {
     }
 }
 
-fn directory_identity(path: &Path) -> Option<(u64, u64)> {
+pub(super) fn directory_identity(path: &Path) -> Option<(u64, u64)> {
     let metadata = fs::symlink_metadata(path).ok()?;
     metadata
         .is_dir()

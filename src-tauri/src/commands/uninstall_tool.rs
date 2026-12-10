@@ -83,9 +83,14 @@ pub(crate) enum Action {
     #[cfg(target_os = "macos")]
     RemoveManagedCopilot,
     #[cfg(target_os = "windows")]
-    Windows(windows::Removal),
+    Windows(Box<windows::Removal>),
     /// Move a macOS app bundle to the Trash.
-    Trash(PathBuf),
+    #[cfg(any(not(target_os = "windows"), test))]
+    Trash {
+        bundle: PathBuf,
+        #[cfg(target_os = "macos")]
+        identity: (u64, u64),
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,6 +549,9 @@ fn hermes_removes(install: &Installation, facts: &Facts) -> Vec<String> {
         .as_deref()
         .map(|output| hermes_dry_run_actions(output, home))
         .unwrap_or_default();
+    if cfg!(target_os = "windows") && !listed.is_empty() {
+        return listed;
+    }
     let checkout = install
         .real
         .ancestors()
@@ -742,11 +750,18 @@ pub(crate) fn app_plan(
             {
                 return Err(manual_app(None, UninstallBlock::UnknownSource));
             }
+            #[cfg(target_os = "macos")]
+            let identity = macos::directory_identity(&bundle)
+                .ok_or_else(|| manual_app(None, UninstallBlock::UnknownSource))?;
             Ok(UninstallPlan {
                 source: UninstallSource::App,
                 command: None,
                 removes: vec![shown(&bundle, &facts.home)],
-                action: Action::Trash(bundle),
+                action: Action::Trash {
+                    bundle,
+                    #[cfg(target_os = "macos")]
+                    identity,
+                },
                 keeps: keeps_shown(facts),
             })
         }
@@ -1233,14 +1248,6 @@ fn decide(
 fn confirmation_for(tool: &str, plan: &UninstallPlan) -> String {
     let mut witness = Sha256::new();
     witness.update(format!("{tool}:{plan:?}"));
-    #[cfg(target_os = "macos")]
-    if let Action::Trash(bundle) = &plan.action {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(metadata) = std::fs::symlink_metadata(bundle) {
-            witness.update(metadata.dev().to_le_bytes());
-            witness.update(metadata.ino().to_le_bytes());
-        }
-    }
     format!("{:x}", witness.finalize())
 }
 
@@ -1347,6 +1354,7 @@ pub(crate) async fn uninstall<E: Effects>(
     let inspection = effects.inspect(tool).await?;
     let plan = match decide(tool, &inspection, &home, kept_data(tool), effects.os()) {
         Decision::Plan(plan) => plan,
+        _ if confirmation.is_some() => return Err("UNINSTALL_TARGET_CHANGED".into()),
         Decision::NotInstalled => return Err("Tool is not installed".into()),
         Decision::Manual(manual) => {
             return Err(format!("Uninstall blocked: {}", manual.reason.code()))
@@ -1673,10 +1681,14 @@ pub(crate) async fn perform(
             command.envs(env.iter().map(|(name, value)| (name, value)));
             run_command(command, log, timeout).await
         }
-        Action::Trash(bundle) => {
+        #[cfg(any(not(target_os = "windows"), test))]
+        Action::Trash {
+            bundle,
             #[cfg(target_os = "macos")]
-            if bundle_running(bundle).await?
-                || !std::fs::symlink_metadata(bundle).is_ok_and(|entry| entry.is_dir())
+            identity,
+        } => {
+            #[cfg(target_os = "macos")]
+            if bundle_running(bundle).await? || macos::directory_identity(bundle) != Some(*identity)
             {
                 return Err("Quit the app and check the uninstall preview again".into());
             }
@@ -1687,7 +1699,7 @@ pub(crate) async fn perform(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), any(not(target_os = "windows"), test)))]
 fn trash_bundle(_bundle: &Path) -> Result<(), String> {
     Err("Moving an app to the Trash is only supported on macOS".into())
 }
@@ -1885,7 +1897,16 @@ async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
     let supported_hermes =
         supported_hermes && windows::hermes_installation(&install, &crate::config::get_home_dir());
     let (hermes_help, hermes_dry_run) = if supported_hermes {
-        hermes_probe(&install).await
+        let (help, dry_run) = hermes_probe(&install).await;
+        if cfg!(target_os = "windows")
+            && dry_run.as_deref().is_none_or(|output| {
+                hermes_dry_run_actions(output, &crate::config::get_home_dir()).is_empty()
+            })
+        {
+            (None, None)
+        } else {
+            (help, dry_run)
+        }
     } else {
         (None, None)
     };
@@ -1904,7 +1925,7 @@ struct Live {
 }
 
 impl Live {
-    fn new(app: AppHandle, state: &State<'_, AppState>, auth: &State<'_, OfoxAuthState>) -> Self {
+    fn new(app: AppHandle, state: &AppState, auth: &OfoxAuthState) -> Self {
         Self {
             app,
             db: state.db.clone(),
@@ -1966,6 +1987,13 @@ impl Effects for Live {
     }
 
     async fn check_ready(&self, action: &Action) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let Action::Trash { bundle, identity } = action {
+            if bundle_running(bundle).await? || macos::directory_identity(bundle) != Some(*identity)
+            {
+                return Err("Quit the app and check the uninstall preview again".into());
+            }
+        }
         #[cfg(target_os = "macos")]
         if let Action::RemoveMiniMax(installation) = action {
             if processes_running_under(&installation.prefix).await? || !installation.unchanged() {
@@ -2714,7 +2742,11 @@ Would inspect/remove:
                 "Code checkout: ~/.hermes/hermes-agent",
             ]
         );
-        assert_eq!(extra, leftovers);
+        if cfg!(target_os = "windows") {
+            assert!(extra.is_empty());
+        } else {
+            assert_eq!(extra, leftovers);
+        }
 
         // Otherwise what it is known to do, never just the launcher.
         facts.hermes_dry_run = None;
@@ -2969,6 +3001,7 @@ Would inspect/remove:
     fn the_macos_chatgpt_app_is_moved_to_the_trash() {
         let temp = tempfile::tempdir().unwrap();
         let bundle = temp.path().join("Applications/ChatGPT.app");
+        fs::create_dir_all(&bundle).unwrap();
         let plan = app_plan(
             "chatgpt",
             &app(&bundle),
@@ -2978,7 +3011,7 @@ Would inspect/remove:
         )
         .unwrap();
         assert_eq!(plan.source, UninstallSource::App);
-        assert_eq!(plan.action, Action::Trash(bundle));
+        assert!(matches!(plan.action, Action::Trash { bundle: removed, .. } if removed == bundle));
         assert_eq!(plan.command, None);
         assert_eq!(plan.removes, ["~/Applications/ChatGPT.app"]);
         assert_eq!(plan.keeps, ["~/.codex"]);

@@ -324,11 +324,11 @@ pub(super) async fn desktop_plan(
             return Ok(Some((
                 UninstallPlan {
                     source: UninstallSource::App,
-                    action: Action::Windows(Removal::Appx {
+                    action: Action::Windows(Box::new(Removal::Appx {
                         family,
                         package,
                         backup,
-                    }),
+                    })),
                     command: None,
                     removes: vec![family.into()],
                     keeps,
@@ -370,13 +370,13 @@ pub(super) async fn desktop_plan(
         UninstallPlan {
             source: UninstallSource::App,
             command: Some(super::render_command(&program, &args)),
-            action: Action::Windows(Removal::Registered {
+            action: Action::Windows(Box::new(Removal::Registered {
                 tool,
                 application: app.path.clone(),
                 program,
                 args,
                 elevate,
-            }),
+            })),
             removes: vec![shown(&app.path, &facts.home)],
             keeps: super::keeps_shown(facts),
         },
@@ -825,6 +825,15 @@ pub(super) fn hermes_installation(install: &Installation, home: &Path) -> bool {
                 && safe_regular_path(&install.path).is_some()
         })
         && receipt_verified
+        && super::holds_only(
+            &bin,
+            &[
+                "hermes.exe",
+                "hermes.cmd",
+                "hermes-acp.exe",
+                "hermes-acp.cmd",
+            ],
+        )
         && safe_regular_path(&checkout.join("hermes_cli/uninstall.py")).is_some()
 }
 
@@ -985,7 +994,7 @@ pub(super) fn vendor_plan(
             removes: vec![shown(&prefix, &facts.home)],
             keeps: super::keeps_shown(facts),
             command: None,
-            action: Action::Windows(Removal::MiniMax { prefix, install }),
+            action: Action::Windows(Box::new(Removal::MiniMax { prefix, install })),
         });
     }
     let expected = match tool {
@@ -1045,7 +1054,7 @@ pub(super) fn vendor_plan(
         removes,
         keeps: super::keeps_shown(facts),
         command: None,
-        action: Action::Windows(Removal::Files(files)),
+        action: Action::Windows(Box::new(Removal::Files(files))),
     })
 }
 
