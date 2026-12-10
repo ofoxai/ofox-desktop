@@ -42,7 +42,8 @@ pub(crate) struct MiniMaxInstallation {
 
 impl MiniMaxInstallation {
     pub(super) fn unchanged(&self) -> bool {
-        directory_identity(&self.prefix) == Some(self.identity)
+        super::idle_minimax_update(&self.prefix)
+            && directory_identity(&self.prefix) == Some(self.identity)
             && regular_text(&self.prefix.join("install.json"), 65536).as_deref()
                 == Some(self.receipt.as_str())
             && regular_text(&self.prefix.join("current"), 128).as_deref()
@@ -93,6 +94,8 @@ fn minimax(install: &Installation, facts: &Facts) -> Option<UninstallPlan> {
     let receipt_text = regular_text(&prefix.join("install.json"), 65536)?;
     let receipt: serde_json::Value = serde_json::from_str(&receipt_text).ok()?;
     if receipt["product"] != "minimax-code"
+        || receipt["updateOwner"] != "npm-prefix"
+        || !super::idle_minimax_update(&prefix)
         || receipt["schemaVersion"] != 2
         || receipt["layoutVersion"] != 2
         || receipt["releasesDirectory"] != "releases"
@@ -249,26 +252,28 @@ pub(super) fn aider_plan(install: &Installation, facts: &Facts) -> Option<Uninst
         return None;
     }
     let store = venv.parent()?;
-    let (manager, args, directory_env, bin_env, root) =
-        if store.ends_with("uv/tools") && venv.join("uv-receipt.toml").is_file() {
-            (
-                "uv",
-                vec!["tool", "uninstall", "aider-chat"],
-                "UV_TOOL_DIR",
-                "UV_TOOL_BIN_DIR",
-                store,
-            )
-        } else if store.ends_with("pipx/venvs") && venv.join("pipx_metadata.json").is_file() {
-            (
-                "pipx",
-                vec!["uninstall", "aider-chat"],
-                "PIPX_HOME",
-                "PIPX_BIN_DIR",
-                store.parent()?,
-            )
-        } else {
-            return None;
-        };
+    let (manager, args, directory_env, bin_env, root) = if store.ends_with("uv/tools")
+        && venv.join("uv-receipt.toml").is_file()
+        && super::known_uv_tool_store(store)
+    {
+        (
+            "uv",
+            vec!["tool", "uninstall", "aider-chat"],
+            "UV_TOOL_DIR",
+            "UV_TOOL_BIN_DIR",
+            store,
+        )
+    } else if store.ends_with("pipx/venvs") && venv.join("pipx_metadata.json").is_file() {
+        (
+            "pipx",
+            vec!["uninstall", "aider-chat"],
+            "PIPX_HOME",
+            "PIPX_BIN_DIR",
+            store.parent()?,
+        )
+    } else {
+        return None;
+    };
     if super::reaches_data(venv, &facts.keeps) || super::reaches_data(&install.path, &facts.keeps) {
         return None;
     }
@@ -291,4 +296,70 @@ pub(super) fn aider_plan(install: &Installation, facts: &Facts) -> Option<Uninst
         removes: vec![shown(venv, &facts.home), shown(&install.path, &facts.home)],
         keeps: super::keeps_shown(facts),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_minimax_prefix_and_leaves_separate_agent_data_out_of_the_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let prefix = home.join(".minimax-code");
+        let package = prefix.join("releases/0.8.2/lib/node_modules/@minimax-ai/code/package.json");
+        let launcher = home.join(".local/bin/mcode");
+        fs::create_dir_all(package.parent().unwrap()).unwrap();
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::write(package, br#"{"name":"@minimax-ai/code"}"#).unwrap();
+        fs::write(
+            &launcher,
+            "#!/bin/sh\nexec \"$HOME/.minimax-code/bin/mcode\" \"$@\"\n",
+        )
+        .unwrap();
+        crate::config::set_file_mode(&launcher, 0o755).unwrap();
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        fs::write(prefix.join("bin/mcode"), "#!/bin/sh\nexit 0\n").unwrap();
+        crate::config::set_file_mode(&prefix.join("bin/mcode"), 0o755).unwrap();
+        let receipt = serde_json::json!({
+            "schemaVersion": 2, "layoutVersion": 2, "releasesDirectory": "releases",
+            "currentFile": "current", "product": "minimax-code", "packageManager": "npm",
+            "packageName": MCODE_PACKAGE, "prefix": &prefix, "updateOwner": "npm-prefix"
+        });
+        fs::write(prefix.join("install.json"), receipt.to_string()).unwrap();
+        fs::write(prefix.join("current"), b"0.8.2").unwrap();
+        let keeps = home.join(".minimax");
+        fs::create_dir(&keeps).unwrap();
+        let install = Installation {
+            path: launcher.clone(),
+            real: launcher,
+            version: "0.8.2".into(),
+            error: None,
+            search_path: "/usr/bin:/bin".into(),
+        };
+        let facts = Facts {
+            home,
+            keeps: vec![keeps],
+            owner: Err("native install".into()),
+            hermes_help: None,
+            hermes_dry_run: None,
+        };
+        let plan = minimax(&install, &facts).unwrap();
+        assert_eq!(plan.keeps, ["~/.minimax"]);
+        assert_eq!(plan.removes, ["~/.minimax-code", "~/.local/bin/mcode"]);
+        let Action::RemoveMiniMax(verified) = plan.action else {
+            panic!("expected a MiniMax plan");
+        };
+        assert!(verified.unchanged());
+
+        let lock = prefix.join(".mcode-update.lock");
+        fs::create_dir(&lock).unwrap();
+        fs::write(lock.join("123.claim"), b"update").unwrap();
+        assert!(!verified.unchanged());
+        assert!(minimax(&install, &facts).is_none());
+        fs::remove_file(lock.join("123.claim")).unwrap();
+        fs::write(prefix.join("current"), b"../").unwrap();
+        assert!(!verified.unchanged());
+        assert!(minimax(&install, &facts).is_none());
+    }
 }

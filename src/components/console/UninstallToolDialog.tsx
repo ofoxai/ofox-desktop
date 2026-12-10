@@ -18,7 +18,7 @@ import type { UninstallResult } from "@/lib/api/toolUninstall";
 interface Props {
   tool: string | null;
   toolName?: string;
-  returnFocus?: () => void;
+  returnFocus?: (removed: boolean) => void;
   onOpenChange: (open: boolean) => void;
   onCompleted: (result: UninstallResult) => void;
 }
@@ -45,6 +45,7 @@ function UninstallContent({
   });
   const plan = preview.data;
   const result = job.result;
+  const targetChanged = job.error === "UNINSTALL_TARGET_CHANGED";
   const command =
     result?.status === "removed" || (result && job.running)
       ? null
@@ -64,7 +65,7 @@ function UninstallContent({
         onCloseAutoFocus={(event) => {
           if (!returnFocus) return;
           event.preventDefault();
-          returnFocus();
+          returnFocus(result?.status === "removed");
         }}
         onEscapeKeyDown={(event) => {
           if (job.running) event.preventDefault();
@@ -208,7 +209,9 @@ function UninstallContent({
             {t(result ? "common.close" : "common.cancel")}
           </Button>
           {!job.running &&
-            (preview.error || (!result && plan?.blockedReason)) && (
+            (targetChanged ||
+              preview.error ||
+              (!result && plan?.blockedReason)) && (
               <Button variant="secondary" onClick={preview.retry}>
                 {t("common.retry")}
               </Button>
@@ -216,8 +219,10 @@ function UninstallContent({
           {plan?.installed && !plan.blockedReason && !result && (
             <Button
               variant="danger"
-              disabled={job.running}
-              onClick={() => void job.run(tool)}
+              disabled={job.running || !plan.confirmation}
+              onClick={() => {
+                if (plan.confirmation) void job.run(tool, plan.confirmation);
+              }}
             >
               {t("toolUninstall.confirm")}
             </Button>

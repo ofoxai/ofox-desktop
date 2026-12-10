@@ -503,7 +503,7 @@ The following entries retain the specific review observations. Some contain seve
 - No live uninstall or intentional damage to real settings is part of acceptance. Sandbox tests cover those destructive paths.
 - The inherited-output uninstall regression passed with a temporary command shim on Windows Server 2022 at `d3f964c8`. The reported OpenClaw uninstall still needs verification on an installed Windows client. [Windows test job](https://github.com/ofoxai/ofox-desktop/actions/runs/48369161866/job/148536288457)
 - Grok Build's automatic uninstall handles recognized default vendor installations on macOS and Windows. Custom launchers still require manual removal. Older inactive binaries and shell configuration are kept. Removal logs report any staged files left by filesystem cleanup errors.
-- The uninstall entry covers installed tools detected in the main tools list. An unverified manager, a custom portable path, a separate WSL installation, or a Windows desktop installation without a verified current-user uninstaller requires manual removal. Windows Store app data backups are stored under `uninstall-backups` in Ofox Desktop's configuration directory.
+- The uninstall entry covers installed tools detected in the main tools list. An unverified manager, a custom portable path, a separate WSL installation, or a Windows desktop installation without a verified registered uninstaller requires manual removal. Windows Store app data backups are stored under `%LOCALAPPDATA%\OfoxDesktop\uninstall-backups`.
 - Real-agent configuration compatibility is version-specific. The optional Codex strict-config probe is recorded by the Rust runner; other unavailable agent probes are not claimed passed.
 - A prior manual probe left an empty app shell in system Trash. It is outside the source delivery and is not removed by these tests.
 
@@ -859,7 +859,7 @@ formulas run later, when it is opened: they are filtered, not sandboxed.
   quoted text: functions that fetch, run code or build a reference from text
   (WEBSERVICE, IMAGE, RTD, FILTERXML, STOCKHISTORY, CUBE…, IMPORT…, CALL,
   REGISTER, EXEC, PY, DDE, INDIRECT and others), a DDE `|`, another workbook
-  (`[book]Sheet!A1`, a quoted path before `!`), `\`, `//` and `file:` where a
+  (`[book]Sheet!A1`, a quoted path before `!`), `\\`, `//` and `file:` where a
   word starts (so "Risk profile: by region" passes and "see file:x" in a
   formula does not). So a formula with such a word or character in its text
   (`"Call us"`, `"a|b"`, an address outside HYPERLINK) is refused too. An

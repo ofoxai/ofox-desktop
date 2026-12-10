@@ -227,6 +227,34 @@ describe("independent tool installation catalog", () => {
       "/external/copilot",
     );
   });
+  it("shows only the independent managed copy when external Copilot is bound", async () => {
+    mocks.inventory.mockResolvedValueOnce([
+      {
+        toolId: "copilot",
+        status: "installed",
+        version: "external-1",
+        path: "/external/copilot",
+        managedCopy: {
+          state: "managed",
+          version: "1.0.98",
+          path: "/private/prefix/bin/copilot",
+        },
+      },
+    ]);
+    render(<OptionalToolsCatalog boundTools={["copilot"]} />);
+    const row = within(
+      await screen.findByRole("group", { name: "GitHub Copilot CLI" }),
+    );
+    expect(
+      row.queryByRole("button", { name: "卸载 GitHub Copilot CLI" }),
+    ).toBeNull();
+    expect(
+      row.getByRole("button", {
+        name: /卸载 GitHub Copilot CLI · Ofox 管理副本/,
+      }),
+    ).toBeVisible();
+  });
+
   it("does not hide a private managed copy when no shell executable exists", async () => {
     mocks.inventory.mockResolvedValueOnce([
       {

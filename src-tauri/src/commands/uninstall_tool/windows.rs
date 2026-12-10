@@ -3,6 +3,7 @@ use super::{
 };
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::windows::{
@@ -36,6 +37,7 @@ pub(crate) enum Removal {
         application: PathBuf,
         program: PathBuf,
         args: Vec<String>,
+        elevate: bool,
     },
     Files(Vec<ProgramFile>),
     MiniMax {
@@ -139,7 +141,7 @@ fn local_app_data() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-pub(super) async fn running_under(directory: &Path) -> Result<bool, String> {
+async fn running_under(directory: &Path) -> Result<bool, String> {
     let mut probe = powershell(
         r#"$ErrorActionPreference = 'Stop'
         $root = $env:OFOX_INSTALL_ROOT.TrimEnd([char]92, [char]47) + [char]92
@@ -209,7 +211,7 @@ fn registration_program(command: &str) -> Option<&Path> {
     program.is_absolute().then_some(program)
 }
 
-fn registered_uninstaller(app: &Path, installer: &DesktopInstaller) -> Option<PathBuf> {
+fn registered_uninstaller(app: &Path, installer: &DesktopInstaller) -> Option<(PathBuf, bool)> {
     use winreg::{enums::*, RegKey};
 
     let parent = app.parent()?;
@@ -237,28 +239,37 @@ fn registered_uninstaller(app: &Path, installer: &DesktopInstaller) -> Option<Pa
     ) {
         return None;
     }
-    let hive = RegKey::predef(HKEY_CURRENT_USER);
-    let codes = [installer.code.to_owned(), format!("{{{}}}", installer.code)];
-    let registered = codes.iter().any(|code| {
-        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{code}");
-        [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().any(|view| {
-            let Ok(entry) = hive.open_subkey_with_flags(&key, KEY_QUERY_VALUE | view) else {
-                return false;
-            };
-            ["QuietUninstallString", "UninstallString"]
-                .iter()
-                .any(|field| {
-                    entry
-                        .get_value::<String, _>(*field)
-                        .ok()
-                        .as_deref()
-                        .and_then(registration_program)
-                        .and_then(safe_regular_path)
-                        .is_some_and(|candidate| same_path(&candidate, &real))
-                })
+    let registered = |key: &RegKey| {
+        let codes = [installer.code.to_owned(), format!("{{{}}}", installer.code)];
+        codes.iter().any(|code| {
+            let subkey = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{code}");
+            [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().any(|view| {
+                let Ok(entry) = key.open_subkey_with_flags(&subkey, KEY_QUERY_VALUE | view) else {
+                    return false;
+                };
+                ["QuietUninstallString", "UninstallString"]
+                    .iter()
+                    .any(|field| {
+                        entry
+                            .get_value::<String, _>(*field)
+                            .ok()
+                            .as_deref()
+                            .and_then(registration_program)
+                            .and_then(safe_regular_path)
+                            .is_some_and(|candidate| same_path(&candidate, &real))
+                    })
+            })
         })
-    });
-    registered.then_some(real)
+    };
+    let in_program_files = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .any(|base| base.is_absolute() && super::within(root, &base));
+    if in_program_files && registered(&RegKey::predef(HKEY_LOCAL_MACHINE)) {
+        return Some((real, true));
+    }
+    registered(&RegKey::predef(HKEY_CURRENT_USER)).then_some((real, false))
 }
 
 async fn publisher(path: &Path, expected: &[&str]) -> Result<bool, String> {
@@ -294,8 +305,9 @@ pub(super) async fn desktop_plan(
                 .join("Packages")
                 .join(family);
             let backup = if super::super::tool_update::candidate_exists(&data)? {
-                let directory = crate::config::get_app_config_dir()
-                    .join("uninstall-backups")
+                let directory = local_app_data()
+                    .ok_or("Cannot locate the current user's application backup directory")?
+                    .join("OfoxDesktop/uninstall-backups")
                     .join(family);
                 if !directory.is_absolute()
                     || super::reaches_data(&directory, std::slice::from_ref(&data))
@@ -334,10 +346,13 @@ pub(super) async fn desktop_plan(
     let Some(installer) = desktop_installer(tool) else {
         return Ok(None);
     };
-    if !app.path.is_absolute() || super::reaches_data(&app.path, &facts.keeps) {
+    if !app.path.is_absolute()
+        || (tool == "antigravity-app" && !super::antigravity_app_version(app.version.as_deref()))
+        || super::reaches_data(&app.path, &facts.keeps)
+    {
         return Ok(None);
     }
-    let Some(program) = registered_uninstaller(&app.path, &installer) else {
+    let Some((program, elevate)) = registered_uninstaller(&app.path, &installer) else {
         return Ok(None);
     };
     if !publisher(&app.path, installer.publisher).await?
@@ -360,6 +375,7 @@ pub(super) async fn desktop_plan(
                 application: app.path.clone(),
                 program,
                 args,
+                elevate,
             }),
             removes: vec![shown(&app.path, &facts.home)],
             keeps: super::keeps_shown(facts),
@@ -382,26 +398,111 @@ fn safe_regular_path(path: &Path) -> Option<PathBuf> {
     (canonical.is_file() && no_reparse(path)).then_some(canonical)
 }
 
+#[derive(PartialEq, Eq)]
+enum BackupEntry {
+    Directory,
+    File(u64),
+    Link(PathBuf),
+}
+
+fn backup_inventory(root: &Path) -> io::Result<BTreeMap<PathBuf, BackupEntry>> {
+    if !root.is_dir() || !no_reparse(root) {
+        return Err(io::Error::other("Invalid package data directory"));
+    }
+    let mut inventory = BTreeMap::new();
+    let mut directories = vec![PathBuf::new()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(root.join(&directory))? {
+            let entry = entry?;
+            let relative = directory.join(entry.file_name());
+            let metadata = fs::symlink_metadata(entry.path())?;
+            let data = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                BackupEntry::Link(fs::read_link(entry.path())?)
+            } else if metadata.is_dir() {
+                directories.push(relative.clone());
+                BackupEntry::Directory
+            } else if metadata.is_file() {
+                BackupEntry::File(metadata.len())
+            } else {
+                return Err(io::Error::other("Unsupported package data entry"));
+            };
+            inventory.insert(relative, data);
+        }
+    }
+    Ok(inventory)
+}
+
+async fn scan_backup(path: &Path) -> Result<BTreeMap<PathBuf, BackupEntry>, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || backup_inventory(&path))
+        .await
+        .map_err(|_| "Windows application data scan failed")?
+        .map_err(|_| "Could not verify the Windows application data directory".into())
+}
+
+pub(super) async fn check_ready(action: &Removal) -> Result<(), String> {
+    match action {
+        Removal::Appx {
+            backup: Some((source, _)),
+            ..
+        } => {
+            scan_backup(source).await?;
+        }
+        Removal::MiniMax { prefix, install } => {
+            if running_under(prefix).await?
+                || minimax_receipt(prefix, prefix).as_ref() != Some(install)
+            {
+                return Err("Quit MiniMax Code and check the uninstall preview again".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn restrict_backup(destination: &Path) -> Result<(), String> {
+    let mut command = powershell(
+        r#"$ErrorActionPreference = 'Stop'
+        $directory = $env:OFOX_BACKUP_DIRECTORY
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl.SetOwner($owner)
+        foreach ($principal in @($owner, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+          $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $principal, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+          $acl.AddAccessRule($rule)
+        }
+        Set-Acl -LiteralPath $directory -AclObject $acl"#,
+    );
+    command.env("OFOX_BACKUP_DIRECTORY", destination);
+    let output = super::super::tool_update::bounded_output(command).await?;
+    if !output.status.success() {
+        return Err("Could not protect the Windows application data backup".into());
+    }
+    Ok(())
+}
+
 async fn preserve_app_data(
     source: &Path,
     destination: &Path,
     log: &(dyn Fn(&str) + Sync),
     timeout: Duration,
 ) -> Result<(), String> {
-    if !source.is_dir() || !no_reparse(source) {
-        return Err("Cannot safely back up Windows application data".into());
-    }
+    let entries = scan_backup(source).await?;
     let parent = destination
         .parent()
         .ok_or("Missing application backup directory")?;
     crate::config::create_private_dir_all(parent).map_err(|error| error.to_string())?;
-    if !no_reparse(parent) || super::super::tool_update::candidate_exists(destination)? {
+    if !no_reparse(parent) {
         return Err("Windows application backup directory is unavailable".into());
     }
+    fs::create_dir(destination).map_err(|error| error.to_string())?;
+    restrict_backup(destination).await?;
     let mut copy = Command::new(system32("robocopy.exe"));
     copy.arg(source).arg(destination).args([
         "/E",
-        "/XJ",
+        "/SJ",
         "/SL",
         "/COPY:DAT",
         "/DCOPY:DAT",
@@ -412,11 +513,11 @@ async fn preserve_app_data(
         "/NP",
     ]);
     let status = super::super::tool_update::run_removal_process(copy, log, timeout).await?;
-    if !status
-        .code()
-        .is_some_and(|status| (0..=7).contains(&status))
+    if !matches!(status.code(), Some(0 | 1))
+        || scan_backup(destination).await? != entries
+        || scan_backup(source).await? != entries
     {
-        return Err("Windows application data could not be backed up".into());
+        return Err("Windows application data could not be backed up completely".into());
     }
     log(&format!(
         "Saved Windows application data at {}",
@@ -448,7 +549,12 @@ pub(super) async fn execute(
                     return Err("The Windows application data directory changed".into());
                 }
                 let destination = directory.join(uuid::Uuid::new_v4().to_string());
-                preserve_app_data(source, &destination, log, timeout).await?;
+                if let Err(error) = preserve_app_data(source, &destination, log, timeout).await {
+                    if no_reparse(&destination) {
+                        let _ = fs::remove_dir_all(&destination);
+                    }
+                    return Err(error);
+                }
             } else if super::super::tool_update::candidate_exists(&data)? {
                 return Err(
                     "Windows application data appeared; open the uninstall preview again".into(),
@@ -476,17 +582,38 @@ pub(super) async fn execute(
             application,
             program,
             args,
+            elevate,
         } => {
             let installer = desktop_installer(tool).ok_or("Unknown Windows installer")?;
-            if registered_uninstaller(application, &installer).as_deref() != Some(program.as_path())
+            let registered = registered_uninstaller(application, &installer);
+            if !registered
+                .is_some_and(|(path, machine)| same_path(&path, program) && machine == *elevate)
                 || !publisher(application, installer.publisher).await?
                 || !publisher(program, installer.publisher).await?
                 || running_under(program.parent().ok_or("Missing installation directory")?).await?
             {
                 return Err("The Windows installation changed or is running".into());
             }
-            let mut command = Command::new(program);
-            command.args(args);
+            // NSIS starts a temporary worker and exits its first process. Wait
+            // for the whole installer tree before the shared removal runner
+            // drops its job and the caller probes the installed state again.
+            let mut command = powershell(
+                r#"$ErrorActionPreference = 'Stop'
+                $options = @{
+                    FilePath = $env:OFOX_UNINSTALL_PROGRAM
+                    ArgumentList = $env:OFOX_UNINSTALL_ARGS
+                    WorkingDirectory = [Environment]::SystemDirectory
+                    Wait = $true
+                    PassThru = $true
+                }
+                if ($env:OFOX_UNINSTALL_ELEVATED -eq '1') { $options.Verb = 'RunAs' }
+                $result = Start-Process @options
+                exit $result.ExitCode"#,
+            );
+            command
+                .env("OFOX_UNINSTALL_PROGRAM", program)
+                .env("OFOX_UNINSTALL_ARGS", args.join(" "))
+                .env("OFOX_UNINSTALL_ELEVATED", if *elevate { "1" } else { "0" });
             super::run_command(command, log, timeout).await
         }
         Removal::Files(files) => remove_files(files, log),
@@ -609,6 +736,8 @@ fn minimax_receipt(prefix: &Path, expected_prefix: &Path) -> Option<MiniMaxRecei
     let bytes = regular_bytes(&prefix.join("install.json"), 65536)?;
     let receipt = json_bytes(&bytes)?;
     if receipt["product"] != "minimax-code"
+        || receipt["updateOwner"] != "npm-prefix"
+        || !super::idle_minimax_update(prefix)
         || receipt["schemaVersion"] != 2
         || receipt["layoutVersion"] != 2
         || receipt["currentFile"] != "current"
@@ -671,6 +800,34 @@ async fn remove_minimax(
     Ok(())
 }
 
+pub(super) fn hermes_installation(install: &Installation, home: &Path) -> bool {
+    let Some(local) = local_app_data() else {
+        return false;
+    };
+    let prefix = local.join("hermes");
+    let bin = prefix.join("bin");
+    let checkout = prefix.join("hermes-agent");
+    let receipt = checkout.join(".hermes-bootstrap-complete");
+    let receipt_verified = regular_bytes(&receipt, 65536)
+        .and_then(|bytes| json_bytes(&bytes))
+        .is_some_and(|receipt| {
+            receipt["schemaVersion"] == 1
+                && receipt["pinnedCommit"].as_str().is_some_and(|commit| {
+                    commit.len() == 40 && commit.bytes().all(|char| char.is_ascii_hexdigit())
+                })
+        });
+    prefix.is_absolute()
+        && super::within(&prefix, home)
+        && install.error.is_none()
+        && ["hermes.exe", "hermes.cmd"].into_iter().any(|name| {
+            same_path(&install.path, &bin.join(name))
+                && same_path(&install.path, &install.real)
+                && safe_regular_path(&install.path).is_some()
+        })
+        && receipt_verified
+        && safe_regular_path(&checkout.join("hermes_cli/uninstall.py")).is_some()
+}
+
 fn pe_executable(path: &Path) -> bool {
     let mut magic = [0; 2];
     File::open(path)
@@ -726,10 +883,20 @@ fn aider_plan(install: &Installation, facts: &Facts, home: &Path) -> Option<Unin
     {
         return None;
     }
+    let roaming = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())?;
     let providers = [
         (
             "uv",
-            local.join("uv/data/tools"),
+            roaming.join("uv/tools"),
+            "uv-receipt.toml",
+            "UV_TOOL_DIR",
+            "UV_TOOL_BIN_DIR",
+        ),
+        (
+            "uv",
+            roaming.join("uv/data/tools"),
             "uv-receipt.toml",
             "UV_TOOL_DIR",
             "UV_TOOL_BIN_DIR",
@@ -746,6 +913,7 @@ fn aider_plan(install: &Installation, facts: &Facts, home: &Path) -> Option<Unin
         let venv = store.join("aider-chat");
         let entry = venv.join("Scripts/aider.exe");
         if super::reaches_data(&venv, &facts.keeps)
+            || (manager == "uv" && !super::known_uv_tool_store(&store))
             || safe_regular_path(&venv.join(receipt)).is_none()
             || safe_regular_path(&entry).is_none()
         {
@@ -827,6 +995,7 @@ pub(super) fn vendor_plan(
         "grok" => home.join(".grok/bin/grok.exe"),
         "claude" => home.join(".local/bin/claude.exe"),
         "opencode" => home.join(".opencode/bin/opencode.exe"),
+        "goose-cli" => home.join(".local/bin/goose.exe"),
         "codex" => codex_standalone(install, &home)?,
         _ => return None,
     };
@@ -917,6 +1086,43 @@ mod tests {
         assert_eq!(fs::read(&data).unwrap(), b"settings");
     }
 
+    #[tokio::test]
+    async fn backs_up_package_data_with_the_current_user_and_system_as_readers() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("package");
+        let destination = root.path().join("private/保存");
+        fs::create_dir_all(source.join("LocalState")).unwrap();
+        fs::write(source.join("LocalState/session.json"), b"session").unwrap();
+        preserve_app_data(&source, &destination, &|_| {}, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(destination.join("LocalState/session.json")).unwrap(),
+            b"session"
+        );
+        let mut probe = powershell(
+            r#"$ErrorActionPreference = 'Stop'
+            $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY
+            $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+            if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or
+                @($rules | Where-Object {
+                    $_.IsInherited -or $_.IdentityReference -notin @($owner, 'S-1-5-18')
+                }).Count -ne 0) {
+              throw 'Backup ACL is not restricted'
+            }"#,
+        );
+        probe.env("OFOX_BACKUP_DIRECTORY", &destination);
+        let output = super::super::super::tool_update::bounded_output(probe)
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn minimax_receipt_rejects_a_changed_release_and_unrecognized_data() {
         let root = tempfile::tempdir().unwrap();
@@ -927,7 +1133,7 @@ mod tests {
         let receipt = serde_json::json!({
             "schemaVersion": 2, "layoutVersion": 2, "releasesDirectory": "releases",
             "currentFile": "current", "product": "minimax-code", "packageManager": "npm",
-            "packageName": "@minimax-ai/code", "prefix": &prefix
+            "packageName": "@minimax-ai/code", "prefix": &prefix, "updateOwner": "npm-prefix"
         });
         fs::write(prefix.join("install.json"), receipt.to_string()).unwrap();
         fs::write(prefix.join("current"), b"0.8.2").unwrap();

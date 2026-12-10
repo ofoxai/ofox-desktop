@@ -26,6 +26,8 @@ pub(crate) fn catalog_binary(tool: &str) -> Option<&'static str> {
         "cline" => Some("cline"),
         "crush" => Some("crush"),
         "codebuddy" => Some("codebuddy"),
+        "deveco-code" => Some("deveco"),
+        "deveco-cli" => Some("devecocli"),
         "aider" => Some("aider"),
         "goose-cli" => Some("goose"),
         _ => None,

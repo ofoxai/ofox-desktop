@@ -53,6 +53,8 @@ pub(crate) fn npm_package(tool: &str) -> Option<&'static str> {
         "cline" => Some("cline"),
         "crush" => Some("@charmland/crush"),
         "codebuddy" => Some("@tencent-ai/codebuddy-code"),
+        "deveco-code" => Some("@deveco/deveco-code"),
+        "deveco-cli" => Some("@deveco/deveco-cli"),
         _ => None,
     }
 }

@@ -21,7 +21,7 @@ export function useToolUninstall(
   const [progress, setProgress] = useState<UninstallProgress | null>(null);
   const [result, setResult] = useState<UninstallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = async (tool: string) => {
+  const run = async (tool: string, confirmation: string) => {
     if (busy.current) return;
     const isCurrent = captureLifetime();
     busy.current = true;
@@ -45,6 +45,7 @@ export function useToolUninstall(
       const outcome = await toolUninstallApi.uninstall(
         tool,
         operationId,
+        confirmation,
         readBoundTools(),
       );
       // Even partial removal can have successfully restored configuration and retired a key.

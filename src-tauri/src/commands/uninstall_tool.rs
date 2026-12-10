@@ -14,6 +14,7 @@ mod windows;
 
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -222,6 +223,56 @@ fn links_into(link: &Path, dir: &Path) -> bool {
         _ => target,
     };
     within(&target, dir)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn idle_minimax_update(prefix: &Path) -> bool {
+    let lock = prefix.join(".mcode-update.lock");
+    match std::fs::symlink_metadata(&lock) {
+        Ok(metadata) if metadata.is_dir() => {
+            std::fs::read_dir(lock).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn known_uv_tool_store(path: &Path) -> bool {
+    // Older uv can recursively clean up the tools store's parent.
+    let parent_is_safe = path.parent().is_some_and(|parent| {
+        std::fs::read_dir(parent).is_ok_and(|entries| {
+            entries.into_iter().all(|entry| {
+                let Ok(entry) = entry else { return false };
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    || matches!(
+                        entry.file_name().to_str(),
+                        Some(".gitignore" | ".lock" | "CACHEDIR.TAG")
+                    )
+            })
+        })
+    });
+    parent_is_safe
+        && std::fs::read_dir(path).is_ok_and(|entries| {
+            entries.into_iter().all(|entry| {
+                let Ok(entry) = entry else { return false };
+                matches!(
+                    entry.file_name().to_str(),
+                    Some(".gitignore" | ".lock" | "CACHEDIR.TAG")
+                ) || entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && entry.path().join("uv-receipt.toml").is_file()
+            })
+        })
+}
+
+fn antigravity_app_version(version: Option<&str>) -> bool {
+    version.is_some_and(|version| {
+        version
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u64>().ok())
+            .is_some_and(|major| major >= 2)
+    })
 }
 
 /// Whether `dir` can be read and holds nothing but the entries named.
@@ -685,6 +736,7 @@ pub(crate) fn app_plan(
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| supported_names.contains(&name));
             if !is_bundle
+                || (tool == "antigravity-app" && !antigravity_app_version(app.version.as_deref()))
                 || std::fs::symlink_metadata(&bundle).is_ok_and(|entry| entry.is_symlink())
                 || reaches_data(&bundle, &facts.keeps)
             {
@@ -801,12 +853,14 @@ fn present_with(line: &str, scrub: for<'a> fn(&'a str) -> Cow<'a, str>) -> Strin
 }
 
 /// Whether any process runs from inside the app bundle (`ps -axo comm=` output).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(crate) fn bundle_in_use(ps_output: &str, bundle: &Path) -> bool {
-    let inside = format!(
-        "{}/Contents/",
-        bundle.to_string_lossy().trim_end_matches('/')
-    );
+    processes_inside(ps_output, &bundle.join("Contents"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn processes_inside(ps_output: &str, directory: &Path) -> bool {
+    let inside = format!("{}/", directory.to_string_lossy().trim_end_matches('/'));
     ps_output
         .lines()
         .any(|line| line.trim_start().starts_with(&inside))
@@ -855,6 +909,7 @@ pub struct UninstallPreview {
     pub shared_with: Vec<String>,
     pub key: UninstallKey,
     pub blocked_reason: Option<UninstallBlock>,
+    pub confirmation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -878,6 +933,8 @@ pub(crate) enum Inspection {
         verified: bool,
     },
     NotInstalled,
+    #[cfg(target_os = "windows")]
+    Wsl,
     #[cfg(target_os = "windows")]
     WindowsApp {
         app: DesktopInstallation,
@@ -1088,6 +1145,12 @@ fn decide(
     match inspection {
         Inspection::NotInstalled => Decision::NotInstalled,
         #[cfg(target_os = "windows")]
+        Inspection::Wsl => Decision::Manual(ManualOnly {
+            source: UninstallSource::Unknown,
+            command: None,
+            reason: UninstallBlock::UnsupportedPlatform,
+        }),
+        #[cfg(target_os = "windows")]
         Inspection::WindowsApp { plan, running, .. } => {
             if *running {
                 Decision::AppRunning
@@ -1167,6 +1230,20 @@ fn decide(
     }
 }
 
+fn confirmation_for(tool: &str, plan: &UninstallPlan) -> String {
+    let mut witness = Sha256::new();
+    witness.update(format!("{tool}:{plan:?}"));
+    #[cfg(target_os = "macos")]
+    if let Action::Trash(bundle) = &plan.action {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(metadata) = std::fs::symlink_metadata(bundle) {
+            witness.update(metadata.dev().to_le_bytes());
+            witness.update(metadata.ino().to_le_bytes());
+        }
+    }
+    format!("{:x}", witness.finalize())
+}
+
 pub(crate) async fn preview<E: Effects>(
     effects: &E,
     tool: &str,
@@ -1209,10 +1286,12 @@ pub(crate) async fn preview<E: Effects>(
         shared_with,
         key,
         blocked_reason: None,
+        confirmation: None,
     };
     match decision {
         Decision::NotInstalled => {}
         Decision::Plan(plan) => {
+            preview.confirmation = Some(confirmation_for(tool, &plan));
             preview.source = plan.source;
             preview.command = plan.command;
             preview.removes = plan.removes;
@@ -1229,6 +1308,7 @@ pub(crate) async fn preview<E: Effects>(
         }
     }
     if ToolOperationGuard::acquire(tool).is_err() {
+        preview.confirmation = None;
         preview.blocked_reason = Some(UninstallBlock::Busy);
     }
     Ok(preview)
@@ -1237,6 +1317,8 @@ pub(crate) async fn preview<E: Effects>(
 fn remaining_path(inspection: &Inspection, home: &Path) -> Option<String> {
     match inspection {
         Inspection::NotInstalled => None,
+        #[cfg(target_os = "windows")]
+        Inspection::Wsl => None,
         #[cfg(target_os = "windows")]
         Inspection::WindowsApp { app, .. } => Some(shown(&app.path, home)),
         #[cfg(target_os = "macos")]
@@ -1254,6 +1336,7 @@ pub(crate) async fn uninstall<E: Effects>(
     effects: &E,
     tool: &str,
     still_bound: &[String],
+    confirmation: Option<&str>,
     sink: Sink<'_>,
 ) -> Result<UninstallResult, String> {
     check_tool(tool)?;
@@ -1276,6 +1359,9 @@ pub(crate) async fn uninstall<E: Effects>(
         }
     };
 
+    if confirmation.is_some_and(|approval| approval != confirmation_for(tool, &plan)) {
+        return Err("UNINSTALL_TARGET_CHANGED".into());
+    }
     effects.check_ready(&plan.action).await?;
 
     let (report, key) = if has_ofox_binding(tool) {
@@ -1546,7 +1632,7 @@ pub(crate) async fn perform(
         Action::RemoveExecutables(files) => remove_executables(files, log),
         #[cfg(target_os = "macos")]
         Action::RemoveMiniMax(installation) => {
-            if bundle_running(&installation.prefix).await? {
+            if processes_running_under(&installation.prefix).await? {
                 return Err("Quit MiniMax Code before uninstalling it".into());
             }
             if !installation.unchanged() {
@@ -1666,15 +1752,20 @@ fn trash_bundle(bundle: &Path) -> Result<(), String> {
 /// Whether any process runs from inside `bundle`.
 #[cfg(target_os = "macos")]
 async fn bundle_running(bundle: &Path) -> Result<bool, String> {
+    processes_running_under(&bundle.join("Contents")).await
+}
+
+#[cfg(target_os = "macos")]
+async fn processes_running_under(directory: &Path) -> Result<bool, String> {
     let mut command = tokio::process::Command::new("/bin/ps");
     command.args(["-axo", "comm="]);
     let output = super::tool_update::bounded_output(command).await?;
     if !output.status.success() {
         return Err("Could not list the running processes".into());
     }
-    Ok(bundle_in_use(
+    Ok(processes_inside(
         &String::from_utf8_lossy(&output.stdout),
-        bundle,
+        directory,
     ))
 }
 
@@ -1750,8 +1841,7 @@ async fn inspect_app(tool: &str) -> Result<Inspection, String> {
 
 /// `hermes uninstall --help` (can this Hermes keep its data without asking
 /// questions?) and, when it advertises one, `hermes uninstall --dry-run` (what
-/// would it remove?). Both only print. Not asked on Windows, where Hermes is left
-/// to the user.
+/// would it remove?). Both only print.
 async fn hermes_uninstall_output(install: &Installation, flag: &str) -> Option<String> {
     let mut command = tokio::process::Command::new(&install.path);
     command
@@ -1777,6 +1867,10 @@ async fn hermes_probe(install: &Installation) -> (Option<String>, Option<String>
 }
 
 async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
+    #[cfg(target_os = "windows")]
+    if super::misc::wsl_distro_for_tool(tool).is_some() {
+        return Ok(Inspection::Wsl);
+    }
     use super::tool_update::{probe_executable, resolve_plan, ProbeError};
     let binary = super::install_catalog::catalog_binary(tool).unwrap_or(tool);
     let probe_result = probe_executable(binary).await;
@@ -1786,7 +1880,11 @@ async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
         Err(error) => return Err(error.to_string()),
     };
     let owner = resolve_plan(tool, &install).await;
-    let (hermes_help, hermes_dry_run) = if tool == "hermes" {
+    let supported_hermes = tool == "hermes";
+    #[cfg(target_os = "windows")]
+    let supported_hermes =
+        supported_hermes && windows::hermes_installation(&install, &crate::config::get_home_dir());
+    let (hermes_help, hermes_dry_run) = if supported_hermes {
         hermes_probe(&install).await
     } else {
         (None, None)
@@ -1815,24 +1913,50 @@ impl Live {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn inspect_managed_copilot() -> Result<Inspection, String> {
+    use crate::services::catalog_lifecycle::operation;
+    let Some(copy) = operation::inventory() else {
+        return Ok(Inspection::NotInstalled);
+    };
+    let path = copy["path"]
+        .as_str()
+        .ok_or("Missing managed Copilot path")?;
+    Ok(Inspection::ManagedCopilot {
+        path: PathBuf::from(path),
+        verified: copy["state"] == "managed",
+    })
+}
+
 async fn inspect_machine(tool: &str) -> Result<Inspection, String> {
     #[cfg(target_os = "macos")]
     if macos::is_managed_copilot(tool) {
-        use crate::services::catalog_lifecycle::operation;
-        let Some(copy) = operation::inventory() else {
-            return Ok(Inspection::NotInstalled);
-        };
-        let path = copy["path"]
-            .as_str()
-            .ok_or("Missing managed Copilot path")?;
-        return Ok(Inspection::ManagedCopilot {
-            path: PathBuf::from(path),
-            verified: copy["state"] == "managed",
-        });
+        return inspect_managed_copilot();
     }
     match tool {
         "chatgpt" | "workbuddy" | "claude-desktop" | "antigravity-app" => inspect_app(tool).await,
-        _ => inspect_cli(tool).await,
+        _ => {
+            let inspection = inspect_cli(tool).await?;
+            #[cfg(target_os = "macos")]
+            if tool == "copilot" {
+                let managed = inspect_managed_copilot()?;
+                if matches!(inspection, Inspection::NotInstalled) {
+                    return Ok(managed);
+                }
+                if let (Inspection::Cli { install, .. }, Inspection::ManagedCopilot { path, .. }) =
+                    (&inspection, &managed)
+                {
+                    if path
+                        .canonicalize()
+                        .is_ok_and(|target| target == install.real)
+                        || path == &install.path
+                    {
+                        return Ok(managed);
+                    }
+                }
+            }
+            Ok(inspection)
+        }
     }
 }
 
@@ -1844,15 +1968,13 @@ impl Effects for Live {
     async fn check_ready(&self, action: &Action) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         if let Action::RemoveMiniMax(installation) = action {
-            if bundle_running(&installation.prefix).await? || !installation.unchanged() {
+            if processes_running_under(&installation.prefix).await? || !installation.unchanged() {
                 return Err("Quit MiniMax Code and check the uninstall preview again".into());
             }
         }
         #[cfg(target_os = "windows")]
-        if let Action::Windows(windows::Removal::MiniMax { prefix, .. }) = action {
-            if windows::running_under(prefix).await? {
-                return Err("Quit MiniMax Code before uninstalling it".into());
-            }
+        if let Action::Windows(removal) = action {
+            windows::check_ready(removal).await?;
         }
         let _ = action;
         Ok(())
@@ -1938,6 +2060,7 @@ pub async fn uninstall_tool(
     ofox_state: State<'_, OfoxAuthState>,
     tool: String,
     operation_id: String,
+    confirmation: String,
     still_bound: Option<Vec<String>>,
 ) -> Result<UninstallResult, String> {
     let still_bound = still_bound.unwrap_or_default();
@@ -1956,7 +2079,7 @@ pub async fn uninstall_tool(
             }),
         );
     };
-    uninstall(&live, &tool, &still_bound, &sink).await
+    uninstall(&live, &tool, &still_bound, Some(&confirmation), &sink).await
 }
 
 #[cfg(test)]
@@ -2798,7 +2921,12 @@ Would inspect/remove:
         ] {
             let bundle = temp.path().join("Applications").join(name);
             fs::create_dir_all(&bundle).unwrap();
-            let detected = app(&bundle);
+            let mut detected = app(&bundle);
+            if tool == "antigravity-app" {
+                detected.version = Some("1.11.0".into());
+                assert!(app_plan(tool, &detected, false, Os::Mac, &proof).is_err());
+                detected.version = Some("2.39.0".into());
+            }
             let plan = app_plan(tool, &detected, false, Os::Mac, &proof).unwrap();
             assert_eq!(plan.source, UninstallSource::App);
             assert_eq!(plan.removes, [format!("~/Applications/{name}")]);
@@ -3034,7 +3162,9 @@ Would inspect/remove:
         bind(&["claude", "codex"]);
         let fake = Fake::new([Ok(codex_by_npm()), Ok(Inspection::NotInstalled)]);
 
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
 
         assert_eq!(
             fake.calls(),
@@ -3067,7 +3197,9 @@ Would inspect/remove:
 
         let fake = Fake::new([Ok(codex_by_npm()), Ok(Inspection::NotInstalled)]);
         let before = ready_calls();
-        uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
         assert!(ready_calls() > before, "uninstall");
     }
 
@@ -3078,7 +3210,7 @@ Would inspect/remove:
         let mut fake = Fake::new([Ok(codex_by_npm())]);
         fake.unbind = Err("config is locked".into());
 
-        let error = uninstall(&fake, "codex", &[], &|_, _| {})
+        let error = uninstall(&fake, "codex", &[], None, &|_, _| {})
             .await
             .unwrap_err();
 
@@ -3095,7 +3227,9 @@ Would inspect/remove:
         report.shared_kept_by = vec!["chatgpt".into()];
         fake.unbind = Ok(report);
 
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
 
         assert_eq!(result.key, UninstallKeyOutcome::KeptShared);
         assert!(!fake
@@ -3110,7 +3244,9 @@ Would inspect/remove:
         let _home = sandbox();
         let mut fake = Fake::new([Ok(codex_by_npm()), Ok(Inspection::NotInstalled)]);
         fake.key = UninstallKeyOutcome::Queued;
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
         assert_eq!(result.key, UninstallKeyOutcome::Queued);
     }
 
@@ -3121,7 +3257,9 @@ Would inspect/remove:
         let mut fake = Fake::new([Ok(codex_by_npm()), Ok(codex_by_npm())]);
         fake.execute = Err("Uninstall process exited with exit status: 1".into());
 
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
 
         assert_eq!(result.status, UninstallStatus::StillPresent);
         assert_eq!(result.remaining_path.as_deref(), Some("/n/bin/codex"));
@@ -3133,7 +3271,9 @@ Would inspect/remove:
         let _home = sandbox();
         let mut fake = Fake::new([Ok(codex_by_npm()), Ok(Inspection::NotInstalled)]);
         fake.execute = Err("exit status: 1".into());
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
         assert_eq!(result.status, UninstallStatus::Removed);
     }
 
@@ -3142,7 +3282,9 @@ Would inspect/remove:
     async fn a_failed_recheck_is_not_reported_as_removed() {
         let _home = sandbox();
         let fake = Fake::new([Ok(codex_by_npm()), Err("shell lookup failed".into())]);
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
         assert_eq!(result.status, UninstallStatus::StillPresent);
         assert_eq!(result.remaining_path, None);
     }
@@ -3168,7 +3310,9 @@ Would inspect/remove:
         ];
         for (inspection, tool, reason) in cases {
             let fake = Fake::new([Ok(inspection)]);
-            let error = uninstall(&fake, tool, &[], &|_, _| {}).await.unwrap_err();
+            let error = uninstall(&fake, tool, &[], None, &|_, _| {})
+                .await
+                .unwrap_err();
             assert!(error.contains(reason), "{error}");
             assert_eq!(fake.calls(), ["inspect"]);
         }
@@ -3179,9 +3323,11 @@ Would inspect/remove:
     async fn an_unsupported_tool_or_a_busy_one_is_refused_before_any_probe() {
         let _home = sandbox();
         let fake = Fake::new([Ok(codex_by_npm())]);
-        assert!(uninstall(&fake, "vim", &[], &|_, _| {}).await.is_err());
+        assert!(uninstall(&fake, "vim", &[], None, &|_, _| {})
+            .await
+            .is_err());
         let _running = ToolOperationGuard::acquire("codex").unwrap();
-        let error = uninstall(&fake, "codex", &[], &|_, _| {})
+        let error = uninstall(&fake, "codex", &[], None, &|_, _| {})
             .await
             .unwrap_err();
         assert!(error.contains("already running"), "{error}");
@@ -3196,7 +3342,7 @@ Would inspect/remove:
         fake.output = vec!["removed 12 packages", "done"];
         let lines = Mutex::new(Vec::new());
 
-        uninstall(&fake, "codex", &[], &|step, line| {
+        uninstall(&fake, "codex", &[], None, &|step, line| {
             lines.lock().unwrap().push((step, line.to_string()));
         })
         .await
@@ -3223,7 +3369,9 @@ Would inspect/remove:
         let home = sandbox();
         fs::create_dir_all(home.home().join(".codex")).unwrap();
         let fake = Fake::new([Ok(codex_by_npm()), Ok(Inspection::NotInstalled)]);
-        let result = uninstall(&fake, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&fake, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
         assert_eq!(result.kept, ["~/.codex"]);
     }
 
@@ -3240,6 +3388,7 @@ Would inspect/remove:
             &fake,
             "codex",
             &["chatgpt".into(), "claude".into()],
+            None,
             &|_, _| {},
         )
         .await
@@ -3373,7 +3522,7 @@ Would inspect/remove:
         assert_eq!(preview.shared_with, ["chatgpt"]);
         assert_eq!(preview.key, UninstallKey::KeepShared);
 
-        let result = uninstall(&effects, "codex", &["chatgpt".into()], &|_, _| {})
+        let result = uninstall(&effects, "codex", &["chatgpt".into()], None, &|_, _| {})
             .await
             .unwrap();
 
@@ -3394,7 +3543,9 @@ Would inspect/remove:
         let home = sandbox();
         let effects = codex_bound_by_an_old_record(home.home()).await;
 
-        let result = uninstall(&effects, "codex", &[], &|_, _| {}).await.unwrap();
+        let result = uninstall(&effects, "codex", &[], None, &|_, _| {})
+            .await
+            .unwrap();
 
         assert_eq!(result.key, UninstallKeyOutcome::Revoked);
         assert!(effects
@@ -3611,6 +3762,40 @@ Would inspect/remove:
 
         assert!(!binary.exists());
         assert_eq!(fs::read_to_string(&launcher).unwrap(), "new installer");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn confirmation_cannot_authorize_a_different_installation() {
+        let _home = sandbox();
+        bind(&["codex"]);
+        let first = codex_by_npm();
+        let original = Fake::new([Ok(first.clone())]);
+        let confirmation = preview(&original, "codex", &[])
+            .await
+            .unwrap()
+            .confirmation
+            .unwrap();
+        let Inspection::Cli {
+            install,
+            mut owner,
+            hermes_help,
+            hermes_dry_run,
+        } = first
+        else {
+            panic!("expected a CLI installation");
+        };
+        let owner = owner.as_mut().unwrap();
+        owner.args[3] = "/other/npm".into();
+        let changed = Fake::new([Ok(Inspection::Cli {
+            install,
+            owner: Ok(owner.clone()),
+            hermes_help,
+            hermes_dry_run,
+        })]);
+        let result = uninstall(&changed, "codex", &[], Some(&confirmation), &|_, _| {}).await;
+        assert_eq!(result.unwrap_err(), "UNINSTALL_TARGET_CHANGED");
+        assert_eq!(changed.calls(), ["inspect:codex"]);
     }
 
     #[tokio::test]
@@ -3962,26 +4147,46 @@ Would inspect/remove:
         );
     }
 
-    /// Read-only: shows what an uninstall would do to each tool installed here.
+    /// Read-only: probes installed agents without executing any uninstall.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "Manual probe of the installed tools; changes nothing"]
     async fn manual_plan_installed_tools() {
+        crate::agent_env::ready().await;
         let home = crate::config::get_home_dir();
-        for tool in UNINSTALLABLE {
-            let decision = match inspect_machine(tool).await {
-                Ok(inspection) => decide(tool, &inspection, &home, kept_data(tool), Os::current()),
-                Err(error) => {
-                    println!("{tool}: {error}");
-                    continue;
-                }
+        let tools = UNINSTALLABLE.into_iter().chain([
+            "mcode",
+            "kimi",
+            "omp",
+            "copilot",
+            "claude-desktop",
+            "agy",
+            "antigravity-app",
+            "aider",
+            "goose-cli",
+            "cline",
+            "crush",
+            "deveco-code",
+            "deveco-cli",
+            "codebuddy",
+        ]);
+        for tool in tools {
+            let Ok(inspection) = inspect_machine(tool).await else {
+                println!("{tool}: probe failed");
+                continue;
             };
-            match decision {
-                Decision::NotInstalled => println!("{tool}: not installed"),
-                Decision::Plan(plan) => println!("{tool}: {plan:#?}"),
-                Decision::Manual(manual) => println!("{tool}: manual {manual:?}"),
-                Decision::AppRunning => println!("{tool}: app running"),
-            }
+            let version = match &inspection {
+                Inspection::Cli { install, .. } => install.version.as_str(),
+                Inspection::App { app, .. } => app.version.as_deref().unwrap_or("unknown"),
+                _ => "",
+            };
+            let status = match decide(tool, &inspection, &home, kept_data(tool), Os::current()) {
+                Decision::NotInstalled => "not installed",
+                Decision::Plan(_) => "automatic",
+                Decision::Manual(_) => "manual",
+                Decision::AppRunning => "app running",
+            };
+            println!("{tool} {version}: {status}");
         }
     }
 }
