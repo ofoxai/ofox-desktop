@@ -3152,6 +3152,7 @@
   "toolUninstall": {
     "entry": "卸载…",
     "previewUnavailable": "暂时无法读取卸载信息",
+    "unsupportedTool": "此工具不支持自动卸载",
     "title": "卸载 {{tool}}",
     "description": "确认移除程序前，请检查以下影响。",
     "restore": "解除绑定并恢复可安全恢复的原配置",

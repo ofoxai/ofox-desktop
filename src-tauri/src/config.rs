@@ -278,7 +278,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
 /// Private machine state must never follow a link, including in its ancestors.
 /// All writes and the final rename address an opened physical parent directory.
 #[cfg(unix)]
-fn open_private_parent(parent: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn open_private_parent(parent: &Path) -> std::io::Result<fs::File> {
     use std::{
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},

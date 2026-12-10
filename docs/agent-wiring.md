@@ -76,6 +76,8 @@ Source contracts were checked against [OpenCode v1.19.0](https://github.com/anom
 
 For command-based removals, the installation probe follows the manager's exit and up to one second of final log collection. Windows owns the removal process tree in a Job Object so inherited output handles cannot hold the dialog open. Tools hides assistant troubleshooting when the probe confirms a tool is absent. Add Tools lists confirmed absent tools under Other tools. A retained binding can still be managed from the Tools page.
 
+On macOS, Grok Build's default vendor layout is recognized when the active `~/.grok/bin/grok` launcher points to its executable in `~/.grok/downloads`. Removal unlinks that executable and the default launcher aliases that point to it after rechecking their identities. Grok configuration, sessions and other files under `~/.grok` are preserved. [xAI installer](https://x.ai/cli/install.sh)
+
 No destructive real-agent validation is required to test removal: use sandbox fixtures. External version behavior and native Windows acceptance are recorded as verified only when actually run.
 
 Explicit [MCP connection checks](mcp-connection-checks.md) use frozen library definitions without applying them. Checks are local/HTTP fixture-tested, with native vendor versions and Windows process cleanup pending. Credentials and OAuth remain in their declared environment/native authorization flows.

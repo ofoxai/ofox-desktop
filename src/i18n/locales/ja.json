@@ -3152,6 +3152,7 @@
   "toolUninstall": {
     "entry": "アンインストール…",
     "previewUnavailable": "アンインストール情報を読み取れません",
+    "unsupportedTool": "このツールは自動アンインストールに対応していません",
     "title": "{{tool}} をアンインストール",
     "description": "プログラムを削除する前に、以下の影響を確認してください。",
     "restore": "連携を解除し、安全に復元できる設定を戻す",

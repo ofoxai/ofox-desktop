@@ -3152,6 +3152,7 @@
   "toolUninstall": {
     "entry": "Uninstall…",
     "previewUnavailable": "Unable to read uninstall information",
+    "unsupportedTool": "Automatic uninstall is unavailable for this tool",
     "title": "Uninstall {{tool}}",
     "description": "Review these changes before removing the program.",
     "restore": "Unbind and restore configuration where safe",

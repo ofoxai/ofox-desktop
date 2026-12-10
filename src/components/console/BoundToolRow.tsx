@@ -149,7 +149,11 @@ export default function BoundToolRow({
   const uninstallHint = uninstallPreview.available
     ? null
     : uninstallPreview.error
-      ? t("toolUninstall.previewUnavailable")
+      ? t(
+          uninstallPreview.error === `Unsupported tool: ${uninstallTarget}`
+            ? "toolUninstall.unsupportedTool"
+            : "toolUninstall.previewUnavailable",
+        )
       : !uninstallPreview.data
         ? t("common.loading")
         : !uninstallPreview.data.installed

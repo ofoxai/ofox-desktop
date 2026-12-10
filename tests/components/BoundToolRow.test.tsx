@@ -228,6 +228,25 @@ it.each(["unsupported", "error"])(
   },
 );
 
+it("explains unsupported tools without presenting them as a preview failure", async () => {
+  const input = props();
+  const uninstall = vi.fn();
+  mocks.invoke.mockRejectedValue("Unsupported tool: mcode");
+  render(
+    <BoundToolRow
+      {...input}
+      tool={{ ...input.tool, id: "mcode", label: "MiniMax Code" }}
+      onUninstall={uninstall}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  expect(await screen.findByText("此工具不支持自动卸载")).toBeVisible();
+  expect(screen.getByRole("menuitem", { name: /卸载/ })).toHaveAttribute(
+    "data-disabled",
+  );
+  expect(uninstall).not.toHaveBeenCalled();
+});
+
 it.each(["notInstalled", "unknown"] as const)(
   "retains usage without uninstall preview when installation is %s",
   async (status) => {
