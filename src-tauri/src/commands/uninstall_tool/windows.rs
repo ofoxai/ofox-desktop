@@ -463,10 +463,22 @@ pub(super) async fn check_ready(action: &Removal) -> Result<(), String> {
 async fn restrict_backup(destination: &Path) -> Result<(), String> {
     let mut command = powershell(
         r#"$ErrorActionPreference = 'Stop'
-        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
-        & $icacls $env:OFOX_BACKUP_DIRECTORY '/grant:r' ('*' + $sid + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '/inheritance:r' '/Q'
-        if ($LASTEXITCODE -ne 0) { throw 'Could not set the application backup permissions' }"#,
+        $directory = $env:OFOX_BACKUP_DIRECTORY
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $allowed = @(@($user, 'S-1-5-18') | Select-Object -Unique)
+        $descriptor = 'D:P'
+        foreach ($sid in $allowed) { $descriptor += ('(A;OICI;FA;;;' + $sid + ')') }
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm($descriptor, [Security.AccessControl.AccessControlSections]::Access)
+        [IO.Directory]::SetAccessControl($directory, $acl)
+        $actual = [IO.Directory]::GetAccessControl($directory)
+        $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+        if (!$actual.AreAccessRulesProtected -or $rules.Count -ne $allowed.Count -or
+            @($rules | Where-Object {
+                $_.IsInherited -or $_.IdentityReference.Value -notin $allowed
+            }).Count -ne 0) {
+            throw "Could not verify protected backup permissions (rules: $($rules.Count), protected: $($actual.AreAccessRulesProtected))"
+        }"#,
     );
     command.env("OFOX_BACKUP_DIRECTORY", destination);
     let output = super::super::tool_update::bounded_output(command).await?;
@@ -1110,9 +1122,10 @@ mod tests {
             $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY
             $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
             $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-            if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or
+            $allowed = @(@($owner.Value, 'S-1-5-18') | Select-Object -Unique)
+            if (!$acl.AreAccessRulesProtected -or $rules.Count -ne $allowed.Count -or
                 @($rules | Where-Object {
-                    $_.IsInherited -or $_.IdentityReference.Value -notin @($owner.Value, 'S-1-5-18')
+                    $_.IsInherited -or $_.IdentityReference.Value -notin $allowed
                 }).Count -ne 0) {
               throw 'Backup ACL is not restricted'
             }"#,

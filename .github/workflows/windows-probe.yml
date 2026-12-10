@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: be0383eaec32a6cdbb5c1c63e1fa882fee4ac4d7
+          ref: 8b149bb8fe12bd1fe1be4e836d9ac7e870d89d20
       - name: Verify backup permissions on a temporary Windows directory
         shell: pwsh
         run: |
@@ -27,7 +27,7 @@ jobs:
           $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-          if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or @($rules | Where-Object { $_.IsInherited -or $_.IdentityReference.Value -notin @($sid, 'S-1-5-18') }).Count -ne 0) { throw 'Backup ACL verification failed' }
+          if (!$acl.AreAccessRulesProtected -or $rules.Count -ne (@(@($sid, 'S-1-5-18') | Select-Object -Unique)).Count -or @($rules | Where-Object { $_.IsInherited -or $_.IdentityReference.Value -notin @($sid, 'S-1-5-18') }).Count -ne 0) { throw ('Backup ACL verification failed, protected=' + $acl.AreAccessRulesProtected + ', entries=' + $rules.Count) }
       - uses: actions/setup-node@v7
         with:
           node-version: "22.23.4"
