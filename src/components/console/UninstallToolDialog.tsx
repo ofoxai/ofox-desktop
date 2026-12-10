@@ -88,7 +88,8 @@ function UninstallContent({
           )}
           {(preview.error || job.error) && (
             <p role="alert" className="break-words text-danger">
-              {preview.error || job.error}
+              {preview.error ||
+                (targetChanged ? t("toolUninstall.targetChanged") : job.error)}
             </p>
           )}
           {plan && !result && (
@@ -212,14 +213,20 @@ function UninstallContent({
             (targetChanged ||
               preview.error ||
               (!result && plan?.blockedReason)) && (
-              <Button variant="secondary" onClick={preview.retry}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  job.clearError();
+                  preview.retry();
+                }}
+              >
                 {t("common.retry")}
               </Button>
             )}
           {plan?.installed && !plan.blockedReason && !result && (
             <Button
               variant="danger"
-              disabled={job.running || !plan.confirmation}
+              disabled={job.running || targetChanged || !plan.confirmation}
               onClick={() => {
                 if (plan.confirmation) void job.run(tool, plan.confirmation);
               }}

@@ -80,7 +80,11 @@ it("requires the user to review a changed installation", async () => {
   expect(
     await screen.findByText("安装状态已变化，请重新确认卸载信息后再继续。"),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "重试" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "卸载" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "卸载" })).toBeEnabled(),
+  );
 });
 
 it("explains blocked removal without offering execution", async () => {

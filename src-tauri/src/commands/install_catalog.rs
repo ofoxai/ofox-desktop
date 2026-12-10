@@ -150,8 +150,8 @@ mod tests {
     #[test]
     fn product_identity_is_not_a_guessed_binary_or_bind_target() {
         assert_eq!(catalog_binary("goose-cli"), Some("goose"));
-        assert_eq!(catalog_binary("deveco-code"), None);
-        assert_eq!(catalog_binary("deveco-cli"), None);
+        assert_eq!(catalog_binary("deveco-code"), Some("deveco"));
+        assert_eq!(catalog_binary("deveco-cli"), Some("devecocli"));
         assert_eq!(catalog_binary("crush;echo injected"), None);
     }
 }

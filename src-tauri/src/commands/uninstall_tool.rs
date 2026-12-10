@@ -2063,11 +2063,31 @@ pub async fn uninstall_tool(
     confirmation: String,
     still_bound: Option<Vec<String>>,
 ) -> Result<UninstallResult, String> {
-    let still_bound = still_bound.unwrap_or_default();
+    execute_tool_uninstall(
+        app,
+        &state,
+        &ofox_state,
+        &tool,
+        &operation_id,
+        Some(&confirmation),
+        &still_bound.unwrap_or_default(),
+    )
+    .await
+}
+
+pub(crate) async fn execute_tool_uninstall(
+    app: AppHandle,
+    state: &AppState,
+    ofox_state: &OfoxAuthState,
+    tool: &str,
+    operation_id: &str,
+    confirmation: Option<&str>,
+    still_bound: &[String],
+) -> Result<UninstallResult, String> {
     if operation_id.is_empty() || operation_id.len() > 128 {
         return Err("Invalid operation ID".into());
     }
-    let live = Live::new(app.clone(), &state, &ofox_state);
+    let live = Live::new(app.clone(), state, ofox_state);
     let sink = |step: u32, line: &str| {
         let _ = app.emit(
             "tool-uninstall-progress",
@@ -2079,7 +2099,7 @@ pub async fn uninstall_tool(
             }),
         );
     };
-    uninstall(&live, &tool, &still_bound, Some(&confirmation), &sink).await
+    uninstall(&live, tool, still_bound, confirmation, &sink).await
 }
 
 #[cfg(test)]

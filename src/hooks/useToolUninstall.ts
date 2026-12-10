@@ -60,5 +60,13 @@ export function useToolUninstall(
       if (isCurrent()) setRunning(false);
     }
   };
-  return { run, running, logs, progress, result, error };
+  return {
+    run,
+    running,
+    logs,
+    progress,
+    result,
+    error,
+    clearError: () => setError(null),
+  };
 }
