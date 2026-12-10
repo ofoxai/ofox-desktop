@@ -868,12 +868,12 @@ fn present_with(line: &str, scrub: for<'a> fn(&'a str) -> Cow<'a, str>) -> Strin
 }
 
 /// Whether any process runs from inside the app bundle (`ps -axo comm=` output).
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn bundle_in_use(ps_output: &str, bundle: &Path) -> bool {
     processes_inside(ps_output, &bundle.join("Contents"))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn processes_inside(ps_output: &str, directory: &Path) -> bool {
     let inside = format!("{}/", directory.to_string_lossy().trim_end_matches('/'));
     ps_output
@@ -1892,6 +1892,11 @@ async fn inspect_cli(tool: &str) -> Result<Inspection, String> {
         Err(error) => return Err(error.to_string()),
     };
     let owner = resolve_plan(tool, &install).await;
+    #[cfg(target_os = "macos")]
+    let owner = match owner {
+        Ok(owner) => Ok(owner),
+        Err(error) => macos::legacy_pnpm_owner(tool, &install).await.ok_or(error),
+    };
     let supported_hermes = tool == "hermes";
     #[cfg(target_os = "windows")]
     let supported_hermes =
@@ -3065,6 +3070,7 @@ Would inspect/remove:
         assert_eq!(other.reason, UninstallBlock::UnknownSource);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_process_inside_the_bundle_means_the_app_is_running() {
         let bundle = Path::new("/Applications/ChatGPT.app");

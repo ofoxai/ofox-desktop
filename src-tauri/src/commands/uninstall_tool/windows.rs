@@ -463,22 +463,18 @@ pub(super) async fn check_ready(action: &Removal) -> Result<(), String> {
 async fn restrict_backup(destination: &Path) -> Result<(), String> {
     let mut command = powershell(
         r#"$ErrorActionPreference = 'Stop'
-        $directory = $env:OFOX_BACKUP_DIRECTORY
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
-        $acl.SetAccessRuleProtection($true, $false)
-        $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $acl.SetOwner($owner)
-        foreach ($principal in @($owner, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-          $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-            $principal, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
-          $acl.AddAccessRule($rule)
-        }
-        Set-Acl -LiteralPath $directory -AclObject $acl"#,
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
+        & $icacls $env:OFOX_BACKUP_DIRECTORY '/grant:r' ('*' + $sid + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '/inheritance:r' '/Q'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not set the application backup permissions' }"#,
     );
     command.env("OFOX_BACKUP_DIRECTORY", destination);
     let output = super::super::tool_update::bounded_output(command).await?;
     if !output.status.success() {
-        return Err("Could not protect the Windows application data backup".into());
+        let detail = super::present(&String::from_utf8_lossy(&output.stderr));
+        return Err(format!(
+            "Could not protect the Windows application data backup: {detail}"
+        ));
     }
     Ok(())
 }
@@ -1116,7 +1112,7 @@ mod tests {
             $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
             if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or
                 @($rules | Where-Object {
-                    $_.IsInherited -or $_.IdentityReference -notin @($owner, 'S-1-5-18')
+                    $_.IsInherited -or $_.IdentityReference.Value -notin @($owner.Value, 'S-1-5-18')
                 }).Count -ne 0) {
               throw 'Backup ACL is not restricted'
             }"#,

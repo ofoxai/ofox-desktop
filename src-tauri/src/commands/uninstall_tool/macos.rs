@@ -1,6 +1,6 @@
 use super::{
     shown, Action, DesktopInstallation, ExecutableRemoval, Facts, Installation, UninstallPlan,
-    UninstallSource,
+    UninstallSource, UpdatePlan,
 };
 use std::{
     fs::{self, File},
@@ -240,6 +240,70 @@ pub(super) fn vendor_plan(
     })
 }
 
+/// pnpm 10 generates shell shims referring to its global/5 store. Confirm
+/// the active manager still owns that store without changing update behavior.
+pub(super) async fn legacy_pnpm_owner(tool: &str, install: &Installation) -> Option<UpdatePlan> {
+    let package = super::installed_npm_package(tool, &install.path, &install.real)?;
+    let bin = install.path.parent()?.canonicalize().ok()?;
+    let global = bin.join("global");
+    let modules = global.join("5/node_modules");
+    let package_dir = modules.join(package).canonicalize().ok()?;
+    let virtual_store = global.join("5/.pnpm").canonicalize().ok()?;
+    if !package_dir.starts_with(&virtual_store) || !package_dir.ends_with(package) {
+        return None;
+    }
+    let path = bin.join(install.path.file_name()?);
+    let shim = regular_text(&path, 65536)?;
+    let matches_launcher = shim
+        .lines()
+        .filter(|line| line.trim_start().starts_with("exec "))
+        .filter_map(|line| {
+            let (_, target) = line.split_once("\"$basedir/global/5/")?;
+            let (target, _) = target.split_once('"')?;
+            global.join("5").join(target).canonicalize().ok()
+        })
+        .any(|path| path.is_file() && path.starts_with(&package_dir));
+    if !matches_launcher {
+        return None;
+    }
+    let program = std::env::split_paths(&install.search_path)
+        .map(|dir| dir.join("pnpm"))
+        .find(|path| path.is_absolute() && path.is_file())?;
+    let query = |verb| {
+        let mut command = tokio::process::Command::new(&program);
+        command
+            .args([verb, "--global"])
+            .env("PATH", &install.search_path)
+            .env("PNPM_HOME", &bin)
+            .current_dir(&bin);
+        super::super::tool_update::bounded_output(command)
+    };
+    let (reported_modules, reported_bin) = tokio::join!(query("root"), query("bin"));
+    let matches = |output: std::process::Output, path: &Path| {
+        output.status.success()
+            && Path::new(String::from_utf8_lossy(&output.stdout).trim())
+                .canonicalize()
+                .is_ok_and(|reported| reported == path)
+    };
+    if !matches(reported_modules.ok()?, &modules) || !matches(reported_bin.ok()?, &bin) {
+        return None;
+    }
+    Some(UpdatePlan {
+        source: "pnpm",
+        program,
+        args: vec![
+            "--dir".into(),
+            bin.to_str()?.into(),
+            "add".into(),
+            "--global".into(),
+            format!("--config.global-dir={}", global.display()),
+            format!("--config.global-bin-dir={}", bin.display()),
+            format!("{package}@latest"),
+        ],
+        path: install.search_path.clone(),
+    })
+}
+
 pub(super) fn aider_plan(install: &Installation, facts: &Facts) -> Option<UninstallPlan> {
     let home = facts.home.canonicalize().ok()?;
     let bin_dir = install.path.parent()?.canonicalize().ok()?;
@@ -301,6 +365,48 @@ pub(super) fn aider_plan(install: &Installation, facts: &Facts) -> Option<Uninst
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn confirms_the_manager_for_an_older_pnpm_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().canonicalize().unwrap();
+        let global = bin.join("global/5");
+        let scope = global.join("node_modules/@deepseek-ai");
+        let target = global.join(".pnpm/dsh/node_modules/@deepseek-ai/dsh");
+        fs::create_dir_all(&scope).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("cli.js"), "").unwrap();
+        std::os::unix::fs::symlink(&target, scope.join("dsh")).unwrap();
+        let pnpm = bin.join("pnpm");
+        fs::write(
+            &pnpm,
+            "#!/bin/sh\ncase \"$1\" in root) printf '%s/global/5/node_modules\\n' \"$PWD\";; bin) printf '%s\\n' \"$PWD\";; esac\n",
+        )
+        .unwrap();
+        crate::config::set_file_mode(&pnpm, 0o755).unwrap();
+        let shim = bin.join("dsh");
+        fs::write(
+            &shim,
+            "#!/bin/sh\nexec node \"$basedir/global/5/.pnpm/dsh/node_modules/@deepseek-ai/dsh/cli.js\" \"$@\"\n",
+        )
+        .unwrap();
+        let install = Installation {
+            path: shim.clone(),
+            real: shim.clone(),
+            version: "1.0.0".into(),
+            error: None,
+            search_path: bin.to_string_lossy().into_owned(),
+        };
+        let owner = legacy_pnpm_owner("dsh", &install).await.unwrap();
+        assert_eq!(owner.source, "pnpm");
+        assert_eq!(owner.program, pnpm);
+        assert!(owner.args.contains(&format!(
+            "--config.global-dir={}",
+            bin.join("global").display()
+        )));
+        fs::write(&shim, "exec node \"$basedir/other-tool\" \"$@\"").unwrap();
+        assert!(legacy_pnpm_owner("dsh", &install).await.is_none());
+    }
 
     #[test]
     fn verifies_minimax_prefix_and_leaves_separate_agent_data_out_of_the_plan() {
