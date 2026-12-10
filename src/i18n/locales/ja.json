@@ -3150,6 +3150,7 @@
     }
   },
   "toolUninstall": {
+    "targetChanged": "インストール状態が変更されました。アンインストール内容を再確認してください。",
     "entry": "アンインストール…",
     "previewUnavailable": "アンインストール情報を読み取れません",
     "unsupportedTool": "このツールは自動アンインストールに対応していません",

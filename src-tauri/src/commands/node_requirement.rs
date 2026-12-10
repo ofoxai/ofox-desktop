@@ -374,7 +374,7 @@ pub(crate) fn global_packages(npm_ls_json: &str, except: &str) -> Vec<GlobalPack
 
 /// Windows Claude and Codex use their native installers outside the mainland region.
 pub(crate) fn uses_npm(tool: &str, windows: bool, mainland: bool) -> bool {
-    if super::tool_update::npm_package(tool).is_none() {
+    if matches!(tool, "mcode" | "omp") || super::tool_update::npm_package(tool).is_none() {
         return false;
     }
     !windows || !matches!(tool, "claude" | "codex") || mainland
