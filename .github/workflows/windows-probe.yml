@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8b149bb8fe12bd1fe1be4e836d9ac7e870d89d20
+          ref: e560bb4a5711fdeb345858ee69cf0ee2101a28ef
       - name: Verify backup permissions on a temporary Windows directory
         shell: pwsh
         run: |
@@ -21,7 +21,9 @@ jobs:
           $source = Get-Content 'src-tauri/src/commands/uninstall_tool/windows.rs' -Raw
           $match = [regex]::Match($source, 'async fn restrict_backup.*?r#"(?<script>.*?)"#', 'Singleline')
           if (!$match.Success) { throw 'Windows backup permissions script was not found' }
-          $cmd = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' + $match.Groups['script'].Value
+          $env:OFOX_NATIVE_SIGNATURE_FILE = Join-Path $env:RUNNER_TEMP 'ofox-unsigned-test.txt'
+          Set-Content $env:OFOX_NATIVE_SIGNATURE_FILE 'test file'
+          $cmd = '$env:PSModulePath = Join-Path $PSHOME "Modules"; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' + $match.Groups['script'].Value + '; $null = Get-AuthenticodeSignature -LiteralPath $env:OFOX_NATIVE_SIGNATURE_FILE'
           & powershell.exe -NoProfile -NonInteractive -Command $cmd
           if ($LASTEXITCODE) { throw 'Windows backup permissions script failed' }
           $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY

@@ -69,6 +69,9 @@ fn powershell(script: &str) -> Command {
         .arg(format!(
             "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); {script}"
         ))
+        // A parent running PowerShell 7 can pass module directories that
+        // Windows PowerShell 5.1 cannot load. Use the system modules.
+        .env("PSModulePath", system32("WindowsPowerShell/v1.0/Modules"))
         .creation_flags(CREATE_NO_WINDOW);
     command
 }
@@ -1119,7 +1122,7 @@ mod tests {
         );
         let mut probe = powershell(
             r#"$ErrorActionPreference = 'Stop'
-            $acl = Get-Acl -LiteralPath $env:OFOX_BACKUP_DIRECTORY
+            $acl = [IO.Directory]::GetAccessControl($env:OFOX_BACKUP_DIRECTORY)
             $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
             $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
             $allowed = @(@($owner.Value, 'S-1-5-18') | Select-Object -Unique)
@@ -1138,6 +1141,13 @@ mod tests {
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        // The same Windows PowerShell process also needs the system security
+        // module to verify registered EXE uninstallers.
+        assert!(
+            !publisher(&source.join("LocalState/session.json"), &["Test publisher"])
+                .await
+                .unwrap()
         );
     }
 
