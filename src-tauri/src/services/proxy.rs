@@ -1822,8 +1822,7 @@ impl ProxyService {
     }
 
     fn codex_takeover_config(original: &str, url: &str) -> Result<String, String> {
-        let updated = crate::codex_config::update_codex_toml_field(original, "base_url", url)?;
-        let mut doc = updated
+        let mut doc = original
             .parse::<toml_edit::DocumentMut>()
             .map_err(|_| "Invalid Codex proxy configuration".to_owned())?;
         let model_provider = doc
@@ -1837,6 +1836,7 @@ impl ProxyService {
             .and_then(|providers| providers.get_mut(&model_provider))
             .and_then(toml_edit::Item::as_table_like_mut)
             .ok_or("Invalid active Codex provider")?;
+        provider.insert("base_url", toml_edit::value(url));
         provider.remove("env_key");
         provider.remove("auth");
         provider.insert("requires_openai_auth", toml_edit::value(false));
@@ -2444,6 +2444,10 @@ requires_openai_auth = true
                 provider["experimental_bearer_token"].as_str(),
                 Some(local_access::token())
             );
+            assert_eq!(
+                provider["base_url"].as_str(),
+                Some("http://127.0.0.1:15721/v1")
+            );
             assert_eq!(provider["requires_openai_auth"].as_bool(), Some(false));
             assert!(provider.get("env_key").is_none());
             assert_eq!(std::fs::read(&auth).unwrap(), original_auth);
@@ -2453,6 +2457,24 @@ requires_openai_auth = true
             ));
             assert_eq!(std::fs::read(&auth).unwrap(), original_auth);
         }
+    }
+
+    #[test]
+    fn codex_takeover_replaces_the_url_in_an_inline_provider() {
+        let original = r#"
+model_provider = "custom"
+model_providers = { custom = { name = "Custom", base_url = "https://example.test/v1", env_key = "MY_API_KEY" } }
+"#;
+        let url = "http://127.0.0.1:15721/v1";
+        let config = ProxyService::codex_takeover_config(original, url).unwrap();
+        let parsed = config.parse::<toml_edit::DocumentMut>().unwrap();
+        let provider = &parsed["model_providers"]["custom"];
+        assert_eq!(provider["base_url"].as_str(), Some(url));
+        assert_eq!(
+            provider["experimental_bearer_token"].as_str(),
+            Some(local_access::token())
+        );
+        assert!(provider.get("env_key").is_none());
     }
 
     #[test]

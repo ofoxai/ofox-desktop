@@ -208,6 +208,7 @@ jobs:
           fs.copyFileSync(path.join(directory, files[0]), `dist-release/ofox_desktop_${version}.${extension}`);
           NODE
       - name: Verify test Authenticode on an installer copy
+        timeout-minutes: 3
         if: runner.os == 'Windows' && inputs.verify_windows_authenticode
         shell: powershell
         env:

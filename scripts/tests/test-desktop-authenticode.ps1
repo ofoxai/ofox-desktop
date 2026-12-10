@@ -27,17 +27,21 @@ try {
     $unsignedStatus = (Get-AuthenticodeSignature -LiteralPath $fixture).Status
     if ($unsignedStatus -ne 'NotSigned') { throw "Expected an unsigned executable, got $unsignedStatus." }
     Copy-Item -LiteralPath $fixture -Destination $signed
+    Write-Host 'Creating a short-lived signing certificate for the isolated runner.'
     $certificate = New-SelfSignedCertificate -Type CodeSigningCert `
         -Subject 'CN=Ofox Desktop Isolated Test Only' -CertStoreLocation 'Cert:\CurrentUser\My' `
         -NotAfter (Get-Date).AddHours(2)
     $publicCertificate = Join-Path $work 'fixture.cer'
     $null = Export-Certificate -Cert $certificate -FilePath $publicCertificate
+    Write-Host 'Signing and checking the executable before adding the temporary trust anchor.'
     $null = Set-AuthenticodeSignature -LiteralPath $signed -Certificate $certificate -HashAlgorithm SHA256
     if ((Get-AuthenticodeSignature -LiteralPath $signed).Status -eq 'Valid') {
         throw 'The test certificate was unexpectedly trusted before sandbox setup.'
     }
 
-    $null = Import-Certificate -FilePath $publicCertificate -CertStoreLocation 'Cert:\CurrentUser\Root'
+    # CurrentUser Root can open a trust prompt in a headless Windows session.
+    Write-Host 'Trusting the certificate in this disposable runner only.'
+    $null = Import-Certificate -FilePath $publicCertificate -CertStoreLocation 'Cert:\LocalMachine\Root'
     $signature = Get-AuthenticodeSignature -LiteralPath $signed
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
         throw "Sandbox signature verification failed: $($signature.Status)."
@@ -62,8 +66,8 @@ try {
     Write-Host 'Authenticode isolated test passed: unsigned input, locally trusted test signature, tamper rejection.'
 } finally {
     if ($null -ne $certificate) {
-        foreach ($store in @('My', 'Root')) {
-            $path = "Cert:\CurrentUser\$store\$($certificate.Thumbprint)"
+        foreach ($store in @('LocalMachine\Root', 'CurrentUser\My')) {
+            $path = "Cert:\$store\$($certificate.Thumbprint)"
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
     }

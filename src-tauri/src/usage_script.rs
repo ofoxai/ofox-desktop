@@ -105,10 +105,10 @@ pub async fn execute_usage_script(
     })?;
 
     // 5. 验证请求 URL（HTTPS 强制 + 同源检查）
-    validate_request_url(&request.url, base_url, is_custom_template)?;
+    let url = validate_request_url(&request.url, base_url, is_custom_template)?;
 
     // 6. 发送 HTTP 请求
-    let response_data = send_http_request(&request, timeout_secs).await?;
+    let response_data = send_http_request(&request, url, timeout_secs).await?;
 
     // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
     let result: Value = {
@@ -220,8 +220,19 @@ struct RequestConfig {
 }
 
 /// 发送 HTTP 请求
-async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
-    let client = crate::proxy::http_client::no_redirect_client().map_err(|_| {
+async fn send_http_request(
+    config: &RequestConfig,
+    url: Url,
+    timeout_secs: u64,
+) -> Result<String, AppError> {
+    use crate::proxy::http_client;
+
+    let client = if is_loopback_host(&url) {
+        http_client::direct_no_redirect_client()
+    } else {
+        http_client::no_redirect_client()
+    }
+    .map_err(|_| {
         AppError::localized(
             "usage_script.request_failed",
             "无法创建用量请求客户端",
@@ -240,9 +251,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         )
     })?;
 
-    let mut req = client
-        .request(method.clone(), &config.url)
-        .timeout(request_timeout);
+    let mut req = client.request(method, url).timeout(request_timeout);
 
     // 添加请求头
     for (k, v) in &config.headers {
@@ -467,7 +476,7 @@ fn validate_request_url(
     request_url: &str,
     base_url: &str,
     is_custom_template: bool,
-) -> Result<(), AppError> {
+) -> Result<Url, AppError> {
     // 解析请求 URL
     let parsed_request = Url::parse(request_url).map_err(|e| {
         AppError::localized(
@@ -534,7 +543,7 @@ fn validate_request_url(
         }
     }
 
-    Ok(())
+    Ok(parsed_request)
 }
 
 fn uses_supported_transport(url: &Url) -> bool {
@@ -595,7 +604,40 @@ mod tests {
             headers: HashMap::new(),
             body: None,
         };
-        assert!(send_http_request(&request, 3).await.is_err());
+        assert!(
+            send_http_request(&request, Url::parse(&request.url).unwrap(), 3)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn loopback_usage_requests_bypass_an_explicit_proxy() {
+        use crate::proxy::http_client;
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _sandbox = crate::test_sandbox::sandbox();
+        let local = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        Mock::given(path("/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("local"))
+            .expect(1)
+            .mount(&local)
+            .await;
+        let previous = http_client::get_current_proxy_url();
+        http_client::update_proxy(Some(&proxy.uri())).unwrap();
+        let request = RequestConfig {
+            url: format!("{}/usage", local.uri()),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let response = send_http_request(&request, Url::parse(&request.url).unwrap(), 3).await;
+        http_client::update_proxy(previous.as_deref()).unwrap();
+        assert_eq!(response.unwrap(), "local");
+        assert!(proxy.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

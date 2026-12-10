@@ -245,13 +245,23 @@ pub(crate) fn mcp_check_client() -> Result<Client, String> {
 
 /// Scope the redirect policy to requests that validate or pin their destination.
 pub(crate) fn no_redirect_client() -> Result<Client, String> {
-    let builder = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30));
-    configure_client_proxy(builder, get_current_proxy_url().as_deref())?
+    configure_client_proxy(no_redirect_builder(), get_current_proxy_url().as_deref())?
         .build()
         .map_err(|_| "HTTP client unavailable".into())
+}
+
+pub(crate) fn direct_no_redirect_client() -> Result<Client, String> {
+    no_redirect_builder()
+        .no_proxy()
+        .build()
+        .map_err(|_| "HTTP client unavailable".into())
+}
+
+fn no_redirect_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
 }
 
 /// Paid media operations must never follow redirects or replay a POST.
