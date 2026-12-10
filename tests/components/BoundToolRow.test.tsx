@@ -25,6 +25,7 @@ const preview: UninstallPreview = {
   sharedWith: [],
   key: "revoke",
   blockedReason: null,
+  confirmation: "confirmed",
 };
 function props() {
   return {
