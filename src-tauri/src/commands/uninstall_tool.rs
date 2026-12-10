@@ -3848,7 +3848,7 @@ Would inspect/remove:
         })]);
         let result = uninstall(&changed, "codex", &[], Some(&confirmation), &|_, _| {}).await;
         assert_eq!(result.unwrap_err(), "UNINSTALL_TARGET_CHANGED");
-        assert_eq!(changed.calls(), ["inspect:codex"]);
+        assert_eq!(changed.calls(), ["inspect"]);
     }
 
     #[tokio::test]
