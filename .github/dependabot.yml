@@ -6,10 +6,17 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
-      - "frontend"
     commit-message:
       prefix: "chore(deps)"
-    # Majors stay apart so one breaking release cannot block routine updates.
+    # Handle major migrations deliberately instead of auto-bundling breaking upgrades.
+    # Keep @tauri-apps/* minor versions aligned with the Rust tauri crates in src-tauri.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@tauri-apps/*"
+        update-types:
+          - "version-update:semver-minor"
     groups:
       frontend-minor-patch:
         patterns:
@@ -17,11 +24,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      frontend-major:
-        patterns:
-          - "*"
-        update-types:
-          - "major"
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
@@ -29,9 +31,16 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
-      - "backend"
     commit-message:
       prefix: "chore(deps)"
+    # Handle major migrations deliberately; keep exact-pinned platform crates stable.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "windows"
+      - dependency-name: "process-wrap"
+      - dependency-name: "symphonia"
     groups:
       cargo-minor-patch:
         patterns:
@@ -39,11 +48,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      cargo-major:
-        patterns:
-          - "*"
-        update-types:
-          - "major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -51,6 +55,5 @@ updates:
       interval: "monthly"
     labels:
       - "dependencies"
-      - "actions"
     commit-message:
       prefix: "chore(deps)"

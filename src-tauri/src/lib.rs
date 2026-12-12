@@ -406,6 +406,8 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // Keep ring as the TLS crypto provider to avoid aws-lc-rs native build toolchains on Windows.
+            #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
 
             // 预先刷新 Store 覆盖配置，确保后续路径读取正确（日志/数据库等）
