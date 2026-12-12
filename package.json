@@ -3,6 +3,7 @@
   "version": "1.5.6",
   "description": "All-in-One AI Tool Manager - Ofox Desktop",
   "type": "module",
+  "packageManager": "pnpm@10.34.5",
   "scripts": {
     "dev": "pnpm tauri dev",
     "build": "pnpm tauri build",
