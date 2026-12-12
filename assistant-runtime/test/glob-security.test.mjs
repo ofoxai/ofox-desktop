@@ -9,14 +9,16 @@ const { Minimatch, minimatch } = sdkRequire("minimatch");
 
 test("the SDK's glob parser bounds preprocessing as well as brace expansion", () => {
   const pattern = Array(6).fill("**/../a/b").join("/");
-  const matcher = new Minimatch(pattern, {
-    optimizationLevel: 2,
-    braceExpandMax: 8,
-  });
-
-  assert.ok(
-    matcher.set.length <= 8,
-    `glob preprocessing expanded to ${matcher.set.length} patterns beyond its limit`,
+  assert.throws(
+    () =>
+      new Minimatch(pattern, {
+        optimizationLevel: 2,
+        braceExpandMax: 8,
+      }),
+    {
+      name: "RangeError",
+      message: /too many patterns/i,
+    },
   );
 });
 
