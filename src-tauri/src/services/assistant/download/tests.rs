@@ -94,6 +94,8 @@ fn fixture_tls() -> (tokio_rustls::TlsConnector, tokio_rustls::TlsAcceptor) {
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(pem(include_str!(
         "../../../../tests/fixtures/assistant-download/test-only-example.com-leaf-key.txt"
     )));
+    // Keep ring as the TLS crypto provider to match production transport configuration.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca).unwrap();
