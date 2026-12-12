@@ -86,7 +86,7 @@ export function diagramImage(svg: string): DiagramImage | null {
     ...SANITIZE,
     RETURN_DOM_FRAGMENT: true,
   });
-  const root = fragment.querySelector("svg");
+  const root = fragment?.querySelector("svg");
   if (!root) return null;
   root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   const width = Number(root.getAttribute("viewBox")?.split(/[\s,]+/)[2]);
