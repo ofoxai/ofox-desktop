@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Clapperboard,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -53,7 +54,10 @@ import {
   assistantDocumentPreview,
   assistantDocumentPreviewUrl,
   type AssistantAttachment,
+  type AssistantGeneration,
+  type AssistantVideoProject,
 } from "@/lib/api/assistant";
+import { VideoStoryboard } from "./VideoStoryboard";
 import {
   assistantPreviewApi,
   assistantPresentationRevision,
@@ -86,6 +90,10 @@ function PreviewLoading() {
 export function AssistantFileWorkspace({
   children,
   files,
+  videoProjects = [],
+  locateProject,
+  onRevealBudget,
+  onVideoProjectChange,
   authority,
   selectedId,
   expectedVersion,
@@ -96,6 +104,17 @@ export function AssistantFileWorkspace({
 }: {
   children: ReactNode;
   files: AssistantAttachment[];
+  videoProjects?: {
+    messageId: string;
+    plan: AssistantVideoProject;
+    generations?: AssistantGeneration[];
+  }[];
+  locateProject?: string;
+  onRevealBudget?: () => void;
+  onVideoProjectChange?: (
+    value: (Authority & { messageId: string }) | null,
+    unambiguous?: boolean,
+  ) => void;
   authority: Authority | null;
   selectedId: string | null;
   expectedVersion?: string;
@@ -111,7 +130,8 @@ export function AssistantFileWorkspace({
   const root = useRef<HTMLDivElement>(null);
   const chatPane = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const focusOpener = useRef(false);
+  const storyboardOpener = useRef<HTMLButtonElement>(null);
+  const focusOpener = useRef<"file" | "storyboard" | null>(null);
   const focusVersion = useRef(false);
   const fileHeading = useRef<HTMLHeadingElement | null>(null);
   // Loading and loaded previews replace their heading; retain its focus only
@@ -133,6 +153,48 @@ export function AssistantFileWorkspace({
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const selected = files.find((file) => file.id === selectedId);
+  // A new storyboard opens once. Keep a manual switch or dismissal through
+  // live-to-saved reply replacement, without carrying it to another account.
+  const latest = videoProjects.at(-1);
+  const scope = JSON.stringify([
+    authority?.expectedOwner,
+    authority?.expectedGeneration,
+    authority?.sessionId,
+    latest?.messageId,
+  ]);
+  const [choice, setChoice] = useState<{ scope: string; id: string | null }>();
+  // Yield an open document to an incoming plan, but never to a refresh of
+  // the same reply or an older plan revealed by removing its successor.
+  const previousProjects = useRef(videoProjects);
+  useLayoutEffect(() => {
+    const previous = previousProjects.current;
+    previousProjects.current = videoProjects;
+    if (
+      selected &&
+      latest &&
+      !previous.some((entry) => entry.messageId === latest.messageId)
+    ) {
+      onSelect(null);
+    }
+  }, [selected, latest, videoProjects, onSelect]);
+  // A branch switch can remove the selected reply without changing the
+  // newest one. Forget that choice even if the old branch is later restored.
+  const validChoice =
+    choice?.scope === scope &&
+    (choice.id === null ||
+      videoProjects.some((entry) => entry.messageId === choice.id));
+  useLayoutEffect(() => {
+    if (!validChoice && choice) setChoice(undefined);
+  }, [validChoice, choice]);
+  const planId = locateProject ?? (validChoice ? choice.id : latest?.messageId);
+  const project = selected
+    ? undefined
+    : videoProjects.find((entry) => entry.messageId === planId);
+  const title = project?.plan.title ?? selected?.name;
+  const selectProject = (messageId: string) => {
+    setChoice({ scope, id: messageId });
+    onSelect(null);
+  };
   const pageCache = useMemo(
     () => new Map<string, PageEntry>(),
     [
@@ -141,7 +203,30 @@ export function AssistantFileWorkspace({
       authority?.sessionId,
     ],
   );
-  const open = Boolean(active && authority && selected);
+  const open = Boolean(active && authority && (selected || project));
+  // Auto-opening the newest of several projects is for reading only.
+  const unambiguous =
+    videoProjects.length === 1 ||
+    !!locateProject ||
+    !!(validChoice && choice?.id);
+  useLayoutEffect(() => {
+    onVideoProjectChange?.(
+      open && authority && project
+        ? { ...authority, messageId: project.messageId }
+        : null,
+      unambiguous,
+    );
+    return () => onVideoProjectChange?.(null);
+  }, [open, authority, project, onVideoProjectChange, unambiguous]);
+  useLayoutEffect(() => {
+    if (!locateProject) return;
+    // Consuming an unavailable library link must leave the pane closed.
+    // A missing id would otherwise be discarded and reopen the latest plan.
+    setChoice({ scope, id: project?.messageId ?? null });
+    setTab("files");
+    setExpanded(false);
+    fileHeading.current?.focus();
+  }, [scope, locateProject, project?.messageId]);
   const chatHidden = open && ((narrow && tab === "files") || expanded);
   const previousView = useRef({ open, chatHidden });
   useLayoutEffect(() => {
@@ -149,8 +234,10 @@ export function AssistantFileWorkspace({
     carryHeadingFocus.current = false;
     focusVersion.current = false;
     if (focusOpener.current) {
-      focusOpener.current = false;
-      opener.current?.focus();
+      const button =
+        focusOpener.current === "storyboard" ? storyboardOpener : opener;
+      focusOpener.current = null;
+      button.current?.focus();
     }
   }, [open]);
   useLayoutEffect(() => {
@@ -168,7 +255,7 @@ export function AssistantFileWorkspace({
       focusVersion.current = false;
       fileHeading.current?.focus();
     }
-  }, [open, chatHidden, selectedId, expectedVersion]);
+  }, [open, chatHidden, selectedId, expectedVersion, project?.messageId]);
   useLayoutEffect(() => {
     const node = root.current;
     if (!node) return;
@@ -194,12 +281,14 @@ export function AssistantFileWorkspace({
     setExpanded(false);
   }, [
     selectedId,
+    project?.messageId,
     authority?.sessionId,
     authority?.expectedOwner,
     authority?.expectedGeneration,
   ]);
   const close = () => {
-    focusOpener.current = true;
+    focusOpener.current = project ? "storyboard" : "file";
+    setChoice({ scope, id: null });
     onSelect(null);
   };
   const header: PreviewHeader = (actions) => (
@@ -209,16 +298,20 @@ export function AssistantFileWorkspace({
           ref={attachHeading}
           tabIndex={-1}
           className="truncate text-ctl font-medium outline-none"
-          title={selected?.name}
+          title={title}
         >
-          {selected?.name}
+          {title}
         </h2>
-        {files.length > 1 && (
+        {files.length + videoProjects.length > 1 && (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
                 variant="icon"
-                aria-label={t("assistant.workspace.switchFile")}
+                aria-label={t(
+                  videoProjects.length
+                    ? "assistant.storyboard.switch"
+                    : "assistant.workspace.switchFile",
+                )}
               >
                 <ChevronDown aria-hidden className="h-3.5 w-3.5" />
               </Button>
@@ -228,6 +321,31 @@ export function AssistantFileWorkspace({
               className="max-h-[50vh] max-w-[min(320px,calc(100vw-32px))] overflow-y-auto"
               onEscapeKeyDown={(event) => event.stopPropagation()}
             >
+              {videoProjects.map(({ messageId, plan }, index) => (
+                <DropdownMenuItem
+                  key={`project-${messageId}`}
+                  aria-current={
+                    messageId === project?.messageId ? "true" : undefined
+                  }
+                  className="min-w-0"
+                  onSelect={() => {
+                    if (messageId !== project?.messageId)
+                      focusVersion.current = true;
+                    selectProject(messageId);
+                  }}
+                >
+                  <Clapperboard aria-hidden className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {videoProjects.some(
+                      (entry, i) =>
+                        i !== index && entry.plan.title === plan.title,
+                    ) && `${index + 1} · `}
+                    {plan.chapter &&
+                      `${t("assistant.videoChapters.position", { index: plan.chapter.number, total: plan.chapter.count })} · `}
+                    {plan.title}
+                  </span>
+                </DropdownMenuItem>
+              ))}
               {files.map((file) => (
                 <DropdownMenuItem
                   key={file.id}
@@ -266,7 +384,9 @@ export function AssistantFileWorkspace({
       )}
       <Button
         variant="icon"
-        aria-label={t("assistant.workspace.close")}
+        aria-label={t(
+          project ? "assistant.storyboard.close" : "assistant.workspace.close",
+        )}
         onClick={close}
       >
         <X aria-hidden className="h-4 w-4" />
@@ -279,7 +399,7 @@ export function AssistantFileWorkspace({
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       data-file-workspace={open ? "open" : "closed"}
     >
-      {files.length > 0 && (!open || narrow) && (
+      {(files.length > 0 || latest) && (!open || narrow) && (
         <div className="flex shrink-0 items-center justify-end gap-2 border-b border-line px-2 py-1">
           {narrow && open && (
             <div
@@ -299,11 +419,27 @@ export function AssistantFileWorkspace({
                 aria-pressed={tab === "files"}
                 onClick={() => setTab("files")}
               >
-                {t("assistant.workspace.files")}
+                {t(
+                  project
+                    ? "assistant.storyboard.tab"
+                    : "assistant.workspace.files",
+                )}
               </Button>
             </div>
           )}
-          {!open && (
+          {!open && latest && (
+            <Button
+              ref={storyboardOpener}
+              variant="ghost"
+              onClick={() => selectProject(latest.messageId)}
+              aria-controls={id}
+              aria-expanded={false}
+            >
+              <Clapperboard aria-hidden className="h-4 w-4" />
+              {t("assistant.storyboard.open")}
+            </Button>
+          )}
+          {!open && files.length > 0 && (
             <Button
               ref={opener}
               variant="ghost"
@@ -336,7 +472,11 @@ export function AssistantFileWorkspace({
           <div
             role="separator"
             tabIndex={0}
-            aria-label={t("assistant.workspace.resize")}
+            aria-label={t(
+              project
+                ? "assistant.storyboard.resize"
+                : "assistant.workspace.resize",
+            )}
             aria-orientation="vertical"
             aria-valuemin={35}
             aria-valuemax={65}
@@ -387,10 +527,14 @@ export function AssistantFileWorkspace({
             }}
           />
         )}
-        {open && authority && selected && (
+        {open && authority && (
           <aside
             id={id}
-            aria-label={t("assistant.workspace.title")}
+            aria-label={t(
+              project
+                ? "assistant.storyboard.title"
+                : "assistant.workspace.title",
+            )}
             className={cn(
               "flex min-h-0 min-w-0 flex-1 flex-col bg-card-2",
               narrow && tab === "chat" && "hidden",
@@ -405,43 +549,67 @@ export function AssistantFileWorkspace({
               close();
             }}
           >
-            <ArtifactPreview
-              key={`${authority.expectedOwner}:${authority.expectedGeneration}:${authority.sessionId}:${selected.id}:${selected.sizeBytes}:${expectedVersion ?? "latest"}`}
-              request={{ ...authority, attachmentId: selected.id }}
-              savedPages={assistantDocumentPreview(selected)?.pages}
-              pageCache={pageCache}
-              expectedVersion={expectedVersion}
-              header={header}
-              revisionControl={
-                <RevisionSwitch
-                  key={`${authority.expectedOwner}:${authority.expectedGeneration}:${authority.sessionId}:${selected.id}:${expectedVersion ?? "latest"}`}
-                  file={selected}
-                  files={files}
+            {project && (
+              <>
+                {header()}
+                <VideoStoryboard
+                  key={JSON.stringify([
+                    authority.expectedOwner,
+                    authority.expectedGeneration,
+                    authority.sessionId,
+                    project.messageId,
+                  ])}
+                  plan={project.plan}
+                  generations={project.generations}
+                  onRevealBudget={
+                    locateProject === project.messageId
+                      ? onRevealBudget
+                      : undefined
+                  }
                   authority={authority}
-                  onSelect={(id, version) => {
-                    focusVersion.current = true;
-                    onSelect(id, version);
-                  }}
+                  messageId={project.messageId}
                 />
-              }
-              initialPage={
-                assistantPresentationRevision(selected)?.pageNumbers[0]
-              }
-              onQuote={(reference) => {
-                setTab("chat");
-                setExpanded(false);
-                onQuote(reference);
-              }}
-              onPrepare={
-                onPrepare
-                  ? (reference, action) => {
-                      setTab("chat");
-                      setExpanded(false);
-                      onPrepare(reference, action);
-                    }
-                  : undefined
-              }
-            />
+              </>
+            )}
+            {selected && (
+              <ArtifactPreview
+                key={`${authority.expectedOwner}:${authority.expectedGeneration}:${authority.sessionId}:${selected.id}:${selected.sizeBytes}:${expectedVersion ?? "latest"}`}
+                request={{ ...authority, attachmentId: selected.id }}
+                savedPages={assistantDocumentPreview(selected)?.pages}
+                pageCache={pageCache}
+                expectedVersion={expectedVersion}
+                header={header}
+                revisionControl={
+                  <RevisionSwitch
+                    key={`${authority.expectedOwner}:${authority.expectedGeneration}:${authority.sessionId}:${selected.id}:${expectedVersion ?? "latest"}`}
+                    file={selected}
+                    files={files}
+                    authority={authority}
+                    onSelect={(id, version) => {
+                      focusVersion.current = true;
+                      onSelect(id, version);
+                    }}
+                  />
+                }
+                initialPage={
+                  assistantPresentationRevision(selected)?.pageNumbers[0]
+                }
+                onQuote={(reference) => {
+                  setTab("chat");
+                  setExpanded(false);
+                  onQuote(reference);
+                }}
+                onPrepare={
+                  onPrepare
+                    ? (reference, action) => {
+                        setTab("chat");
+                        setExpanded(false);
+                        onPrepare(reference, action);
+                      }
+                    : undefined
+                }
+              />
+            )}
           </aside>
         )}
       </div>

@@ -773,6 +773,17 @@ test("audio and video are references for generation and never read", async (t) =
   );
   assert.match(passed.text, /generate_video/);
   assert.doesNotMatch(passed.text, /ftypisom|ID3fixture/);
+  const plan = await prepareAttachments(store, ["voice.mp3", "clip.mp4"], {
+    planning: true,
+  });
+  assert.equal(plan.blocked, null);
+  assert.deepEqual(
+    plan.outcomes.map((o) => o.details.referenceOnly),
+    [true, true],
+  );
+  assert.match(plan.text, /audio file, not read/);
+  assert.match(plan.text, /video file, not read/);
+  assert.doesNotMatch(plan.text, /generate_video|ftypisom|ID3fixture/);
   const without = await prepareAttachments(store, ["voice.mp3"], {
     vision: true,
   });

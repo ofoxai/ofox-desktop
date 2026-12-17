@@ -12,26 +12,30 @@ export function assistantRequests(
     (r) => !["image", "video", "speech", "transcription"].includes(r.kind),
   );
   for (const message of detail.messages) {
-    const media = message.media;
-    if (!media) continue;
-    for (const [index, attempt] of (media.requestAttempts ?? []).entries()) {
-      const last = index + 1 === media.requestAttempts!.length;
-      result.push({
-        ...attempt,
-        kind: media.kind,
-        modelId: media.model,
-        apex: media.apex,
-        status:
-          attempt.httpStatus >= 400 && attempt.httpStatus < 500
-            ? "rejected"
-            : media.status,
-        usage: last ? media.responseUsage : null,
-        priceSnapshot: media.priceSnapshot,
-        estimatedCostUsd: last && media.kind === "image" ? media.cost : null,
-        reportedCostUsd: last && media.kind === "video" ? media.cost : null,
-        billedCostUsd: null,
-        jobId: media.jobId,
-      });
+    const videos = (message.generations ?? []).filter(
+      (generation) => generation.kind === "video",
+    );
+    for (const media of message.media ? [message.media, ...videos] : videos) {
+      const attempts = media.requestAttempts ?? [];
+      for (const [index, attempt] of attempts.entries()) {
+        const last = index + 1 === attempts.length;
+        const rejected = attempt.httpStatus >= 400 && attempt.httpStatus < 500;
+        result.push({
+          ...attempt,
+          kind: media.kind,
+          modelId: media.model,
+          apex: media.apex,
+          toolCallId: media.toolCallId,
+          status: rejected ? "rejected" : media.status,
+          usage: last ? media.responseUsage : null,
+          priceSnapshot: media.priceSnapshot,
+          estimatedCostUsd: last && media.kind === "image" ? media.cost : null,
+          reportedCostUsd:
+            last && !rejected && media.kind === "video" ? media.cost : null,
+          billedCostUsd: null,
+          jobId: last ? media.jobId : null,
+        });
+      }
     }
   }
   for (const media of detail.audioOperations ?? []) {

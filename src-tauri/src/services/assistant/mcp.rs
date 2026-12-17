@@ -412,6 +412,108 @@ pub(super) fn scrub_task_steps(data: &mut Value, snapshot: &Value) -> Result<(),
     }
     Ok(())
 }
+/// Redact the model's storyboard text without rewriting schema keys or
+/// timings that happen to match a short credential.
+pub(super) fn scrub_video_project(data: &mut Value, snapshot: &Value) -> Result<(), String> {
+    let Some(pattern) = payload_pattern(snapshot)? else {
+        return Ok(());
+    };
+    let scrub = |object: &mut Value, key: &str| {
+        if let Some(Value::String(text)) = object.get_mut(key) {
+            *text = pattern.replace_all(text, "***").into_owned();
+        }
+    };
+    scrub(data, "title");
+    scrub(data, "question");
+    if let Some(visual) = data.get_mut("visualDirection") {
+        scrub(visual, "look");
+        if let Some(people) = visual.get_mut("characters").and_then(Value::as_array_mut) {
+            for person in people {
+                scrub(person, "name");
+                scrub(person, "appearance");
+            }
+        }
+    }
+    if let Some(product) = data.get_mut("product") {
+        for field in ["shape", "material", "color", "packaging", "logo"] {
+            scrub(product, field);
+        }
+    }
+    if let Some(rows) = data.get_mut("referenceStudy").and_then(Value::as_array_mut) {
+        for row in rows {
+            for field in ["composition", "light", "movement", "edit", "sound", "rule"] {
+                scrub(row, field);
+            }
+        }
+    }
+    if let Some(choices) = data.get_mut("choices") {
+        for field in ["model", "aspectRatio", "resolution"] {
+            scrub(choices, field);
+        }
+    }
+    if let Some(script) = data.get_mut("script") {
+        for key in ["beats", "rows"] {
+            for entry in script
+                .get_mut(key)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                for field in [
+                    "purpose",
+                    "change",
+                    "visual",
+                    "dialogue",
+                    "voiceover",
+                    "subtitle",
+                    "sound",
+                ] {
+                    scrub(entry, field);
+                }
+            }
+        }
+    }
+    if let Some(brief) = data.get_mut("creativeBrief") {
+        for field in ["audience", "claim", "change", "mechanism", "tradeoff"] {
+            scrub(brief, field);
+        }
+        if let Some(rows) = brief.get_mut("support").and_then(Value::as_array_mut) {
+            for item in rows {
+                scrub(item, "text");
+            }
+        }
+        if let Some(locks) = brief.get_mut("locks") {
+            *locks = scrub_payload(locks, &pattern)?;
+        }
+    }
+    if let Some(direction) = data.get_mut("direction") {
+        scrub(direction, "reason");
+        if let Some(concepts) = direction.get_mut("concepts").and_then(Value::as_array_mut) {
+            for concept in concepts {
+                for field in ["title", "premise", "element", "mechanism"] {
+                    scrub(concept, field);
+                }
+            }
+        }
+    }
+    if let Some(shots) = data.get_mut("shots").and_then(Value::as_array_mut) {
+        for shot in shots {
+            for field in [
+                "sellingPoint",
+                "purpose",
+                "composition",
+                "camera",
+                "model",
+                "resolution",
+                "aspectRatio",
+            ] {
+                scrub(shot, field);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn scrub_native_data(entries: &mut Value, snapshot: &Value) -> Result<(), String> {
     let Some(pattern) = payload_pattern(snapshot)? else {
         return Ok(());
@@ -446,6 +548,50 @@ pub(super) fn scrub_native_data(entries: &mut Value, snapshot: &Value) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_project_scrubs_short_mcp_credentials_only_from_text_fields() {
+        let mcp = json!({"servers":{"fixture":{"env":{"PIN":"4187","TOKEN":"camera"}}}});
+        let mut data = json!({
+            "title":"Product 4187",
+            "visualDirection":{"look":"4187","skills":["camera"],"characters":[{"name":"4187","appearance":"camera","shots":[1]}]},
+            "script":{"beats":[{"purpose":"4187"}],"rows":[{"startMs":4187,"dialogue":"camera"}]},
+            "creativeBrief":{"mechanism":"4187","support":[{"kind":"user","text":"camera"}],"locks":["4187"]},
+            "product":{"logo":"4187","shape":"camera","color":"4187","material":"4187","packaging":"4187"},
+            "direction":{"concepts":[{"title":"4187","premise":"camera","element":"4187"}],"reason":"4187","recommended":0},
+            "shots":[{"duration":4187, "sellingPoint":"4187", "composition":"A camera", "camera":"Pan past 4187","model":"4187"}]
+        });
+        super::super::host::scrub_secrets_in(&mut data, &secrets(&mcp));
+        scrub_video_project(&mut data, &mcp).unwrap();
+        assert_eq!(data["title"], "Product ***");
+        assert_eq!(
+            data["visualDirection"],
+            json!({"look":"***","skills":["camera"],"characters":[{"name":"***","appearance":"***","shots":[1]}]})
+        );
+        assert_eq!(
+            data["script"],
+            json!({"beats":[{"purpose":"***"}],"rows":[{"startMs":4187,"dialogue":"***"}]})
+        );
+        assert_eq!(
+            data["creativeBrief"],
+            json!({"mechanism":"***","support":[{"kind":"user","text":"***"}],"locks":["***"]})
+        );
+        assert!(data["product"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|field| field == "***"));
+        assert_eq!(
+            data["direction"],
+            json!({"concepts":[{"title":"***","premise":"***","element":"***"}],"reason":"***","recommended":0})
+        );
+        let shot = &data["shots"][0];
+        assert_eq!(shot["model"], "***");
+        assert_eq!(shot["duration"], 4187);
+        assert_eq!(shot["sellingPoint"], "***");
+        assert_eq!(shot["composition"], "A ***");
+        assert_eq!(shot["camera"], "Pan past ***");
+    }
+
     #[test]
     fn mcp_query_credentials_scrub_previews_events_and_native_history() {
         let secret = "synthetic-query !'()~+/汉";

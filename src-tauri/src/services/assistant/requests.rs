@@ -209,6 +209,7 @@ impl AssistantHost {
         let identity = self.identity().await?;
         let generation = self.generation();
         self.refresh_catalog(identity.clone(), generation, refresh)?;
+        self.refresh_director(&identity, generation);
         self.start_document_preparation();
         let snapshot = self.cached_catalog(&identity, generation)?;
         self.bootstrap_snapshot(identity, generation, snapshot)
@@ -274,6 +275,7 @@ impl AssistantHost {
         self.ensure_current(&identity, generation).await?;
         let object = value.as_object_mut().ok_or(super::host::PROTOCOL)?;
         object.insert("owner".into(), json!(identity.owner));
+        object.insert("apex".into(), json!(identity.apex));
         object.insert("authorityGeneration".into(), json!(generation));
         object.insert("runtime".into(), runtime);
         object.insert(
@@ -348,6 +350,21 @@ impl AssistantHost {
             self.decorate(&identity.owner, session);
         }
         Ok(list)
+    }
+
+    /// Library rows are navigation references. Every subsequent operation
+    /// independently reads the current owner, generation and actual project.
+    pub async fn list_video_projects(&self) -> Result<Value, String> {
+        let identity = self.identity().await?;
+        let generation = self.generation();
+        let store = self.store(&identity.owner)?;
+        let apex = identity.apex.clone();
+        let (projects, unreadable) = blocking(move || store.video_projects(&apex)).await?;
+        self.ensure_current(&identity, generation).await?;
+        Ok(
+            json!({"owner":identity.owner,"apex":identity.apex,"generation":generation,
+            "projects":projects,"unreadable":unreadable}),
+        )
     }
 
     /// Every saved conversation of this account, including the trash.
@@ -584,6 +601,7 @@ impl AssistantHost {
         }
         self.ensure_current(&identity, generation).await?;
         self.decorate(&identity.owner, &mut detail.session);
+        detail.scope_video_projects(&identity.apex);
         detail.permission_mode = self.local_permission(&identity.owner, sid);
         detail.pending_approvals = self.local_pending_approvals(&identity.owner, sid);
         if detail.session.active_run.is_none() {
@@ -840,6 +858,7 @@ impl AssistantHost {
         }
         self.runtime()?;
         let model = self.model(&identity.apex, &record.session.model_id).await?;
+        super::video_reference::validate(&request, &model)?;
         if !native_file.is_file() && record.messages.iter().any(|m| m.native_entry_id.is_some()) {
             return Err("assistant_native_history_missing".into());
         }
@@ -862,6 +881,8 @@ impl AssistantHost {
         // Native history is the conversation's context: once a turn reached
         // the runtime, its history must still be there.
         let branch = Branch::resolve(&record, &request)?;
+        let task_text = branch.resent_text.as_deref().unwrap_or(&request.text);
+        let video_intent = super::video_project::classify(task_text);
         super::types::validate_presentation_style(branch.presentation_style_id.as_deref())?;
         let selected = selection(&record, &request, &branch)?;
         let mut source_files = vec![];
@@ -878,20 +899,23 @@ impl AssistantHost {
         }
         // Search only for a model that takes tools: through Exa for free, or
         // through Ofox at a price the catalog gives; the run keeps the price.
-        let search_price = if !(record.session.web_search && model.tools) {
-            None
-        } else if provider == SearchProvider::Exa {
-            Some(catalog::SearchPrice::free_exa())
-        } else {
-            catalog::search_price(&self.models(&identity.apex).await?.models)
-        };
+        let search_price =
+            if request.video_reference.is_some() || !(record.session.web_search && model.tools) {
+                None
+            } else if provider == SearchProvider::Exa {
+                Some(catalog::SearchPrice::free_exa())
+            } else {
+                catalog::search_price(&self.models(&identity.apex).await?.models)
+            };
         // Only the current user turn (or the exact user turn being retried)
         // can authorize paid speech. A saved voice and Full Auto cannot.
         let media_run = model.tools.then(|| {
-            super::media_tools::host::MediaRun::for_chat(
+            let mut media = super::media_tools::host::MediaRun::for_chat(
                 record.session.media.clone(),
                 branch.resent_text.as_deref().unwrap_or(&request.text),
-            )
+            );
+            media.chat_model_id = model.id.clone();
+            media
         });
         let media_params = if let Some(media) = &media_run {
             Some(super::media_tools::run_params(
@@ -920,7 +944,8 @@ impl AssistantHost {
         // must never make chat wait for optional document isolation.
         let deck_context = branch.presentation_style_id.is_some()
             || branch.skill.as_deref() == Some(super::skills::PPTX_BUILTIN)
-            || requests_presentation(branch.resent_text.as_deref().unwrap_or(&request.text))
+            || (video_intent == super::video_project::Intent::Other
+                && requests_presentation(task_text))
             || branch.file_references.iter().any(|reference| {
                 record.attachments.iter().any(|file| {
                     file.id == reference.attachment_id
@@ -928,7 +953,12 @@ impl AssistantHost {
                             == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                 })
             });
-        let preparation =
+        if request.video_reference.is_some()
+            && (deck_context || record.session.local_diagnostic.is_some())
+        {
+            return Err(super::video_reference::REFUSED.into());
+        }
+        let mut preparation =
             if request.presentation_workflow_version == Some(1) && model.tools && deck_context {
                 self.prepare_document_send(&identity, generation, &request)
                     .await?
@@ -986,6 +1016,47 @@ impl AssistantHost {
                 .unwrap_or_default(),
         ));
         control.presentation_context = deck_context;
+        let mut reference_params = None;
+        if let Some(consent) = &request.video_reference {
+            if local.is_some() {
+                return Err(super::video_reference::REFUSED.into());
+            }
+            let analysis =
+                super::video_reference::analyze(consent, &selected, &record, &attachment_root);
+            let (guard, (evidence, outbound)) = self
+                .prepare_reference_send(&identity, generation, &request, analysis)
+                .await?;
+            preparation = Some(guard);
+            reference_params = Some(outbound);
+            control.video_brief = Some(super::video_project::reference_brief(
+                &request.text,
+                evidence,
+            ));
+        } else if !deck_context && local.is_none() {
+            let end = branch
+                .revision_of
+                .as_ref()
+                .and_then(|mid| record.messages.iter().position(|m| &m.id == mid))
+                .unwrap_or(record.messages.len());
+            control.video_intent = video_intent;
+            if model.tools {
+                let previous = super::video_project::previous(task_text, &record.messages[..end]);
+                control.video_brief =
+                    super::video_project::plan(video_intent, task_text, previous, &identity.apex);
+                if let (Some(brief), Some(reply)) = (
+                    &mut control.video_brief,
+                    previous.filter(|_| selected.is_empty()),
+                ) {
+                    brief.inherit_draft(task_text, reply, &record.messages[..end], &identity.apex);
+                }
+            }
+        }
+        // A creative brief may contain an unverified event or a registration
+        // link. Neither a source nor a saved conversation toggle requests a
+        // lookup. Apply the same per-turn limit to the tools and the receipt.
+        let writing = control.video_brief.is_some() || control.video_intent.writing().is_some();
+        let search_price =
+            search_price.filter(|_| !writing || super::video_project::asks_to_search(task_text));
         carry_presentation_spend(&mut control, &record, &branch);
         control.presentation_enabled = request.presentation_workflow_version == Some(1)
             && model.tools
@@ -1020,7 +1091,8 @@ impl AssistantHost {
         for secret in super::mcp::secrets(&control.mcp) {
             control.add_secret(&secret);
         }
-        control.media = media_run;
+        control.media = media_run
+            .filter(|_| request.video_reference.is_none() && !control.video_intent.text_only());
         if control.local_enabled {
             control.deadline = tokio::time::Instant::now()
                 + std::time::Duration::from_secs(
@@ -1031,11 +1103,33 @@ impl AssistantHost {
         }
         let control = Arc::new(control);
         let skills = self.admit_run_skills(&control).await?;
+        let text = super::host::scrub_secrets(&request.text, std::slice::from_ref(&key));
+        let original = branch.resent_text.as_deref().unwrap_or(&text);
+        let (director, handled_selection) = self
+            .director_for_turn(&control, original, branch.skill.as_deref())
+            .await?;
+        let director_input = director.as_ref().map(|_| {
+            let current = super::video_project::instructions(original);
+            if let Some(previous) = control
+                .video_brief
+                .as_ref()
+                .and_then(|b| b.prior_style_request(&record.messages))
+            {
+                let earlier = super::host::scrub_secrets(previous, std::slice::from_ref(&key));
+                format!(
+                    "{}\n{current}",
+                    super::video_project::instructions(&earlier)
+                )
+                .into()
+            } else {
+                current
+            }
+        });
         let primed_pptx = self
             .prime_pptx_skill(&control, branch.skill.as_deref(), model.tools)
             .await?;
-        let text = super::host::scrub_secrets(&request.text, std::slice::from_ref(&key));
-        let loaded_skill = if let Some(name) = &branch.skill {
+        let loaded_skill = if let Some(name) = branch.skill.as_ref().filter(|_| !handled_selection)
+        {
             Some(
                 self.select_run_skill(&control, name)
                     .await
@@ -1198,8 +1292,38 @@ impl AssistantHost {
             if let Some(local_config) = local_config {
                 params.insert("localConfig".into(), local_config);
             }
-            if let Some(media) = media_params {
-                params.insert("media".into(), media);
+            if let Some(brief) = &control.video_brief {
+                params.insert(
+                    "media".into(),
+                    json!({"videoBrief":{
+                        "duration":brief.chapter_duration(),
+                        "chapter":brief.chapter.as_ref().map(|c| json!({
+                            "number":c.number,"count":c.count,"offsetSeconds":c.offset_seconds,"totalSeconds":c.total_seconds
+                        })),
+                        "creative":true,
+                        "timedScript":true,
+                        "selection":brief.selection,
+                        "chapterGoal":brief.chapter_goal(),
+                        "previousSegments":brief.previous_segment_count(),
+                        "priorVisual":director.as_ref().and(brief.prior_visual.as_ref()),
+                        "alternatives":brief.alternatives,
+                        "canAsk":brief.can_ask,
+                        "director":director,
+                        "userText":director_input,
+                        "reference":reference_params
+                    }}),
+                );
+            } else if let Some(kind) = control.video_intent.writing() {
+                params.insert(
+                    "media".into(),
+                    json!({"videoWriting":{
+                        "kind":kind, "director":director, "userText":director_input
+                    }}),
+                );
+            } else if !control.video_intent.text_only() {
+                if let Some(media) = media_params {
+                    params.insert("media".into(), media);
+                }
             }
             params.extend(attachment_params(
                 &record,
@@ -1241,6 +1365,22 @@ impl AssistantHost {
                 // An explicit Auto picker selection also commits this turn to PPTX creation.
                 if let Some(style) = branch.presentation_style_id.as_deref() {
                     documents.insert("selectedStyle".into(), json!(style));
+                }
+            }
+            if let Some(consent) = &request.video_reference {
+                // Do not expose the source path, filename, MP4 or other tools
+                // which could relay the visual samples outside the chat.
+                if let Some(files) = params.get_mut("attachments").and_then(Value::as_array_mut) {
+                    files.retain(|file| file["id"] != consent.attachment_id);
+                }
+                if let Some(ids) = params
+                    .get_mut("selectedAttachmentIds")
+                    .and_then(Value::as_array_mut)
+                {
+                    ids.retain(|id| *id != consent.attachment_id);
+                }
+                for key in ["documents", "mcp", "skills", "webSearch", "localEligible"] {
+                    params.remove(key);
                 }
             }
         }
@@ -1495,6 +1635,8 @@ impl AssistantHost {
             }
             switched?
         };
+        self.ensure_current(&identity, generation).await?;
+        detail.scope_video_projects(&identity.apex);
         self.decorate(&identity.owner, &mut detail.session);
         Ok(detail)
     }
@@ -1599,6 +1741,8 @@ impl AssistantHost {
         })
         .await?;
         let mut detail = record.into_detail();
+        self.ensure_current(&identity, generation).await?;
+        detail.scope_video_projects(&identity.apex);
         self.decorate(&identity.owner, &mut detail.session);
         Ok(detail)
     }
@@ -1929,7 +2073,7 @@ pub(super) struct Branch {
     /// otherwise the send goes on from the end of the conversation and only
     /// that turn is superseded.
     retried_run: Option<String>,
-    /// For a regenerate: the user text it sends again.
+    /// Regeneration and video retries retain the user's original scope.
     resent_text: Option<String>,
     skill: Option<String>,
     /// The files the replaced user message sent.
@@ -2098,6 +2242,12 @@ impl Branch {
             return Ok(Self {
                 revision_of: Some(origin.id.clone()),
                 retried_run: Some(run.into()),
+                // A retry cannot turn text-only work into a planning or
+                // generation request. Editing is a separate operation.
+                resent_text: (super::video_project::needs_own_turn(&user.content)
+                    || super::video_project::needs_own_turn(&request.text))
+                .then(|| user.content.clone()),
+                replaced_attachments: sent(user),
                 edit_entry: origin.native_entry_id.clone(),
                 ..Self::default()
             });
@@ -2124,7 +2274,7 @@ fn selection(
     request: &SendRequest,
     branch: &Branch,
 ) -> Result<Vec<Attachment>, String> {
-    let keeps_turn = request.regenerate_message_id.is_some()
+    let keeps_turn = branch.resent_text.is_some()
         || (request.edit_message_id.is_some()
             && request.attachment_ids.is_empty()
             && !request.replace_attachments);
@@ -2140,6 +2290,13 @@ fn selection(
             .map(|reference| reference.attachment_id.clone()),
     );
     let mut seen = HashSet::new();
+    if record
+        .attachments
+        .iter()
+        .any(|a| a.origin.as_deref() == Some(super::video_reference::ORIGIN) && ids.contains(&a.id))
+    {
+        return Err(super::video_reference::REFUSED.into());
+    }
     ids.iter()
         .filter(|id| seen.insert(id.as_str()))
         .map(|id| {
@@ -2159,7 +2316,7 @@ fn selection(
 }
 
 /// The attachment part of a run's parameters (assistant-runtime README,
-/// "Attachments"): every file of the conversation, kept as `<root>/<id>`, and
+/// "Attachments"): shared files of the conversation, kept as `<root>/<id>`, and
 /// this turn's selection, always given since the runtime's default is none.
 /// A regenerate also gives the user's own text to rebuild its turn from.
 fn attachment_params(
@@ -2171,6 +2328,12 @@ fn attachment_params(
     let files: Vec<Value> = record
         .attachments
         .iter()
+        .filter(|file| {
+            !matches!(
+                file.origin.as_deref(),
+                Some("video-input" | super::video_reference::ORIGIN)
+            )
+        })
         .map(|a| {
             json!({
                 "id": a.id, "name": a.name, "mimeType": a.mime_type,
@@ -2369,7 +2532,23 @@ pub(super) fn publish_turn(
         .and_then(|m| m.native_entry_id.clone());
     let at = now();
     let user_text = branch.resent_text.as_deref().unwrap_or(text);
+    let mut files = selected.to_vec();
+    if let Some(consent) = &request.video_reference {
+        // A retry, branch or later chat must not gain access to the original
+        // MP4 as a new generation input or through read_attachment.
+        for file in record.attachments.iter_mut().chain(files.iter_mut()) {
+            if file.id == consent.attachment_id {
+                if file.origin.is_some() {
+                    return Err(super::video_reference::REFUSED.into());
+                }
+                file.origin = Some(super::video_reference::ORIGIN.into());
+            }
+        }
+    }
     record.messages.push(Message {
+        video_draft_apex: None,
+        video_fact_request: None,
+        video_project: None,
         task_progress: None,
         file_references: branch.file_references.clone(),
         presentation_visual_policy: branch.presentation_visual_policy.clone(),
@@ -2388,7 +2567,7 @@ pub(super) fn publish_turn(
         reasoning_ms: None,
         status: "completed".into(),
         error_code: None,
-        attachments: selected.to_vec(),
+        attachments: files,
         sources: vec![],
         superseded: false,
         revision_of: branch.revision_of.clone(),
@@ -2401,6 +2580,10 @@ pub(super) fn publish_turn(
         anchor_entry_id: anchor.clone(),
     });
     record.messages.push(Message {
+        video_draft_apex: (control.video_intent == super::video_project::Intent::Script)
+            .then(|| control.identity.apex.clone()),
+        video_fact_request: None,
+        video_project: None,
         task_progress: Some(TaskProgress::new(at)),
         file_references: vec![],
         presentation_visual_policy: None,
@@ -3116,6 +3299,29 @@ mod tests {
     }
 
     #[test]
+    fn video_cut_mix_local_imports_never_enter_chat_attachment_params() {
+        let (mut record, [a, _, _], _, _) = fixture();
+        let root = Path::new("/config/assistant/owner/sid/attachments");
+        let request = send(&record, "hello", json!({}));
+        let branch = Branch::resolve(&record, &request).unwrap();
+        for mime in ["audio/wav", "audio/mpeg", "video/mp4"] {
+            let item = record
+                .attachments
+                .iter_mut()
+                .find(|f| f.id == a.id)
+                .unwrap();
+            item.mime_type = mime.into();
+            item.origin = Some("video-input".into());
+            let params = attachment_params(&record, root, &[], &branch);
+            assert!(params["attachments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|file| file["id"] != a.id));
+        }
+    }
+
+    #[test]
     fn the_runtime_gets_every_file_of_the_conversation_and_the_turns_selection() {
         let (record, [a, b, _], _, reply) = fixture();
         let root = Path::new("/config/assistant/owner/sid/attachments");
@@ -3592,6 +3798,26 @@ mod tests {
             message("assistant", &later, &[]),
         ]);
         (record, question, reply)
+    }
+
+    #[test]
+    fn video_project_retry_cannot_escalate_a_written_script_to_media_or_a_storyboard() {
+        let (mut record, question, failed) = with_unkept_turn("error");
+        let original = "只写脚本，先别拆镜";
+        record
+            .messages
+            .iter_mut()
+            .find(|m| m.id == question.id)
+            .unwrap()
+            .content = original.into();
+        let request = send(&record, "做一条广告", json!({"retryMessageId":failed.id}));
+        assert_eq!(
+            Branch::resolve(&record, &request)
+                .unwrap()
+                .resent_text
+                .as_deref(),
+            Some(original)
+        );
     }
 
     #[test]

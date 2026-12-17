@@ -175,9 +175,8 @@ export async function withPdf(
   { stopAtErrors = false } = {},
 ) {
   signal?.throwIfAborted();
-  const { getDocument, PDFWorker } = await import(
-    "pdfjs-dist/legacy/build/pdf.mjs"
-  );
+  const { getDocument, PDFWorker } =
+    await import("pdfjs-dist/legacy/build/pdf.mjs");
   const worker = new PDFWorker({ verbosity: 0 });
   let task;
   const stop = () => void task?.destroy();
@@ -446,7 +445,7 @@ export class AttachmentStore {
       throw new AttachmentError(
         "unsupported",
         "assistant_attachment_unsupported",
-        "Audio and video files are not read; their id can be given to generate_video",
+        "Audio and video files are not read by this tool",
         { format },
       );
     let result;
@@ -769,13 +768,22 @@ export class AttachmentStore {
 async function prepareOne(
   store,
   id,
-  { vision, generation, blindImages, room, imageLimit, scrub, signal },
+  {
+    vision,
+    generation,
+    planning,
+    blindImages,
+    room,
+    imageLimit,
+    scrub,
+    signal,
+  },
 ) {
   const attachment = store.attachment(id);
   const header = `\n\n[User attachment: ${JSON.stringify(scrub(attachment.name))}; id=${id}`;
   const format = store.supportedFormat(id);
   if (format === "audio" || format === "video") {
-    if (!generation)
+    if (!generation && !planning)
       throw new AttachmentError(
         "unsupported",
         "assistant_attachment_unsupported",
@@ -783,7 +791,9 @@ async function prepareOne(
         { format },
       );
     return {
-      prompt: `${header}; ${format} file, not read here: give its id to generate_video to use it as a reference]`,
+      prompt: planning
+        ? `${header}; ${format} file, not read here. Its contents are unknown.]`
+        : `${header}; ${format} file, not read here: give its id to generate_video to use it as a reference]`,
       attached: [],
       status: "ready",
       details: { format, referenceOnly: true },
@@ -896,6 +906,7 @@ export async function prepareAttachments(
   {
     vision = false,
     generation = false,
+    planning = false,
     blindImages = false,
     imageLimit = MAX_MESSAGE_IMAGES,
     scrub = (value) => value,
@@ -913,6 +924,7 @@ export async function prepareAttachments(
       const prepared = await prepareOne(store, id, {
         vision,
         generation,
+        planning,
         blindImages,
         room: imageLimit - images.length,
         imageLimit,

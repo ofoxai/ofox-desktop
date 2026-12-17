@@ -59,19 +59,41 @@ pub(super) fn estimate(catalog: &Value, params: &VideoRequest) -> Option<Decimal
         {
             return None;
         }
-        for tier in pricing["tiers"].as_array()? {
+        let tiers = pricing["tiers"].as_array()?;
+        // Some providers have one price per resolution (no input_type).
+        // A catch-all price, or an untyped row in a split tariff, cannot
+        // stand in for a missing rate.
+        let split = tiers.iter().any(|t| t.get("input_type").is_some());
+        let mut matched = false;
+        for tier in tiers {
             if tier["resolution"].as_str() == Some(&params.resolution)
-                && tier["input_type"] == "t2v"
+                && (!split || tier["input_type"] == "t2v")
             {
                 let rate = Decimal::from_str(tier["price"].as_str()?).ok()?;
                 if rate < Decimal::ZERO {
                     return None;
                 }
                 highest = Some(highest.map_or(rate, |old: Decimal| old.max(rate)));
+                matched = true;
             }
+        }
+        if !matched {
+            return None;
         }
     }
     highest?.checked_mul(Decimal::from(params.duration))
+}
+/// A reference clip can be billed on both input and output duration.
+/// The text/image tier cannot establish a ceiling for that request.
+pub(super) fn estimate_for_plan(
+    catalog: &Value,
+    params: &VideoRequest,
+    plan: &super::materials::Plan,
+) -> Option<Decimal> {
+    if plan.mode() == "v2v" {
+        return None;
+    }
+    estimate(catalog, params)
 }
 pub(super) fn validate_quote(
     quoted: &VideoRequest,
@@ -219,6 +241,25 @@ mod tests {
         let mut text_only = caps.clone();
         text_only.modes = vec!["t2v".into()];
         assert!(p.validate(&text_only).is_err());
+    }
+    #[test]
+    fn video_quote_accepts_resolution_only_rates_but_not_the_catalog_fallback() {
+        let catalog = json!({"provider_cards":[{"pricing":{"video_pricing":{"unit":"per_second","tiers":[
+            {"resolution":"480p","price":"0.054"},{"resolution":"720p","price":"0.11"},{"price":"0.21"}
+        ]}}}]});
+        let mut p = params();
+        p.first_frame_id = Some(super::super::types::id());
+        assert_eq!(estimate(&catalog, &p), Some(Decimal::new(216, 3)));
+        let reference = super::super::materials::Plan {
+            references: vec![super::super::materials::Reference {
+                id: super::super::types::id(),
+                kind: super::super::materials::Kind::Video,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(estimate_for_plan(&catalog, &p, &reference), None);
+        p.resolution = "1080p".into();
+        assert_eq!(estimate(&catalog, &p), None);
     }
     #[test]
     fn video_quote_uses_highest_matching_resolution_t2v_rate_including_image_input() {

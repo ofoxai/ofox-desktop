@@ -1358,7 +1358,9 @@ impl AssistantHost {
         self.validate_run(run)?;
         let key = session_key(&run.identity.owner, &run.session_id);
         let grant = format!("generate:{name}");
-        {
+        // A format-driven switch is a one-off choice, even in Full Auto.
+        let allow_session = name != super::super::media_tools::IMAGE;
+        if allow_session {
             let mut states = self.local_states.lock().map_err(|_| STATE)?;
             let state = states.entry(key.clone()).or_default();
             if state.mode == PermissionMode::FullAuto || state.grants.contains(&grant) {
@@ -1367,7 +1369,7 @@ impl AssistantHost {
         }
         let binding = self.local_binding(run);
         let (id, pending) = self.local_approvals.request(binding.clone())?;
-        let mut display = json!({"approvalId":id,"toolCallId":call_id,"name":name,"category":"generation","details":details,"allowSession":true,"expectedOwner":binding.owner,"expectedGeneration":binding.generation});
+        let mut display = json!({"approvalId":id,"toolCallId":call_id,"name":name,"category":"generation","details":details,"allowSession":allow_session,"expectedOwner":binding.owner,"expectedGeneration":binding.generation});
         scrub_secrets_in(&mut display, &self.known_keys());
         self.local_approvals.describe(&id, display.clone());
         self.emit(run, "approval", display);
@@ -1388,6 +1390,7 @@ impl AssistantHost {
             Ok(Choice::Deny) | Err(_) if !run.cancelled() => Ok(false),
             Err(error) => Err(error),
             Ok(Choice::Deny) => Ok(false),
+            Ok(Choice::Session) if !allow_session => Ok(false),
             Ok(Choice::Session) => {
                 self.local_states
                     .lock()

@@ -3,7 +3,9 @@
 //! prices and capabilities the runtime and the model picker need.
 //! Conversations use the chat models only (see [`Catalog::conversation_models`]).
 mod audio;
+mod image;
 pub use audio::{AudioBillingUnit, AudioCapabilities, AudioFamily, AudioPricing};
+use image::image_capabilities;
 
 use super::thinking::{self, AnthropicCompat, LevelMap};
 use rust_decimal::Decimal;
@@ -132,12 +134,61 @@ pub struct ImageCapabilities {
     pub n: bool,
     /// The sizes the catalog lists; empty when it lists none.
     pub sizes: Vec<String>,
+    #[serde(default)]
+    pub custom_size: Option<ImageSizeLimits>,
     /// The qualities the catalog lists; empty when it lists none.
     pub qualities: Vec<String>,
+    #[serde(default)]
+    pub resolutions: Vec<String>,
+    #[serde(default)]
+    pub aspect_ratios: Vec<String>,
+    #[serde(default)]
+    pub output_formats: Vec<String>,
+    #[serde(default)]
+    pub native_formats: Vec<String>,
+    #[serde(default)]
+    pub complexities: Vec<String>,
     /// USD per image (`pricing.output_image_per_num`).
     pub per_image_price: Option<String>,
     /// USD per million tokens, for a model billed by image tokens.
     pub token_pricing: Option<ImageTokenPricing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSizeLimits {
+    pub min_pixels: u64,
+    pub max_pixels: Option<u64>,
+    pub max_side: Option<u64>,
+    pub step: u64,
+    pub max_ratio: Option<u64>,
+}
+
+impl ImageSizeLimits {
+    pub fn accepts(&self, value: &str) -> bool {
+        let Some((w, h)) = value.split_once('x') else {
+            return false;
+        };
+        let dim = |s: &str| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|v| *v > 0 && v.to_string() == s)
+                .map(u64::from)
+        };
+        let (Some(w), Some(h)) = (dim(w), dim(h)) else {
+            return false;
+        };
+        let area = w * h;
+        self.step > 0
+            && w.is_multiple_of(self.step)
+            && h.is_multiple_of(self.step)
+            && area >= self.min_pixels
+            && self.max_pixels.is_none_or(|max| area <= max)
+            && self.max_side.is_none_or(|max| w.max(h) <= max)
+            && self
+                .max_ratio
+                .is_none_or(|ratio| w.max(h) <= w.min(h).saturating_mul(ratio))
+    }
 }
 
 /// An image model's token prices, USD per million tokens.
@@ -460,42 +511,6 @@ fn created(item: &Value) -> Option<i64> {
             .ok()
             .map(|at| at.timestamp())
     })
-}
-
-fn image_capabilities(item: &Value, endpoints: &[String]) -> ImageCapabilities {
-    let serves = |path: &str| endpoints.iter().any(|e| endpoint_path(e) == path);
-    let attributes = &item["image_attributes"];
-    let params = strings(&attributes["supported_params"])
-        .or_else(|| strings(&item["supported_parameters"]))
-        .unwrap_or_default();
-    let pricing = &item["pricing"];
-    // The GPT Image 2 catalog advertises these fields without enumerations.
-    // Safe documented presets only; explicit catalog lists always win.
-    // https://ofox.ai/docs/develop/models/gpt-image/text-to-image
-    let listed = |field: &str, parameter: &str, fallback: &[&str]| {
-        let values = strings(&attributes[field]).unwrap_or_default();
-        if values.is_empty()
-            && item["id"] == "openai/gpt-image-2"
-            && params.iter().any(|p| p == parameter)
-        {
-            fallback.iter().map(|v| v.to_string()).collect()
-        } else {
-            values
-        }
-    };
-    ImageCapabilities {
-        generations: serves("images/generations"),
-        edits: serves("images/edits"),
-        n: params.iter().any(|p| p == "n"),
-        sizes: listed("sizes", "size", &["1024x1024", "1536x1024", "1024x1536"]),
-        qualities: listed("qualities", "quality", &["auto", "low", "medium", "high"]),
-        per_image_price: unit_price(&pricing["output_image_per_num"]),
-        token_pricing: million(&pricing["output_image"]).map(|output_image| ImageTokenPricing {
-            input: million(&pricing["prompt"]),
-            input_image: million(&pricing["image"]),
-            output_image,
-        }),
-    }
 }
 
 fn video_capabilities(item: &Value) -> VideoCapabilities {
@@ -1078,6 +1093,99 @@ mod tests {
     }
 
     #[test]
+    fn both_regions_media_catalog_has_controls_for_every_model() {
+        // Projected from the two byte-identical public /v1/models responses.
+        let rows = parse_models(
+            serde_json::from_str(include_str!(
+                "../../../tests/fixtures/assistant-catalog/media-2026-12-15.json"
+            ))
+            .unwrap(),
+            Source::V1,
+        );
+        let mut counts = (0, 0);
+        for row in rows {
+            assert!(row.for_conversations(), "{}", row.id);
+            if let Some(image) = row.image {
+                counts.0 += 1;
+                assert!(
+                    image.generations
+                        && (!image.sizes.is_empty() || !image.aspect_ratios.is_empty()),
+                    "{}",
+                    row.id
+                );
+                assert_eq!(
+                    image.output_formats.is_empty(),
+                    !image.native_formats.is_empty(),
+                    "{}",
+                    row.id
+                );
+                if let Some(limits) = image.custom_size {
+                    assert!(limits.accepts("1920x1088"));
+                    assert!(!limits.accepts("bad") && !limits.accepts("32x32"));
+                    if limits.step == 16 {
+                        for bad in [
+                            "1920x1080",
+                            "768x768",
+                            "4096x1024",
+                            "3200x1024",
+                            "3840x3840",
+                        ] {
+                            assert!(!limits.accepts(bad));
+                        }
+                    }
+                }
+            } else if let Some(video) = row.video {
+                counts.1 += 1;
+                assert!(
+                    !video.aspect_ratios.is_empty()
+                        && video
+                            .resolutions
+                            .contains(&video.default_resolution.unwrap()),
+                    "{}",
+                    row.id
+                );
+                assert!(video.min_duration.unwrap() <= video.max_duration.unwrap());
+            }
+        }
+        assert_eq!(counts, (19, 15));
+    }
+
+    #[test]
+    fn image_controls_for_sparse_catalog_rows() {
+        let endpoints = vec!["/v1/images/generations".into()];
+        let caps = |id: &str, params: Value| {
+            serde_json::to_value(image_capabilities(
+                &json!({"id":id, "image_attributes":{"supported_params":params}}),
+                &endpoints,
+            ))
+            .unwrap()
+        };
+        let banana = caps(
+            "google/gemini-nano-banana-3",
+            json!(["prompt", "output_format"]),
+        );
+        assert_eq!(banana["resolutions"], json!(["1K", "2K", "4K"]));
+        assert_eq!(banana["nativeFormats"], json!(["jpeg", "png"]));
+        assert!(banana["aspectRatios"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("16:9")));
+        let gpt = caps(
+            "openai/gpt-image-2.6-flare",
+            json!(["prompt", "n", "stream", "user"]),
+        );
+        assert!(gpt["sizes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("1024x1024")));
+        assert!(gpt["qualities"].as_array().unwrap().contains(&json!("max")));
+        assert_eq!(
+            gpt["outputFormats"],
+            json!(["png", "jpeg", "webp", "gif", "svg"])
+        );
+    }
+
+    #[test]
     fn gpt_image_two_only_fills_missing_advertised_parameter_enumerations() {
         let endpoints = vec!["images/generations".into()];
         let mut row = json!({"id":"openai/gpt-image-2","image_attributes":{"supported_params":["size","quality"]}});
@@ -1109,6 +1217,18 @@ mod tests {
                     .map(String::from)
                     .to_vec(),
                 qualities: ["auto", "low", "medium", "high"].map(String::from).to_vec(),
+                output_formats: vec!["png".into(), "jpeg".into(), "webp".into()],
+                custom_size: Some(ImageSizeLimits {
+                    min_pixels: 655_360,
+                    max_pixels: Some(3840 * 2160),
+                    max_side: Some(3840),
+                    step: 16,
+                    max_ratio: Some(3)
+                }),
+                aspect_ratios: vec![],
+                resolutions: vec![],
+                native_formats: vec![],
+                complexities: vec![],
                 per_image_price: None,
                 token_pricing: Some(ImageTokenPricing {
                     input: Some("5".into()),
@@ -1125,6 +1245,12 @@ mod tests {
                 n: false,
                 sizes: vec!["1K".into(), "1.5K".into(), "2K".into()],
                 qualities: vec![],
+                output_formats: vec!["png".into(), "jpeg".into()],
+                custom_size: None,
+                aspect_ratios: vec![],
+                resolutions: vec![],
+                native_formats: vec![],
+                complexities: vec![],
                 per_image_price: Some("0.02".into()),
                 token_pricing: None,
             })

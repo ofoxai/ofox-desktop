@@ -1,0 +1,1123 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src file:; media-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'"
+    />
+    <title>样片盲评</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f4f5f2;
+        --panel: #ffffff;
+        --line: #dce1dc;
+        --text: #182522;
+        --muted: #52645e;
+        --soft: #f1f5f1;
+        --accent: #116650;
+        --tint: #e0f1e8;
+        --on: #fff;
+        --danger: #aa2412;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #141816;
+        --panel: #1e2421;
+        --line: #39423d;
+        --text: #ecf3ed;
+        --muted: #b1bfb7;
+        --soft: #2b332f;
+        --accent: #82deba;
+        --tint: #214439;
+        --on: #112c22;
+        --danger: #ffb7ae;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      h1,
+      h2,
+      p,
+      figure {
+        margin: 0;
+      }
+      h1 {
+        font-size: 20px;
+        letter-spacing: -0.025em;
+      }
+      h2 {
+        font-size: 16px;
+        letter-spacing: -0.01em;
+      }
+      button,
+      input,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-weight: 550;
+        cursor: pointer;
+      }
+      button:not(:disabled):hover {
+        background: var(--soft);
+        border-color: var(--line);
+      }
+      button:disabled {
+        opacity: 0.48;
+        cursor: default;
+      }
+      button.primary {
+        background: var(--accent);
+        color: var(--on);
+      }
+      button.primary:not(:disabled):hover {
+        background: var(--accent);
+        filter: brightness(1.08);
+      }
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+      }
+      input,
+      textarea {
+        width: 100%;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 8px 10px;
+        border-radius: 8px;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 58px;
+        display: block;
+      }
+      input::placeholder,
+      textarea::placeholder {
+        color: var(--muted);
+      }
+      svg {
+        width: 18px;
+        height: 18px;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+      main {
+        width: min(1160px, calc(100% - 48px));
+        margin: auto;
+        padding: 18px 0 22px;
+      }
+      header,
+      .row,
+      .tools,
+      .steps,
+      .controls,
+      .title,
+      .scores,
+      .submit,
+      .reviewer {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header,
+      .row,
+      .submit {
+        justify-content: space-between;
+      }
+      .title {
+        gap: 12px;
+      }
+      .emblem {
+        display: grid;
+        place-items: center;
+        width: 34px;
+        height: 34px;
+        background: var(--accent);
+        color: var(--on);
+        border-radius: 10px;
+      }
+      .emblem svg {
+        width: 24px;
+        height: 24px;
+      }
+      .tools {
+        gap: 2px;
+      }
+      .tools button {
+        font-size: 13px;
+        color: var(--muted);
+        padding: 5px 9px;
+      }
+      .tools button[aria-pressed="true"] {
+        background: var(--panel);
+        color: var(--text);
+        border-color: var(--line);
+      }
+      #theme {
+        color: var(--text);
+        margin-inline-start: 6px;
+      }
+      :root[data-theme="dark"] #moon,
+      :root[data-theme="light"] #sun {
+        display: none;
+      }
+      nav {
+        display: flex;
+        gap: 16px;
+        align-items: center;
+        margin: 16px 0;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+      }
+      #count {
+        color: var(--muted);
+        font-size: 13px;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .steps {
+        gap: 6px;
+        flex-wrap: wrap;
+        max-height: 80px;
+        overflow: auto;
+        padding: 5px;
+        margin: -5px;
+      }
+      .steps button {
+        min-width: 36px;
+        font-size: 13px;
+        padding: 4px 7px;
+        border-color: var(--line);
+        background: var(--panel);
+        font-variant-numeric: tabular-nums;
+      }
+      .steps button.done {
+        background: var(--tint);
+        color: var(--accent);
+      }
+      .steps button.done:after {
+        content: "✓";
+        font-weight: 750;
+      }
+      .steps button[aria-current="step"] {
+        border-color: var(--accent);
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.6fr) minmax(340px, 1fr);
+        align-items: stretch;
+        gap: 16px;
+      }
+      .panel {
+        padding: 18px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        min-width: 0;
+      }
+      .controls {
+        gap: 5px;
+      }
+      .controls button {
+        border-color: var(--line);
+        padding: 6px 10px;
+      }
+      #position {
+        font-variant-numeric: tabular-nums;
+      }
+      .stage {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.48fr);
+        gap: 10px;
+        margin: 12px 0;
+      }
+      .stage figcaption,
+      .caption,
+      .hint,
+      #status {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .stage figcaption,
+      .caption {
+        margin-bottom: 5px;
+        font-weight: 600;
+      }
+      .visual {
+        display: block;
+        position: relative;
+        overflow: hidden;
+        padding: 0;
+        width: 100%;
+        height: clamp(224px, 36vh, 420px);
+        border: 0;
+        border-radius: 9px;
+        background: #101212;
+        object-fit: contain;
+      }
+      #expand {
+        background: var(--soft);
+        cursor: zoom-in;
+      }
+      #expand svg {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        width: 26px;
+        height: 26px;
+        padding: 5px;
+        border-radius: 7px;
+        background: var(--panel);
+        color: var(--text);
+      }
+      #reference {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+      #brief,
+      #goal {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #brief {
+        margin-bottom: 12px;
+      }
+      #goal {
+        font-weight: 550;
+      }
+      #goalLabel {
+        color: var(--accent);
+      }
+      [role="alert"] {
+        color: var(--danger);
+        font-weight: 600;
+      }
+      #packageError {
+        padding: 20px;
+      }
+      .hint {
+        margin-top: 5px;
+      }
+      #questions {
+        margin: 12px 0 8px;
+      }
+      .rating {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        min-height: 48px;
+        border-top: 1px solid var(--line);
+        padding: 6px 0;
+      }
+      .scores {
+        gap: 5px;
+      }
+      .scores button {
+        padding: 0;
+        border-color: var(--line);
+        width: 34px;
+        height: 34px;
+        font-variant-numeric: tabular-nums;
+      }
+      .scores button[aria-checked="true"] {
+        color: var(--on);
+        background: var(--accent);
+        border-color: var(--accent);
+        font-weight: 700;
+      }
+      #partial {
+        font-size: 13px;
+        color: var(--accent);
+        font-weight: 600;
+      }
+      label {
+        display: block;
+        font-weight: 550;
+        font-size: 13px;
+        margin-bottom: 5px;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding-top: 16px;
+        margin-top: 16px;
+      }
+      .submit {
+        gap: 18px;
+      }
+      .reviewer {
+        flex: 1;
+        gap: 16px;
+      }
+      #reviewer {
+        max-width: 175px;
+        flex: 0 1 175px;
+        min-width: 128px;
+      }
+      #independent {
+        font-size: 13px;
+        text-align: start;
+        padding: 5px 0;
+        font-weight: 500;
+        gap: 9px;
+      }
+      #independent:before {
+        display: grid;
+        place-items: center;
+        content: "";
+        width: 18px;
+        height: 18px;
+        flex: none;
+        background: var(--panel);
+        border: 1px solid var(--muted);
+        border-radius: 5px;
+        line-height: 1;
+      }
+      #independent[aria-checked="true"]:before {
+        content: "✓";
+        background: var(--accent);
+        color: var(--on);
+        border-color: var(--accent);
+        font-weight: 750;
+      }
+      #download {
+        min-height: 39px;
+        padding-inline: 14px;
+      }
+      #status {
+        margin-top: 9px;
+      }
+      dialog {
+        padding: 0;
+        border: none;
+        border-radius: 12px;
+        max-width: 95vw;
+        max-height: 95vh;
+        background: var(--panel);
+        color: var(--text);
+      }
+      dialog::backdrop {
+        background: #050a09c9;
+      }
+      dialog img {
+        display: block;
+        max-height: 90vh;
+        max-width: 90vw;
+        object-fit: contain;
+      }
+      #close {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        background: var(--panel);
+        color: var(--text);
+        border-color: var(--line);
+      }
+      @media (max-width: 990px) {
+        main {
+          width: calc(100% - 32px);
+          padding: 14px 0 12px;
+        }
+        nav {
+          margin: 12px 0;
+          padding-top: 8px;
+        }
+        footer {
+          padding-top: 12px;
+          margin-top: 12px;
+        }
+        .layout {
+          gap: 12px;
+        }
+        .panel {
+          padding: 14px;
+        }
+        .scores button {
+          width: 30px;
+          height: 32px;
+        }
+        .rating {
+          font-size: 13px;
+          min-height: 44px;
+        }
+        .scores {
+          gap: 4px;
+        }
+        .controls button {
+          padding: 5px 7px;
+        }
+        .visual {
+          height: clamp(210px, 33vh, 340px);
+        }
+      }
+      @media (max-width: 790px) {
+        main {
+          max-width: 600px;
+        }
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        .submit,
+        .reviewer,
+        header,
+        nav {
+          flex-wrap: wrap;
+        }
+        .reviewer {
+          gap: 8px;
+          flex-basis: 100%;
+        }
+        .tools {
+          margin-left: auto;
+        }
+        .submit {
+          gap: 10px;
+        }
+        #reviewer {
+          flex: 1;
+        }
+        #download {
+          width: 100%;
+        }
+        .stage {
+          grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+        }
+        .scores button {
+          width: 34px;
+          height: 34px;
+        }
+        .row {
+          flex-wrap: wrap;
+        }
+      }
+      @media (max-width: 400px) {
+        .rating {
+          grid-template-columns: 1fr;
+        }
+        .scores button {
+          flex: 1;
+        }
+        .stage {
+          grid-template-columns: 1fr;
+        }
+        .visual {
+          height: 235px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="title">
+          <span class="emblem" aria-hidden="true"
+            ><svg viewBox="0 0 24 24">
+              <path d="M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4" />
+              <circle cx="12" cy="12" r="4" /></svg
+          ></span>
+          <h1 data-text="title"></h1>
+        </div>
+        <div class="tools">
+          <button lang="zh" data-language="zh">中文</button
+          ><button lang="en" data-language="en">English</button
+          ><button lang="ja" data-language="ja">日本語</button>
+          <button id="theme">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path id="moon" d="M20 14a8.5 8.5 0 0 1-10-10A9 9 0 1 0 20 14Z" />
+              <g id="sun">
+                <circle cx="12" cy="12" r="4" />
+                <path
+                  d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5"
+                />
+              </g>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <p id="packageError" role="alert" data-text="bad" hidden></p>
+      <section id="workspace" hidden>
+        <nav>
+          <span id="count" role="status"></span>
+          <div class="steps" id="steps"></div>
+        </nav>
+        <div class="layout">
+          <section class="panel">
+            <div class="row">
+              <h2 id="position" aria-live="polite"></h2>
+              <div class="controls">
+                <button id="previous">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m15 6-6 6 6 6" /></svg
+                  ><span data-text="previous"></span>
+                </button>
+                <button id="next">
+                  <span data-text="next"></span
+                  ><svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m9 6 6 6-6 6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div class="stage">
+              <figure>
+                <figcaption data-text="reference"></figcaption>
+                <button id="expand" class="visual">
+                  <img id="reference" alt="" /><svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6" />
+                  </svg>
+                </button>
+              </figure>
+              <figure>
+                <figcaption data-text="sample"></figcaption>
+                <video
+                  id="video"
+                  class="visual"
+                  playsinline
+                  controls
+                  preload="metadata"
+                  controlslist="nodownload noremoteplayback"
+                  disablepictureinpicture
+                  disableremoteplayback
+                ></video>
+              </figure>
+            </div>
+            <p id="mediaError" role="alert" data-text="missing" hidden></p>
+            <div class="caption" data-text="brief"></div>
+            <p id="brief"></p>
+            <div id="goalLabel" class="caption"></div>
+            <p id="goal"></p>
+          </section>
+          <section class="panel">
+            <div class="row">
+              <h2 data-text="rate"></h2>
+              <span id="partial" aria-live="polite"></span>
+            </div>
+            <p class="hint" data-text="scale"></p>
+            <div id="questions"></div>
+            <label for="note" data-text="note"></label>
+            <textarea
+              id="note"
+              maxlength="1000"
+              rows="2"
+              spellcheck="false"
+              autocomplete="off"
+            ></textarea>
+          </section>
+        </div>
+        <footer>
+          <div class="submit">
+            <div class="reviewer">
+              <input
+                id="reviewer"
+                type="text"
+                maxlength="40"
+                spellcheck="false"
+                autocomplete="off"
+                autocapitalize="none"
+              />
+              <button
+                id="independent"
+                role="checkbox"
+                aria-checked="false"
+                data-text="independent"
+              ></button>
+            </div>
+            <button id="download" class="primary" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg
+              ><span data-text="export"></span>
+            </button>
+          </div>
+          <p id="status" role="status"></p>
+        </footer>
+      </section>
+      <dialog id="zoom">
+        <img id="large" alt="" /><button
+          id="close"
+          autofocus
+          data-text="close"
+        ></button>
+      </dialog>
+    </main>
+    <script type="application/json" id="samples">
+      __OFOX_REVIEW_DATA__
+    </script>
+    <script>
+      "use strict";
+      (() => {
+        const get = (id) => document.getElementById(id);
+        const labels = {
+          zh: {
+            title: "样片盲评",
+            previous: "上一条",
+            next: "下一条",
+            shot: "镜头",
+            film: "成片",
+            sample: "待评样片",
+            reference: "商品原图",
+            expand: "放大商品原图",
+            close: "关闭",
+            brief: "商品简报",
+            goal: "镜头目标",
+            filmGoal: "全片目标",
+            rate: "本条评分",
+            scale: "1 差 · 3 一般 · 5 优秀。可用数字键或方向键评分。",
+            criteria: [
+              "商品还原",
+              "指令遵循",
+              "画面构图",
+              "运动表现",
+              "连续性",
+              "发布意愿",
+            ],
+            note: "评语（可选）",
+            reviewer: "匿名代号",
+            independent: "我已独立评审所有样片，未参与制作。",
+            export: "导出评分 JSON",
+            done: "已评",
+            todo: "待评",
+            bad: "评审包无效或缺少样片，请重新打开完整的评审包。",
+            missing: "无法读取素材，请检查评审包内的图片和视频。",
+            light: "切换为浅色",
+            dark: "切换为深色",
+            privacy: "仅在本页暂存。请勿填写个人信息，关闭前请导出。",
+            locked: "完成每条的六项评分，填写代号并确认独立评审后即可导出。",
+            saved: "已发起下载。请确认 JSON 文件已保存。",
+          },
+          en: {
+            title: "Blind review",
+            previous: "Previous",
+            next: "Next",
+            shot: "Shot",
+            film: "Film",
+            sample: "Review clip",
+            reference: "Product photo",
+            expand: "Enlarge product photo",
+            close: "Close",
+            brief: "Product brief",
+            goal: "Shot goal",
+            filmGoal: "Film goal",
+            rate: "Your ratings",
+            scale: "1 poor · 3 fair · 5 excellent. Use number or arrow keys.",
+            criteria: [
+              "Product fidelity",
+              "Brief adherence",
+              "Composition",
+              "Motion",
+              "Continuity",
+              "Would publish",
+            ],
+            note: "Notes (optional)",
+            reviewer: "Anonymous code",
+            independent:
+              "I reviewed all clips independently and did not produce them.",
+            export: "Export ratings JSON",
+            done: "Reviewed",
+            todo: "Incomplete",
+            bad: "Invalid or empty review package. Open a complete copy.",
+            missing:
+              "Media unavailable. Check that the package includes the photo and video.",
+            light: "Use light mode",
+            dark: "Use dark mode",
+            privacy:
+              "Held only on this page. Omit personal details and export before closing.",
+            locked:
+              "Rate every item on all six criteria, enter your code and confirm independent review.",
+            saved: "Download started. Check that the JSON file was saved.",
+          },
+          ja: {
+            title: "ブラインド評価",
+            previous: "前へ",
+            next: "次へ",
+            shot: "ショット",
+            film: "完成版",
+            sample: "評価対象",
+            reference: "商品画像",
+            expand: "商品画像を拡大",
+            close: "閉じる",
+            brief: "商品の概要",
+            goal: "ショットの目標",
+            filmGoal: "映像全体の目標",
+            rate: "この映像の評価",
+            scale: "1 低い · 3 普通 · 5 優秀。数字か矢印キーで評価。",
+            criteria: [
+              "商品の再現度",
+              "指示への忠実度",
+              "構図",
+              "動き",
+              "連続性",
+              "公開意向",
+            ],
+            note: "コメント（任意）",
+            reviewer: "匿名コード",
+            independent: "全映像を独立して評価し、制作には関与していません。",
+            export: "評価を JSON で保存",
+            done: "評価済み",
+            todo: "未完了",
+            bad: "評価パッケージが空または無効です。完全なパッケージを開いてください。",
+            missing: "素材を読み込めません。画像と動画を確認してください。",
+            light: "ライトモードに切り替え",
+            dark: "ダークモードに切り替え",
+            privacy:
+              "このページでのみ一時保存します。個人情報は入力せず、閉じる前に保存してください。",
+            locked:
+              "全映像の 6 項目を評価し、匿名コードを入力して独立評価を確認してください。",
+            saved:
+              "ダウンロードを開始しました。JSON ファイルをご確認ください。",
+          },
+        };
+        const fields = [
+          "fidelity",
+          "adherence",
+          "composition",
+          "motion",
+          "continuity",
+          "publish",
+        ];
+        const root = document.documentElement;
+        let language = navigator.language.startsWith("ja")
+          ? "ja"
+          : navigator.language.startsWith("en")
+            ? "en"
+            : "zh";
+        let text = labels[language];
+        root.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light";
+        function themeLabel() {
+          get("theme").setAttribute(
+            "aria-label",
+            root.dataset.theme === "dark" ? text.light : text.dark,
+          );
+        }
+        get("theme").onclick = () => {
+          root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+          themeLabel();
+        };
+        const languages = document.querySelectorAll("[data-language]");
+        function translate() {
+          text = labels[language];
+          root.lang = language;
+          document.title = text.title;
+          document.querySelectorAll("[data-text]").forEach((el) => {
+            el.textContent = text[el.dataset.text];
+          });
+          languages.forEach((el) =>
+            el.setAttribute(
+              "aria-pressed",
+              String(el.dataset.language === language),
+            ),
+          );
+          themeLabel();
+        }
+        translate();
+        let data;
+        try {
+          data = JSON.parse(get("samples").textContent);
+          if (
+            typeof data.batch !== "string" ||
+            !data.batch.trim() ||
+            !Array.isArray(data.samples) ||
+            !data.samples.length ||
+            new Set(data.samples.map((s) => s.id)).size !==
+              data.samples.length ||
+            data.samples.some(
+              (s) =>
+                typeof s.id !== "string" ||
+                !/^[a-f0-9]{12}$/.test(s.id) ||
+                s.video !== s.id + ".mp4" ||
+                s.reference !== s.id + ".png" ||
+                !["shot", "film"].includes(s.kind) ||
+                typeof s.brief !== "string" ||
+                typeof s.goal !== "string",
+            )
+          ) {
+            throw new Error();
+          }
+        } catch {
+          get("packageError").hidden = false;
+          languages.forEach(
+            (el) =>
+              (el.onclick = () => {
+                language = el.dataset.language;
+                translate();
+              }),
+          );
+          return;
+        }
+        const { samples, batch } = data;
+        const ratings = samples.map(({ id }) => ({ id }));
+        const steps = samples.map((s, i) => {
+          const btn = document.createElement("button");
+          btn.textContent = String(i + 1).padStart(2, "0");
+          btn.onclick = () => show(i);
+          btn.onkeydown = (event) => {
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            let target;
+            if (event.key === "ArrowLeft") target = Math.max(0, i - 1);
+            else if (event.key === "ArrowRight")
+              target = Math.min(samples.length - 1, i + 1);
+            else if (event.key === "Home") target = 0;
+            else if (event.key === "End") target = samples.length - 1;
+            else return;
+            event.preventDefault();
+            show(target);
+            steps[target].focus();
+          };
+          get("steps").append(btn);
+          return btn;
+        });
+        let index = 0,
+          independent = false,
+          downloaded = false;
+        const broken = new Set();
+        const reviewer = get("reviewer");
+        const note = get("note");
+        const checked = (n) => Number.isInteger(n) && n >= 1 && n <= 5;
+        const complete = (r) =>
+          fields.every((key) => checked(r[key])) && !broken.has(r.id);
+        function allowed() {
+          return (
+            independent &&
+            reviewer.value.trim().length >= 1 &&
+            reviewer.value.length <= 40 &&
+            ratings.every((r) => complete(r) && (r.note?.length ?? 0) <= 1000)
+          );
+        }
+        function update() {
+          const current = ratings[index];
+          const source = samples[index];
+          get("mediaError").hidden = !broken.has(source.id);
+          get("partial").textContent =
+            fields.filter((key) => checked(current[key])).length + " / 6";
+          get("count").textContent =
+            text.done +
+            " " +
+            ratings.filter(complete).length +
+            " / " +
+            samples.length;
+          steps.forEach((btn, i) => {
+            const ok = complete(ratings[i]);
+            btn.classList.toggle("done", ok);
+            btn.setAttribute(
+              "aria-label",
+              text[samples[i].kind] +
+                " " +
+                (i + 1) +
+                " · " +
+                (ok ? text.done : text.todo),
+            );
+            btn.tabIndex = i === index ? 0 : -1;
+            btn.setAttribute("aria-current", i === index ? "step" : "false");
+          });
+          get("position").textContent =
+            text[source.kind] + " " + (index + 1) + " / " + samples.length;
+          get("goalLabel").textContent =
+            source.kind === "film" ? text.filmGoal : text.goal;
+          get("independent").setAttribute("aria-checked", String(independent));
+          get("download").disabled = !allowed();
+          get("status").textContent = downloaded
+            ? text.saved
+            : (allowed() ? "" : text.locked + " ") + text.privacy;
+        }
+        const groups = fields.map((key, i) => {
+          const row = document.createElement("div");
+          row.className = "rating";
+          const label = document.createElement("span");
+          label.id = "label-" + key;
+          const group = document.createElement("div");
+          group.className = "scores";
+          group.setAttribute("role", "radiogroup");
+          group.setAttribute("aria-labelledby", label.id);
+          const choices = [];
+          function render() {
+            const value = ratings[index][key];
+            label.textContent = text.criteria[i];
+            choices.forEach((btn, j) => {
+              btn.setAttribute("aria-checked", String(value === j + 1));
+              btn.tabIndex = (value ?? 1) === j + 1 ? 0 : -1;
+            });
+          }
+          function select(value) {
+            if (!checked(value)) return;
+            ratings[index][key] = value;
+            downloaded = false;
+            render();
+            choices[value - 1].focus();
+            update();
+          }
+          for (let n = 1; n <= 5; n++) {
+            const btn = document.createElement("button");
+            btn.setAttribute("role", "radio");
+            btn.textContent = String(n);
+            btn.onclick = () => select(n);
+            btn.onkeydown = (event) => {
+              if (event.metaKey || event.ctrlKey || event.altKey) return;
+              const code = event.key;
+              let value;
+              if (/^[1-5]$/.test(code)) value = Number(code);
+              else if (code === "Home") value = 1;
+              else if (code === "End") value = 5;
+              else if (code === "ArrowRight" || code === "ArrowDown")
+                value = (n % 5) + 1;
+              else if (code === "ArrowLeft" || code === "ArrowUp")
+                value = ((n + 3) % 5) + 1;
+              else return;
+              event.preventDefault();
+              select(value);
+            };
+            group.append(btn);
+            choices.push(btn);
+          }
+          row.append(label, group);
+          get("questions").append(row);
+          return render;
+        });
+        function show(i) {
+          if (!samples[i]) return;
+          index = i;
+          const s = samples[i];
+          get("brief").textContent = s.brief;
+          get("goal").textContent = s.goal;
+          get("goal").hidden = get("goalLabel").hidden =
+            s.goal.trim() === s.brief.trim();
+          get("previous").disabled = i === 0;
+          get("next").disabled = i === samples.length - 1;
+          note.value = ratings[i].note ?? "";
+          // Each navigation replaces the media elements, so delayed errors from
+          // another sample cannot be attributed to the currently visible one.
+          const loaded = new Set();
+          get("video").pause();
+          for (const name of ["reference", "video"]) {
+            const previous = get(name);
+            const view = previous.cloneNode(false);
+            view.removeAttribute("src");
+            previous.replaceWith(view);
+            view.onerror = () => {
+              if (!view.isConnected) return;
+              loaded.delete(name);
+              broken.add(s.id);
+              downloaded = false;
+              update();
+            };
+            view.addEventListener(
+              name === "video" ? "loadedmetadata" : "load",
+              () => {
+                if (!view.isConnected) return;
+                loaded.add(name);
+                if (loaded.size === 2 && broken.delete(s.id)) update();
+              },
+            );
+            view.src = s[name];
+          }
+          groups.forEach((render) => render());
+          update();
+        }
+        function localize() {
+          translate();
+          reviewer.placeholder = text.reviewer;
+          reviewer.setAttribute("aria-label", text.reviewer);
+          get("expand").setAttribute("aria-label", text.expand);
+          get("reference").alt = text.reference;
+          get("large").alt = text.reference;
+          get("video").setAttribute("aria-label", text.sample);
+          get("zoom").setAttribute("aria-label", text.reference);
+          groups.forEach((render) => render());
+          update();
+        }
+        languages.forEach(
+          (el) =>
+            (el.onclick = () => {
+              language = el.dataset.language;
+              localize();
+            }),
+        );
+        get("expand").onclick = () => {
+          get("large").src = samples[index].reference;
+          get("zoom").showModal();
+        };
+        get("close").onclick = () => get("zoom").close();
+        get("previous").onclick = () => {
+          show(index - 1);
+          steps[index].focus();
+        };
+        get("next").onclick = () => {
+          show(index + 1);
+          steps[index].focus();
+        };
+        get("independent").onclick = () => {
+          independent = !independent;
+          downloaded = false;
+          update();
+        };
+        reviewer.oninput = () => {
+          downloaded = false;
+          update();
+        };
+        note.oninput = () => {
+          if (note.value.trim()) ratings[index].note = note.value;
+          else delete ratings[index].note;
+          downloaded = false;
+          update();
+        };
+        get("download").onclick = () => {
+          if (!allowed()) return;
+          const body = JSON.stringify(
+            { batch, reviewer: reviewer.value.trim(), independent, ratings },
+            null,
+            2,
+          );
+          const url = URL.createObjectURL(
+            new Blob([body], { type: "application/json" }),
+          );
+          const link = document.createElement("a");
+          link.download = "ratings.json";
+          link.href = url;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          downloaded = true;
+          update();
+        };
+        reviewer.value = "";
+        get("workspace").hidden = false;
+        localize();
+        show(0);
+      })();
+    </script>
+  </body>
+</html>

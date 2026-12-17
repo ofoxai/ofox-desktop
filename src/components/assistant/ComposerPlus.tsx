@@ -58,6 +58,9 @@ function summary(
     const image = value as AssistantMediaDefaults["image"];
     return [
       image?.size,
+      image?.resolution,
+      image?.aspectRatio,
+      image?.outputFormat?.toUpperCase(),
       image?.quality,
       image?.n && image.n > 1 ? `×${image.n}` : "",
     ]
@@ -88,6 +91,8 @@ function summary(
  */
 export function ComposerPlus({
   models,
+  chatModelId,
+  editing,
   media,
   onMedia,
   canAttach,
@@ -97,6 +102,8 @@ export function ComposerPlus({
   onPresentation,
 }: {
   models: ReadonlyArray<AssistantModel>;
+  chatModelId?: string;
+  editing?: boolean;
   media: AssistantMediaDefaults;
   onMedia: (media: AssistantMediaDefaults) => void;
   canAttach: boolean;
@@ -211,13 +218,19 @@ export function ComposerPlus({
                   <ChevronDown aria-hidden className="h-3 w-3 opacity-60" />
                 </Button>
               </PopoverTrigger>
-              <PopoverContent align="start" className="w-[420px] max-w-[90vw]">
+              <PopoverContent
+                align="start"
+                side="top"
+                className="w-[440px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
+              >
                 <p className="mb-2 text-note text-ink-muted">
                   {t("assistant.generation.defaultsNote")}
                 </p>
                 <MediaDefaultsFields
                   kind={kind}
                   models={models}
+                  chatModelId={chatModelId}
+                  editing={editing}
                   value={value ?? {}}
                   disabled={disabled}
                   onChange={(next) => onMedia({ ...media, [kind]: next })}

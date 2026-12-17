@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AssistantGenerationKind,
+  AssistantImageCapabilities,
   AssistantImageDefaults,
   AssistantModel,
   AssistantSpeechDefaults,
@@ -10,6 +11,27 @@ import type {
 import { MenuSelect } from "@/components/ui/menu-select";
 import { Switch } from "@/components/ui/switch";
 import { useModelOptions } from "./useModelOptions";
+
+function customPixels(
+  query: string,
+  limits: NonNullable<AssistantImageCapabilities["customSize"]>,
+) {
+  const pixels = query.toLowerCase().replace(/\s/g, "").replace("×", "x");
+  if (!/^[1-9]\d{0,9}x[1-9]\d{0,9}$/.test(pixels)) return null;
+  const [w, h] = pixels.split("x").map(Number);
+  if (
+    w > 0xffffffff ||
+    h > 0xffffffff ||
+    w % limits.step ||
+    h % limits.step ||
+    w * h < limits.minPixels ||
+    (limits.maxPixels && w * h > limits.maxPixels) ||
+    (limits.maxSide && Math.max(w, h) > limits.maxSide) ||
+    (limits.maxRatio && Math.max(w, h) > Math.min(w, h) * limits.maxRatio)
+  )
+    return null;
+  return pixels;
+}
 
 export type MediaFieldsValue =
   AssistantImageDefaults | AssistantVideoDefaults | AssistantSpeechDefaults;
@@ -63,6 +85,8 @@ export function MediaDefaultsFields({
   onChange,
   disabled,
   labeled,
+  chatModelId,
+  editing = false,
 }: {
   kind: AssistantGenerationKind;
   models: ReadonlyArray<AssistantModel>;
@@ -71,10 +95,16 @@ export function MediaDefaultsFields({
   disabled?: boolean;
   /** Each control under its name, two to a row: a form, not a toolbar. */
   labeled?: boolean;
+  chatModelId?: string;
+  editing?: boolean;
 }) {
   const { t } = useTranslation();
-  const usable = generationModels(models, kind);
+  const usable = generationModels(models, kind).filter(
+    (entry) => kind !== "image" || !editing || entry.image?.edits,
+  );
   const options = useModelOptions(usable, kind === "speech" ? "speech" : kind);
+  // Attaching an image narrows the list of alternatives. Keep showing
+  // the model the host would actually use until the user changes it.
   const model = generationModel(models, kind, value.model);
   if (!model)
     return (
@@ -120,23 +150,197 @@ export function MediaDefaultsFields({
         ]}
       />,
     );
+  const fixedFormat = (format: string) => (
+    <span className="self-center px-1 text-note text-ink-muted">
+      {t("assistant.generation.format")} · {format.toUpperCase()}
+    </span>
+  );
   const fields = () => {
     if (kind === "image") {
       const caps = model.image;
-      const image = value as AssistantImageDefaults;
       if (!caps) return null;
+      const image = (
+        value.model && value.model !== model.id ? { model: model.id } : value
+      ) as AssistantImageDefaults;
+      const formats = (caps.outputFormats ?? []).filter(
+        (format) => !editing || format !== "svg",
+      );
+      const format = formats.find((format) => format === image.outputFormat);
+      const gif = format === "gif";
+      const svg = format === "svg";
+      const writer = chatModelId?.startsWith("openai/")
+        ? chatModelId.slice(7)
+        : "gpt-6.1-sol";
+      const limits = !gif && caps.customSize;
+      const changeFormat = (outputFormat: string) => {
+        const next = { ...image, outputFormat: outputFormat || undefined };
+        if (outputFormat === "svg") next.n = 1;
+        if (outputFormat === "gif" || gif) delete next.size;
+        if (outputFormat !== "gif") {
+          delete next.frameCount;
+          delete next.frameDurationMs;
+        }
+        onChange(next);
+      };
       return (
         <>
-          {pick(t("assistant.media.size"), image.size, caps.sizes, (size) =>
-            onChange({ ...image, size }),
-          )}
+          {limits
+            ? field(
+                t("assistant.media.size"),
+                <MenuSelect
+                  aria-label={t("assistant.media.size")}
+                  value={image.size ?? ""}
+                  valueLabel={shown(
+                    t("assistant.media.size"),
+                    image.size || t("assistant.media.default"),
+                  )}
+                  disabled={disabled}
+                  triggerClassName={trigger}
+                  width={300}
+                  onChange={(size) =>
+                    onChange({
+                      ...image,
+                      size: customPixels(size, limits) ?? (size || undefined),
+                    })
+                  }
+                  searchable
+                  searchPlaceholder={t("assistant.media.customSize")}
+                  head={[
+                    limits.maxPixels
+                      ? t("assistant.media.pixelRange", {
+                          min: limits.minPixels,
+                          max: limits.maxPixels,
+                        })
+                      : t("assistant.media.pixelMin", {
+                          min: limits.minPixels,
+                        }),
+                    limits.step > 1 &&
+                      t("assistant.media.step", { step: limits.step }),
+                    limits.maxSide &&
+                      t("assistant.media.maxSide", { max: limits.maxSide }),
+                    limits.maxRatio &&
+                      t("assistant.media.maxRatio", { max: limits.maxRatio }),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  createOption={(query) => {
+                    const size = customPixels(query, limits);
+                    return size ? { value: query, label: query } : null;
+                  }}
+                  options={[
+                    { value: "", label: t("assistant.media.default") },
+                    ...[
+                      ...new Set([
+                        ...caps.sizes,
+                        ...(image.size && customPixels(image.size, limits)
+                          ? [image.size]
+                          : []),
+                      ]),
+                    ].map((size) => ({ value: size, label: size })),
+                  ]}
+                />,
+              )
+            : pick(
+                t("assistant.media.size"),
+                image.size,
+                gif ? (image.frameCount === 2 ? [] : ["512x512"]) : caps.sizes,
+                (size) => onChange({ ...image, size }),
+              )}
           {pick(
             t("assistant.media.quality"),
             image.quality,
             caps.qualities,
             (quality) => onChange({ ...image, quality }),
           )}
+          {pick(
+            t("assistant.video.resolution"),
+            image.resolution,
+            caps.resolutions ?? [],
+            (resolution) => onChange({ ...image, resolution }),
+          )}
+          {pick(
+            t("assistant.video.aspectRatio"),
+            image.aspectRatio,
+            caps.aspectRatios ?? [],
+            (aspectRatio) => onChange({ ...image, aspectRatio }),
+          )}
+          {formats.length === 1 && fixedFormat(formats[0])}
+          {formats.length > 1 &&
+            field(
+              t("assistant.generation.format"),
+              <MenuSelect
+                aria-label={t("assistant.generation.format")}
+                value={format ?? ""}
+                valueLabel={shown(
+                  t("assistant.generation.format"),
+                  format?.toUpperCase() || t("assistant.media.default"),
+                )}
+                onChange={changeFormat}
+                disabled={disabled}
+                triggerClassName={trigger}
+                options={[
+                  { value: "", label: t("assistant.media.default") },
+                  ...formats.map((item) => ({
+                    value: item,
+                    label: item.toUpperCase(),
+                  })),
+                ]}
+              />,
+            )}
+          {caps.nativeFormats?.length === 1 &&
+            fixedFormat(caps.nativeFormats[0])}
+          {caps.nativeFormats && caps.nativeFormats.length > 1 && (
+            <span className="self-center px-1 text-note text-ink-muted">
+              {t("assistant.media.nativeFormats", {
+                formats: caps.nativeFormats.join(" / ").toUpperCase(),
+              })}
+            </span>
+          )}
+          {pick(
+            t("assistant.media.complexity"),
+            image.complexity,
+            caps.complexities ?? [],
+            (complexity) => onChange({ ...image, complexity }),
+          )}
+          {gif &&
+            pick(
+              t("assistant.media.frames"),
+              String(image.frameCount ?? 9),
+              Array.from({ length: 15 }, (_, i) => String(i + 2)),
+              (count) =>
+                onChange({
+                  ...image,
+                  frameCount: Number(count),
+                  size: count === "2" ? undefined : image.size,
+                }),
+              false,
+            )}
+          {gif &&
+            pick(
+              t("assistant.media.frameDuration"),
+              String(image.frameDurationMs ?? 200),
+              [
+                "20",
+                "50",
+                "100",
+                "120",
+                "150",
+                "200",
+                "250",
+                "300",
+                "500",
+                "1000",
+              ],
+              (ms) => onChange({ ...image, frameDurationMs: Number(ms) }),
+              false,
+            )}
+          {svg && (
+            <p className="col-span-2 w-full text-note text-ink-muted">
+              {t("assistant.media.svgBilling", { model: writer })}
+            </p>
+          )}
           {caps.n &&
+            !svg &&
             field(
               t("assistant.media.count"),
               <MenuSelect
@@ -212,6 +416,7 @@ export function MediaDefaultsFields({
             caps.aspectRatios,
             (aspectRatio) => onChange({ ...video, aspectRatio }),
           )}
+          {fixedFormat("mp4")}
           {caps.supportsAudio &&
             field(
               t("assistant.generation.sound"),
@@ -284,12 +489,23 @@ export function MediaDefaultsFields({
           disabled={disabled}
           searchable={usable.length > 8}
           searchPlaceholder={t("assistant.searchModels")}
+          head={
+            kind === "video" &&
+            options.some((option) => option.meta) &&
+            t("assistant.video.catalogHint")
+          }
           width={360}
           triggerClassName={trigger}
           options={options}
         />,
       )}
-      {fields()}
+      {kind === "image" && editing && !model.image?.edits ? (
+        <p className="col-span-2 text-note text-ink-muted">
+          {t("assistant.media.chooseEditor")}
+        </p>
+      ) : (
+        fields()
+      )}
     </div>
   );
 }

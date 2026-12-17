@@ -21,6 +21,7 @@ import {
   type AssistantPasteTarget,
   type AssistantImageRequest,
   type AssistantVideoRequest,
+  type AssistantSendRequest,
   type AssistantBackupReport,
   type AssistantBootstrap,
   type AssistantCatalogSnapshot,
@@ -46,6 +47,9 @@ import { asDraftFile, isSendable } from "@/utils/assistantAttachments";
 
 import { currentThinking, type ThinkingChoice } from "@/utils/assistantModels";
 import { useFinishNotice } from "./useFinishNotice";
+import { useVideoEdit } from "./useVideoEdit";
+import { projectUpdated } from "@/lib/api/videoRevision";
+import type { ProjectScope } from "@/lib/api/videoBudget";
 import { useInteractionActive } from "@/components/ui/interaction-scope";
 import {
   useMessageQueue,
@@ -359,6 +363,8 @@ export function useAssistant(enabled: boolean) {
     [],
   );
   const [detail, setDetail] = useState<AssistantSessionDetail | null>(null);
+  const { selectVideoProject, handleVideoEdit, preventQueuedMix } =
+    useVideoEdit(detail?.messages, bootstrap?.apex);
   const detailRef = useRef(detail);
   detailRef.current = detail;
   const [draft, setDraftState] = useState("");
@@ -1345,6 +1351,24 @@ export function useAssistant(enabled: boolean) {
     },
     [setAttachments, setDraft, setRun, showError],
   );
+
+  useEffect(() => {
+    const update = (event: Event) => {
+      const scope = (event as CustomEvent<ProjectScope>).detail;
+      const auth = bootstrapRef.current;
+      if (
+        !scope ||
+        scope.sessionId !== selectedRef.current ||
+        scope.expectedOwner !== auth?.owner ||
+        scope.expectedGeneration !== auth?.authorityGeneration ||
+        signedOut.current
+      )
+        return;
+      void refreshDetail(scope.sessionId);
+    };
+    window.addEventListener(projectUpdated, update);
+    return () => window.removeEventListener(projectUpdated, update);
+  }, [refreshDetail]);
 
   const savedDraft = detail?.session.draft ?? "";
   const savedFileKey = (detail?.session.draftAttachmentIds ?? []).join("\n");
@@ -2473,16 +2497,18 @@ export function useAssistant(enabled: boolean) {
   ]);
 
   const select = useCallback(
-    (id: string | null) => {
+    (id: string | null, reload = false) => {
       // Creating a record for a new backup draft must finish before another
       // selection can replace the composer that ensureSession carries over.
       if (transferInFlight.current) return;
       const previous = selectedRef.current;
       // Already showing or loading it: reloading here would leave the pane on
       // "Loading…", and leaving "no conversation" for itself would drop the
-      // unsent draft. Only a conversation whose load failed is read again.
+      // unsent draft. A project link explicitly asks for fresh detail. A
+      // failed read in that case must not reveal an old, possibly trashed plan.
       if (id === previous) {
-        if (id && !loading && detail?.session.id !== id) {
+        if (id && !loading && (reload || detail?.session.id !== id)) {
+          if (reload) setDetail(null);
           setError(null);
           loadSelected(id);
         }
@@ -3489,6 +3515,7 @@ export function useAssistant(enabled: boolean) {
       attachments?: AssistantAttachment[];
       media?: AssistantImageRequest;
       video?: AssistantVideoRequest;
+      videoReference?: AssistantSendRequest["videoReference"];
       quoteId?: string;
       /** Internal ordinary-queue admission; never forwarded to the runtime. */
       queueTicket?: QueueTicket;
@@ -3627,6 +3654,32 @@ export function useAssistant(enabled: boolean) {
             throw new Error("assistant_session_busy");
           draftScope = { held: true };
           draftScopes.current.set(sessionId, draftScope);
+        }
+        if ((fromComposer || ticket) && !options?.video && !options?.media) {
+          const current = () =>
+            mounted.current &&
+            generation === epoch.current &&
+            selection === selectionSequence.current &&
+            selectedRef.current === session.id;
+          const edit = handleVideoEdit(
+            text,
+            { sessionId, ...authority },
+            Boolean(
+              ticket ||
+              chosenSkill ||
+              chosenPresentationStyle ||
+              files.length ||
+              chosenFileReferences.length ||
+              options?.videoReference,
+            ),
+            current,
+          );
+          if (edit) {
+            const saved = await edit;
+            if (saved && current() && draftRef.current === originalDraft)
+              setDraft("");
+            return saved;
+          }
         }
         const reference = { runId: freshId(), operationId: freshId() };
         preparingRunId = reference.runId;
@@ -3769,6 +3822,9 @@ export function useAssistant(enabled: boolean) {
             : {}),
           ...(options?.replaceSkill ? { replaceSkill: true } : {}),
           attachmentIds: files.map((file) => file.id),
+          ...(options?.videoReference
+            ? { videoReference: options.videoReference }
+            : {}),
           ...(options?.media ? { media: options.media } : {}),
           ...(options?.video
             ? { video: options.video, quoteId: options.quoteId }
@@ -3930,6 +3986,7 @@ export function useAssistant(enabled: boolean) {
       persistDraft,
       releaseDraft,
       refreshDetail,
+      handleVideoEdit,
       messageQueue,
     ],
   );
@@ -3966,6 +4023,7 @@ export function useAssistant(enabled: boolean) {
       (!runRef.current && !messageQueue.get(sid)?.messages.length)
     )
       return false;
+    if (preventQueuedMix(draftRef.current)) return false;
     if (
       !messageQueue.enqueue(
         sid,
@@ -3983,7 +4041,13 @@ export function useAssistant(enabled: boolean) {
     setFileReferences([]);
     setPresentationVisualPolicy({ ...DEFAULT_PRESENTATION_VISUAL_POLICY });
     return true;
-  }, [queueAvailable, messageQueue, setDraft, setPresentationStyleId]);
+  }, [
+    queueAvailable,
+    messageQueue,
+    setDraft,
+    setPresentationStyleId,
+    preventQueuedMix,
+  ]);
 
   const steerSending = useRef(false);
   const steer = useCallback(async () => {
@@ -4008,6 +4072,7 @@ export function useAssistant(enabled: boolean) {
     const selection = selectionSequence.current;
     const draftVersion = draftSequence.current;
     const visualPolicy = visualPolicyRef.current;
+    if (preventQueuedMix(text)) return false;
     const currentDraft = () =>
       mounted.current &&
       generation === epoch.current &&
@@ -4028,10 +4093,14 @@ export function useAssistant(enabled: boolean) {
       if (currentDraft()) setDraft("");
       return true;
     } catch (reason) {
-      if (assistantErrorCode(reason) === "assistant_local_task_in_progress") {
+      const code = assistantErrorCode(reason);
+      if (
+        code === "assistant_local_task_in_progress" ||
+        code === "assistant_video_project_separate_turn"
+      ) {
         const current = runRef.current;
-        // The host refused to apply the text to the old local scope. Only the
-        // untouched draft can become a separate turn in the ordinary queue.
+        // A separate turn gets a fresh set of tools. Only enqueue a draft
+        // that has not changed while the host was checking the interruption.
         return (
           currentDraft() &&
           activeRef.current &&
@@ -4050,7 +4119,14 @@ export function useAssistant(enabled: boolean) {
     } finally {
       steerSending.current = false;
     }
-  }, [queueAvailable, compacting, setDraft, showError, enqueue]);
+  }, [
+    queueAvailable,
+    compacting,
+    setDraft,
+    showError,
+    enqueue,
+    preventQueuedMix,
+  ]);
 
   /** An explicit resume rechecks the saved conversation before any send. */
   const resumeQueue = useCallback(async () => {
@@ -4702,6 +4778,7 @@ export function useAssistant(enabled: boolean) {
 
   return {
     bootstrap,
+    selectVideoProject,
     media: detail?.session.media ?? newMedia,
     setMedia,
     regenerateMedia,

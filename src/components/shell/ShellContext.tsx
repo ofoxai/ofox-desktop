@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useShellLayout, type ShellLayout } from "./useShellLayout";
+import type { VideoProjectLocation } from "@/lib/api/assistant";
 
 export type ShellPage =
   "tools" | "sessions" | "library" | "usage" | "assistant";
@@ -77,7 +78,11 @@ export interface ShellContextValue {
   libraryLocation: { kind: "mcp" | "skills"; request: number } | null;
   locateLibrary: (kind: "mcp" | "skills") => void;
   consumeLibraryLocation: (request: number) => void;
-  assistantLocation: { tool: string; request: number } | null;
+  assistantLocation:
+    | { tool: string; request: number }
+    | { project: VideoProjectLocation; request: number }
+    | null;
+  locateVideoProject: (project: VideoProjectLocation) => void;
   locateAssistant: (tool: string) => void;
   consumeAssistantLocation: (request: number) => void;
   /** Pages opened at least once. They stay mounted, hidden, after. */
@@ -160,6 +165,10 @@ export function ShellProvider({ openSettings, children }: ShellProviderProps) {
   const navigate = useCallback((page: ShellPage, after?: () => void) => {
     const commit = () => {
       activeRef.current = page;
+      if (page !== "assistant")
+        setAssistantLocation((pending) =>
+          pending && "project" in pending ? null : pending,
+        );
       setActiveState(page);
       setVisited((previous) => withPage(previous, page));
       after?.();
@@ -192,6 +201,13 @@ export function ShellProvider({ openSettings, children }: ShellProviderProps) {
           tool: tool === "chatgpt" ? "codex" : tool,
           request: ++locationSequence.current,
         }),
+      ),
+    [navigate],
+  );
+  const locateVideoProject = useCallback(
+    (project: VideoProjectLocation) =>
+      navigate("assistant", () =>
+        setAssistantLocation({ project, request: ++locationSequence.current }),
       ),
     [navigate],
   );
@@ -307,6 +323,7 @@ export function ShellProvider({ openSettings, children }: ShellProviderProps) {
       registerLeaveGuard,
       assistantLocation,
       locateAssistant,
+      locateVideoProject,
       consumeAssistantLocation,
       sessionLocation,
       locateSession,
@@ -334,6 +351,7 @@ export function ShellProvider({ openSettings, children }: ShellProviderProps) {
       registerLeaveGuard,
       assistantLocation,
       locateAssistant,
+      locateVideoProject,
       consumeAssistantLocation,
       sessionLocation,
       locateSession,

@@ -264,6 +264,7 @@ function ConsoleShell({
         <div {...panel("library")} className="h-full overflow-y-auto pb-4">
           <InteractionScope active={shell.active === "library"}>
             <LibraryPage
+              projectsEnabled={Boolean(localSignedIn)}
               location={shell.libraryLocation}
               onLocated={shell.consumeLibraryLocation}
             />

@@ -75,6 +75,7 @@ import { AssistantAudioInput } from "./AssistantAudioInput";
 import { AssistantQueue } from "./AssistantQueue";
 import { MAX_MESSAGE_BYTES, MAX_QUEUED_MESSAGES } from "./useMessageQueue";
 import { AttachmentList } from "./AssistantAttachments";
+import { VideoReferenceAction } from "./VideoReference";
 import { AssistantModelPicker } from "./AssistantModelPicker";
 import {
   AssistantSidebar,
@@ -246,6 +247,7 @@ function AssistantWorkspaceView({
   useEffect(() => {
     if (
       !entry ||
+      !("tool" in entry) ||
       !interactionActive ||
       !assistant.bootstrap?.owner ||
       assistant.busy ||
@@ -471,6 +473,82 @@ function AssistantWorkspaceView({
         liveMessage,
       ]
     : messages;
+  const videoProjects =
+    !trashed && session && session.id === assistant.selectedId
+      ? transcript.flatMap((message) =>
+          message.role === "assistant" &&
+          message.status === "completed" &&
+          !message.superseded &&
+          message.videoProject?.apex === bootstrap?.apex &&
+          message.videoProject?.shots.length
+            ? [
+                {
+                  messageId: message.id,
+                  plan: message.videoProject,
+                  generations: message.generations,
+                },
+              ]
+            : [],
+        )
+      : [];
+  // The library names a saved reply, not the newest plan in its conversation.
+  // Refresh even a currently selected conversation before revealing that reply.
+  const [openingProject, setOpeningProject] = useState<number>();
+  const [budgetTarget, setBudgetTarget] = useState<{
+    scope: string;
+    id: string;
+  }>();
+  const budgetReply =
+    budgetTarget?.scope === fileScope &&
+    interactionActive &&
+    videoProjects.some((p) => p.messageId === budgetTarget.id)
+      ? budgetTarget.id
+      : undefined;
+  const link = entry && "project" in entry ? entry : null;
+  const validScope =
+    link &&
+    bootstrap &&
+    link.project.owner === bootstrap.owner &&
+    link.project.generation === bootstrap.authorityGeneration &&
+    link.project.apex === bootstrap.apex;
+  const locateProject =
+    validScope &&
+    openingProject === link.request &&
+    session?.id === link.project.sessionId &&
+    !assistant.loading
+      ? link.project.messageId
+      : undefined;
+  useEffect(() => {
+    if (!link || !interactionActive || !bootstrap || assistant.transferring)
+      return;
+    if (validScope && (assistant.loading || assistant.busy)) return;
+    if (validScope && openingProject !== link.request) {
+      setOpeningProject(link.request);
+      setFileSelection(null);
+      assistant.setSearch("");
+      assistant.viewTrash(false);
+      assistant.select(link.project.sessionId, true);
+      return;
+    }
+    if (
+      !locateProject ||
+      !videoProjects.some((p) => p.messageId === locateProject)
+    ) {
+      toast.error(t("library.projects.unavailable"));
+    }
+    shell?.consumeAssistantLocation(link.request);
+  }, [
+    link,
+    interactionActive,
+    bootstrap,
+    assistant,
+    validScope,
+    openingProject,
+    locateProject,
+    videoProjects,
+    shell,
+    t,
+  ]);
   const networkErrorInReply =
     assistant.error === "assistant_network_error" &&
     assistant.errorRunId &&
@@ -907,6 +985,7 @@ function AssistantWorkspaceView({
         owner={bootstrap.owner}
         generation={bootstrap.authorityGeneration}
         models={generationCatalog}
+        chatModelId={composerModel?.id}
         disabled={!available || assistant.loading || trashed}
         onSave={(file) =>
           assistantApi.saveMedia({
@@ -1361,6 +1440,15 @@ function AssistantWorkspaceView({
         // focus on the switcher with it.
         key={turn ? `versions:${turn.group}` : message.id}
         message={message}
+        onViewBudget={
+          message.videoProject?.apex &&
+          videoProjects.some((p) => p.messageId === message.id)
+            ? () => {
+                setFileSelection(null);
+                setBudgetTarget({ scope: fileScope, id: message.id });
+              }
+            : undefined
+        }
         taskProgress={
           live || message.taskProgress?.steps.length ? (
             <AssistantRunProgress
@@ -1839,6 +1927,14 @@ function AssistantWorkspaceView({
             transcript and the composer. */}
         <AssistantFileWorkspace
           files={trashed ? [] : workspaceFiles}
+          videoProjects={videoProjects}
+          locateProject={locateProject ?? budgetReply}
+          onRevealBudget={
+            budgetReply && !locateProject
+              ? () => setBudgetTarget(undefined)
+              : undefined
+          }
+          onVideoProjectChange={assistant.selectVideoProject}
           authority={
             session && bootstrap?.owner
               ? {
@@ -2077,6 +2173,45 @@ function AssistantWorkspaceView({
                         onAllRemoved={focusComposer}
                         removeDisabled={busy || Boolean(run) || trashed}
                       />
+                      {interactionActive &&
+                        bootstrap?.owner &&
+                        session &&
+                        !session.audioOnly &&
+                        !session.localDiagnostic &&
+                        !trashed &&
+                        files.some((file) => file.mimeType === "video/mp4") && (
+                          <VideoReferenceAction
+                            key={JSON.stringify([
+                              bootstrap.owner,
+                              bootstrap.authorityGeneration,
+                              session.id,
+                              composerModel?.id,
+                              ...files.map((file) => file.id),
+                            ])}
+                            files={files}
+                            model={composerModel}
+                            incompatible={Boolean(
+                              assistant.skill ||
+                              assistant.presentationStyleId !== undefined ||
+                              assistant.fileReferences.length,
+                            )}
+                            hasBrief={Boolean(assistant.draft.trim())}
+                            disabled={
+                              !writable ||
+                              queueMode ||
+                              blockedFiles ||
+                              overLength
+                            }
+                            onConfirm={(videoReference) => {
+                              follow.current = true;
+                              void assistant
+                                .send({ videoReference })
+                                .then((sent) => {
+                                  if (sent) focusComposer();
+                                });
+                            }}
+                          />
+                        )}
                     </div>
                     <div aria-live="polite" className="shrink-0 px-3">
                       {queueMode && (queueFull || files.length > 0) && (
@@ -2325,7 +2460,11 @@ function AssistantWorkspaceView({
                       >
                         <ComposerPlus
                           models={generationCatalog}
+                          chatModelId={composerModel?.id}
                           media={assistant.media}
+                          editing={files.some((file) =>
+                            file.mimeType.startsWith("image/"),
+                          )}
                           onMedia={assistant.setMedia}
                           canPresentation={canPresentation}
                           onPresentation={openPresentation}

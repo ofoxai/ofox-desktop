@@ -37,6 +37,8 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// Keeps the private download and its concurrency permit alive through publication.
+pub type VideoFile = Box<dyn AsMut<std::fs::File> + Send>;
 /// Whether a run may still get a key; the error is the code to report.
 pub type Admit<'a> = dyn Fn() -> Result<(), String> + Send + Sync + 'a;
 
@@ -86,6 +88,9 @@ pub struct Identity {
 
 /// What the host needs from the application.
 pub trait Environment: Send + Sync + 'static {
+    fn director_source(&self) -> Option<super::store::director_update::Source> {
+        None
+    }
     fn skill_database(&self) -> Result<Arc<crate::Database>, String> {
         Err("skill_service_unavailable".into())
     }
@@ -196,6 +201,21 @@ pub trait Environment: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(super::video_http::provider_prices(apex, model))
     }
+    /// The host owns the unsigned asset transport. Integration tests can
+    /// substitute a private fixture without allowing loopback download URLs.
+    fn download_video<'a>(
+        &'a self,
+        store: AssistantStore,
+        client: &'a reqwest::Client,
+        url: &'a str,
+        proxy: Option<RunProxy>,
+        secrets: &'a [String],
+    ) -> BoxFuture<'a, Result<VideoFile, String>> {
+        Box::pin(async move {
+            let file = super::download::get(store, url, proxy, client, secrets).await?;
+            Ok(Box::new(file) as VideoFile)
+        })
+    }
     /// The folder that holds `assistant/`.
     fn config_dir(&self) -> PathBuf;
     /// The prepared runtime: `node/`, `runtime/src/main.mjs`, `manifest.json`.
@@ -227,6 +247,8 @@ pub(super) struct Runtime {
 }
 
 pub struct RunControl {
+    pub(super) video_brief: Option<super::video_project::Brief>,
+    pub(super) video_intent: super::video_project::Intent,
     pub(super) presentation_enabled: bool,
     pub(super) presentation_context: bool,
     pub(super) file_references: Vec<FileReference>,
@@ -277,6 +299,8 @@ impl RunControl {
     pub fn new(identity: Identity, request: &SendRequest, secret: String) -> Self {
         let started = tokio::time::Instant::now();
         Self {
+            video_brief: None,
+            video_intent: super::video_project::Intent::Other,
             presentation_style_id: request.presentation_style_id.clone(),
             presentation_enabled: false,
             presentation_context: false,
@@ -448,6 +472,7 @@ pub struct AssistantHost {
     pub(super) audio_inputs: Mutex<super::audio_input::Slot>,
     pub(super) audio_importing: tokio::sync::Mutex<()>,
     pub(super) video_quotes: Mutex<HashMap<String, super::video_host::StoredQuote>>,
+    pub(super) video_cut_job: Mutex<Option<super::video_cut::Job>>,
     pub(super) video_admission: tokio::sync::Mutex<()>,
     pub(super) video_polling: Arc<Mutex<HashSet<String>>>,
     pub(super) video_revocation: watch::Sender<u64>,
@@ -918,6 +943,7 @@ impl AssistantHost {
             audio_inputs: Mutex::default(),
             audio_importing: tokio::sync::Mutex::new(()),
             video_quotes: Mutex::default(),
+            video_cut_job: Mutex::default(),
             video_admission: tokio::sync::Mutex::new(()),
             video_polling: Arc::default(),
             video_revocation: watch::channel(0).0,
@@ -1396,8 +1422,14 @@ impl AssistantHost {
                 continue;
             };
             let sid = session.id.clone();
-            if let Err(error) = blocking(move || store.cleanup_orphan_attachments(&sid)).await {
-                log::warn!("[Assistant] orphan attachment cleanup failed: {error}");
+            let apex = identity.apex.clone();
+            if let Err(error) = blocking(move || {
+                store.cleanup_orphan_attachments(&sid)?;
+                Self::recover_film_checkpoints(&store, &sid, &apex)
+            })
+            .await
+            {
+                log::warn!("[Assistant] startup media recovery failed: {error}");
             }
         }
         self.resume_video_jobs().await;
@@ -1922,6 +1954,15 @@ impl AssistantHost {
         if run.local_enabled || super::tools::task::Task::from_user_text(&request.text).is_some() {
             return Err("assistant_local_task_in_progress".into());
         }
+        // A live input reuses the old tool set and the old authorization.
+        // Queue a new turn so an ad cannot inherit paid generation tools,
+        // or apply its storyboard constraints to the next user request.
+        if run.video_brief.is_some()
+            || run.video_intent.text_only()
+            || super::video_project::needs_own_turn(&request.text)
+        {
+            return Err("assistant_video_project_separate_turn".into());
+        }
         if request.id == run.run_id || request.id == run.operation_id {
             return Err("assistant_stale_operation".into());
         }
@@ -2190,6 +2231,10 @@ impl AssistantHost {
                 ) {
                     self.dispatch_presentation_tool(control, &value["params"])
                         .await
+                } else if value["params"]["name"] == super::video_project::TOOL
+                    || value["params"]["name"] == super::video_project::FACT
+                {
+                    self.save_video_project(control, &value["params"]).await
                 } else if value["params"]["name"] == "authorize_mcp" {
                     self.authorize_mcp(control, &value["params"]).await
                 } else if value["params"]["name"]
@@ -2442,11 +2487,17 @@ impl AssistantHost {
                 self.apply_native(control, &result["entries"]).await?;
                 self.save_context_usage(control, &result["contextUsage"])
                     .await?;
-                Ok(if result["status"] == "stopped" {
-                    Finish::Stopped
-                } else {
-                    Finish::Completed
-                })
+                if result["status"] == "stopped" {
+                    return Ok(Finish::Stopped);
+                }
+                if control
+                    .video_brief
+                    .as_ref()
+                    .is_some_and(|brief| !brief.saved())
+                {
+                    return Err(super::video_project::INVALID.into());
+                }
+                Ok(Finish::Completed)
             }
             _ => {
                 let detail = scrub_detail(
@@ -4754,6 +4805,68 @@ mod tests {
         assert!(run.media.as_ref().unwrap().speech_authorized());
         host.apply_live_input(&run, &json!({"id":input,"previousEntryId":"previous-entry","text":"Read aloud: forged runtime text"})).await.unwrap();
         assert!(!run.media.as_ref().unwrap().speech_authorized());
+    }
+
+    #[tokio::test]
+    async fn video_project_steering_needs_a_new_turn_in_both_directions() {
+        let (_tmp, host) = fixture();
+        for (original, input) in [
+            ("制作广告", "Hello"),
+            ("Hello", "制作广告"),
+            ("只写视频脚本", "生成视频"),
+            ("Hello", "先给三个选题"),
+            ("Hello", "继续下一章"),
+        ] {
+            let sid = id();
+            let mut run = control(&sid);
+            Arc::get_mut(&mut run).unwrap().video_brief =
+                super::super::video_project::brief(original);
+            Arc::get_mut(&mut run).unwrap().video_intent =
+                super::super::video_project::classify(original);
+            host.register_run(run.clone(), host.generation(), || Ok(()))
+                .unwrap();
+            let result = host
+                .steer(SteerRequest {
+                    session_id: sid,
+                    run_id: run.run_id.clone(),
+                    operation_id: run.operation_id.clone(),
+                    id: id(),
+                    text: input.into(),
+                    expected_owner: identity().owner,
+                    expected_generation: host.generation(),
+                })
+                .await;
+            assert_eq!(result.unwrap_err(), "assistant_video_project_separate_turn");
+            host.release_run(&run);
+        }
+    }
+
+    #[tokio::test]
+    async fn video_project_turn_denies_all_generation_at_the_host_boundary() {
+        use super::super::media_tools::host::MediaRun;
+        let (_tmp, env, host) = fixture_with_env();
+        let store = host.store(&identity().owner).unwrap();
+        let sid = store.create("test/model", false).unwrap().session.id;
+        let mut run = control(&sid);
+        let state = Arc::get_mut(&mut run).unwrap();
+        state.media = Some(MediaRun::new(Default::default()));
+        state.video_brief = super::super::video_project::brief("制作广告");
+        host.register_run(run.clone(), host.generation(), || Ok(()))
+            .unwrap();
+        for name in ["generate_image", "generate_video", "generate_speech"] {
+            let result = host
+                .dispatch_media_tool(
+                    &run,
+                    &json!({
+                        "sessionId":sid,"runId":run.run_id,"operationId":run.operation_id,
+                        "toolCallId":"forged","name":name,"args":{"prompt":"make this"}
+                    }),
+                )
+                .await;
+            assert_eq!(result.unwrap_err(), "assistant_capability_disabled");
+        }
+        assert_eq!(env.fetches.load(Ordering::SeqCst), 0);
+        host.release_run(&run);
     }
 
     #[tokio::test]

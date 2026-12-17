@@ -38,13 +38,27 @@ export function useModelOptions(
                   price: caps.tokenPricing.outputImage,
                 })
               : "";
+          const specs = [
+            (
+              caps?.nativeFormats?.join(" / ") ||
+              caps?.outputFormats?.join(" / ")
+            )?.toUpperCase(),
+            caps?.resolutions?.join(" / ") ||
+              (caps?.customSize
+                ? t("assistant.media.customLabel")
+                : caps?.sizes?.join(" / ")),
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return {
             value: model.id,
             label: model.shortName || model.name,
             meta: price || undefined,
+            note: specs || undefined,
             title: [
               model.name,
               price,
+              specs,
               caps?.edits ? t("assistant.media.canEdit") : "",
             ]
               .filter(Boolean)
@@ -57,7 +71,7 @@ export function useModelOptions(
           const caps = model.video;
           const price =
             caps?.fromPricePerSecond != null
-              ? t("assistant.video.fromPrice", {
+              ? t("assistant.video.catalogPrice", {
                   price: caps.fromPricePerSecond,
                 })
               : "";

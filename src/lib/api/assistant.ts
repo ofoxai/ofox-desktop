@@ -78,6 +78,18 @@ export interface AssistantImageCapabilities {
   n: boolean;
   sizes: string[];
   qualities: string[];
+  customSize?: {
+    minPixels: number;
+    maxPixels: number | null;
+    step: number;
+    maxRatio: number | null;
+    maxSide: number | null;
+  } | null;
+  resolutions?: string[];
+  aspectRatios?: string[];
+  outputFormats?: string[];
+  nativeFormats?: string[];
+  complexities?: string[];
   perImagePrice: string | null;
   tokenPricing: {
     input: string | null;
@@ -223,6 +235,7 @@ export type AssistantSpeechPreferences = Record<
 >;
 
 export interface AssistantBootstrap {
+  apex?: string;
   localConfigDefinition?: {
     id: string;
     version: number;
@@ -408,6 +421,12 @@ export interface AssistantImageDefaults {
   model?: string | null;
   size?: string | null;
   quality?: string | null;
+  resolution?: string | null;
+  aspectRatio?: string | null;
+  outputFormat?: string | null;
+  complexity?: string | null;
+  frameCount?: number | null;
+  frameDurationMs?: number | null;
   n?: number | null;
 }
 export interface AssistantVideoDefaults {
@@ -487,7 +506,7 @@ export type AssistantAttachmentStatus =
  * outcome of that turn.
  */
 export interface AssistantAttachment {
-  origin?: "generated";
+  origin?: "generated" | "video-input" | "video-reference";
   sourceMessageId?: string;
   id: string;
   name: string;
@@ -596,7 +615,167 @@ export interface AssistantTaskProgress {
   steps: AssistantTaskStep[];
 }
 
+export interface VideoProjectLocation {
+  owner: string;
+  generation: number;
+  apex: string;
+  sessionId: string;
+  messageId: string;
+}
+
+export interface VideoProjectLibrary {
+  owner: string;
+  generation: number;
+  apex: string;
+  unreadable: number;
+  projects: Array<{
+    sessionId: string;
+    messageId: string;
+    title: string;
+    createdAt: number;
+    shotCount: number;
+    chapter?: { number: number; count: number } | null;
+    duration: number;
+  }>;
+}
+
+export interface AssistantVideoDirection {
+  concepts: {
+    title: string;
+    premise: string;
+    element: string;
+    mechanism?: string;
+  }[];
+  /** Zero-based. Display concept numbers starting at one. */
+  recommended: number;
+  reason: string;
+}
+
+export interface AssistantVideoCreativeBrief {
+  audience: string;
+  change: string;
+  claim: string;
+  mechanism: string;
+  support: {
+    kind: "user" | "observation" | "assumption" | "missing";
+    text: string;
+    /** One-based original photo or reference interval for an observation. */
+    photo?: number;
+    segment?: number;
+  }[];
+  locks?: string[];
+  tradeoff?: string;
+}
+
+/** Both tracks use chapter-local milliseconds, independent of the shot cuts. */
+export interface AssistantVideoScript {
+  beats: {
+    startMs: number;
+    endMs: number;
+    purpose: string;
+    change: string;
+  }[];
+  rows: {
+    startMs: number;
+    endMs: number;
+    visual: string;
+    dialogue?: string;
+    voiceover?: string;
+    subtitle?: string;
+    sound?: string;
+    silence?: boolean;
+  }[];
+}
+
+/** A saved storyboard is a proposal, never permission to generate media. */
+export interface AssistantVideoProject {
+  visualDirection?: {
+    styles: string[];
+    skills: string[];
+    look?: string;
+    /** One-based shot numbers within this storyboard. */
+    characters?: { name: string; appearance: string; shots: number[] }[];
+  };
+  withdrawalLog?: {
+    source: string;
+    spots: { field: string; index: number; sample: string }[];
+  }[];
+  revisionImpact?: {
+    visual: string[];
+    neighbors: string[];
+    voice: boolean;
+    speechRows?: number[];
+    quotes: { shotId: string; usd: string | null }[];
+    history: {
+      quotedAt: number;
+      originalIds: string[];
+      costs: string[];
+      planningUsd: string | null;
+    }[];
+  };
+  withdrawn?: string[];
+  creativeReview?: {
+    visualRequired: boolean;
+    speechMs: number[];
+    findings: {
+      startMs: number;
+      endMs: number;
+      shotId?: string;
+      kind: "missing" | "claim" | "mute" | "hook" | "overrun" | "subtitle";
+      evidence: string;
+      blocking: boolean;
+    }[];
+  };
+  editHistory?: import("./videoRevision").DraftEdit[];
+  platforms?: import("./videoPlatforms").PlatformVariant[];
+  defaults?: AssistantMediaDefaults["video"];
+  chapter?: {
+    seriesId: string;
+    number: number;
+    count: number;
+    offsetSeconds: number;
+    seconds: number;
+    totalSeconds: number;
+  };
+  product?: import("./videoBudget").ProductFacts;
+  directorVersion?: {
+    revision: number;
+    digest: string;
+    notice?: "fallback" | "conflict" | "unavailable";
+  };
+  referenceStudy?: {
+    timing: { startMs: number; endMs: number; rmsDb?: number; peakMs?: number };
+    observation: Record<
+      "composition" | "light" | "movement" | "edit" | "sound" | "rule",
+      string
+    >;
+  }[];
+  timeline?: import("./videoCut").Timeline | null;
+  creativeBrief?: AssistantVideoCreativeBrief;
+  script?: AssistantVideoScript;
+  direction?: AssistantVideoDirection;
+  apex?: string | null;
+  inputIds?: string[];
+  production?: import("./videoBudget").VideoBudgetState;
+  title: string;
+  shots: {
+    productionHint?: import("./videoBudget").LocalMotion["kind"] | "cloud";
+    photo?: number;
+    model?: string;
+    resolution?: string;
+    aspectRatio?: string;
+    generateAudio?: boolean;
+    id: string;
+    duration: number;
+    purpose?: string;
+    sellingPoint?: string;
+    composition: string;
+    camera: string;
+  }[];
+}
+
 export interface AssistantMessage {
+  videoProject?: AssistantVideoProject;
   taskProgress?: AssistantTaskProgress;
   fileReferences?: AssistantFileReference[];
   presentationPlan?: {
@@ -874,6 +1053,7 @@ export function presentationImagePolicy(
 }
 
 export interface AssistantSendRequest extends AssistantRunRef {
+  videoReference?: { attachmentId: string; modelId: string };
   fileReferences?: AssistantFileReference[];
   replaceFileReferences?: boolean;
   presentationWorkflowVersion?: 1;
@@ -913,8 +1093,15 @@ export interface AssistantSendRequest extends AssistantRunRef {
 }
 
 export interface AssistantImageRequest {
+  svgModel?: string | null;
   size?: string | null;
   quality?: string | null;
+  resolution?: string | null;
+  aspectRatio?: string | null;
+  outputFormat?: string | null;
+  complexity?: string | null;
+  frameCount?: number | null;
+  frameDurationMs?: number | null;
   n?: number | null;
   inputAttachmentId?: string | null;
 }
@@ -1006,6 +1193,10 @@ export type AssistantMedia = AssistantMediaBase &
   );
 /** What a generation's confirmation shows. */
 export interface AssistantGenerationApproval {
+  previousModel?: string;
+  outputFormat?: string;
+  svgModel?: string | null;
+  count?: number;
   model: string;
   prompt: string;
   duration?: number;
@@ -1414,6 +1605,8 @@ export const assistantApi = {
         })
       : invoke<AssistantBootstrap>("assistant_bootstrap"),
   usageSummary: () => invoke<AssistantUsage>("assistant_usage_summary"),
+  listVideoProjects: () =>
+    invoke<VideoProjectLibrary>("assistant_list_video_projects"),
   /** `null` when the save dialog was cancelled. */
   backup: (request: AssistantTransferRequest) =>
     invoke<AssistantBackupReport | null>("assistant_backup", { request }),
@@ -1860,6 +2053,28 @@ export const ASSISTANT_ERROR_MESSAGES: Record<string, string> = {
   assistant_document_sandbox_cleanup_failed: "documentCleanupFailed",
   assistant_preview_unavailable: "mediaReadFailed",
   assistant_presentation_plan_invalid: "presentationPlanInvalid",
+  assistant_video_blender_failed: "videoBlenderFailed",
+  assistant_video_brand_invalid: "videoBrandInvalid",
+  assistant_video_cut_cancelled: "videoCutCancelled",
+  assistant_video_cut_failed: "videoCutFailed",
+  assistant_video_existing_edit: "videoExistingEdit",
+  assistant_video_cut_stale: "videoCutStale",
+  assistant_video_cut_unavailable: "videoCutUnavailable",
+  assistant_video_mix_unchanged: "videoMixUnchanged",
+  assistant_video_model_invalid: "videoModelInvalid",
+  assistant_video_music_missing: "videoMusicMissing",
+  assistant_video_project_halted: "videoProjectHalted",
+  assistant_video_quality_unavailable: "videoQualityUnavailable",
+  assistant_video_sync_mismatch: "videoSyncMismatch",
+  assistant_video_voice_too_long: "videoVoiceTooLong",
+  assistant_video_project_invalid: "videoProjectInvalid",
+  assistant_video_frame_duplicate: "videoFrameDuplicate",
+  assistant_video_reference_invalid: "videoReferenceInvalid",
+  assistant_video_reference_failed: "videoReferenceFailed",
+  assistant_video_reference_limit: "videoReferenceLimit",
+  assistant_video_project_separate_turn: "videoProjectSeparateTurn",
+  assistant_video_project_stale: "videoProjectStale",
+  assistant_video_revision_locked: "videoRevisionLocked",
   assistant_presentation_source_unavailable: "presentationSourceUnavailable",
   assistant_presentation_source_changed: "presentationSourceChanged",
   assistant_presentation_asset_invalid: "presentationAssetInvalid",

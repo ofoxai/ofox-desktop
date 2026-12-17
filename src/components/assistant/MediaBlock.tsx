@@ -115,7 +115,9 @@ export function MediaBlock({
                     label={t("assistant.media.useInput")}
                     disabled={
                       disabled ||
-                      !["image/png", "image/jpeg"].includes(file.mimeType)
+                      !["image/png", "image/jpeg", "image/webp"].includes(
+                        file.mimeType,
+                      )
                     }
                     onClick={() => onUseInput(file)}
                   >

@@ -206,7 +206,10 @@ impl Attachment {
     /// the file out: the runtime reads it again and reports again, and a
     /// blocked turn costs nothing.
     pub fn selectable(&self) -> bool {
-        ATTACHMENT_STATUSES.contains(&self.status.as_str())
+        !matches!(
+            self.origin.as_deref(),
+            Some("video-input" | super::video_reference::ORIGIN)
+        ) && ATTACHMENT_STATUSES.contains(&self.status.as_str())
     }
 }
 
@@ -292,9 +295,219 @@ impl TaskProgress {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoSupportKind {
+    User,
+    Observation,
+    Assumption,
+    Missing,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoSupport {
+    pub kind: VideoSupportKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<usize>,
+}
+
+/// A rationale for the creative choices, separate from verified product
+/// facts, production settings and the user's authorization to spend.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoCreativeBrief {
+    pub audience: String,
+    pub change: String,
+    pub claim: String,
+    pub mechanism: String,
+    pub support: Vec<VideoSupport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tradeoff: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoConcept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<String>,
+    pub title: String,
+    pub premise: String,
+    pub element: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoDirection {
+    pub concepts: [VideoConcept; 3],
+    pub recommended: usize,
+    pub reason: String,
+}
+
+/// State for a single clarification. The question itself stays in the chat.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFactRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director_version: Option<super::store::director_update::Pin>,
+    pub apex: String,
+    pub duration: Option<u32>,
+    pub alternatives: bool,
+    pub input_ids: Vec<String>,
+    #[serde(default)]
+    pub choices: super::media_tools::VideoDefaults,
+    #[serde(default)]
+    pub defaults: Option<super::media_tools::VideoDefaults>,
+}
+
+/// This cursor belongs to the host. Each chapter has its own production
+/// approvals, receipts, edits and deliverables.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoChapter {
+    pub series_id: String,
+    pub number: u32,
+    pub count: u32,
+    pub offset_seconds: u32,
+    pub seconds: u32,
+    pub total_seconds: u32,
+}
+
+/// Both tracks use chapter-relative milliseconds. Membership in a shot is
+/// derived by interval intersection so that a beat may span a cut.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoScript {
+    pub beats: Vec<VideoBeat>,
+    pub rows: Vec<VideoScriptRow>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoBeat {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub purpose: String,
+    pub change: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoScriptRow {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub visual: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voiceover: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<bool>,
+}
+
+/// A text storyboard belongs to the reply that produced it. Neither this
+/// snapshot nor any of its shot IDs is a generation authorization.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_direction: Option<super::video_project::visual::VisualDirection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_history: Vec<super::video_revision::Edit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creative_review: Option<super::video_project::review::Report>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawal_log: Vec<super::video_revision::withdrawal::Trace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_impact: Option<super::video_revision::impact::Impact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<super::video_platforms::Variant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<VideoScript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creative_brief: Option<VideoCreativeBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<VideoChapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<super::video_budget::product::Facts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director_version: Option<super::store::director_update::Pin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_study: Vec<super::video_reference::Segment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<super::video_cut::Timeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<VideoDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production: Option<super::video_budget::Budget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<super::media_tools::VideoDefaults>,
+    pub title: String,
+    pub shots: Vec<VideoShot>,
+}
+
+/// A director suggestion. Only a separate budget action can authorize local motion.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProductionHint {
+    Still,
+    Ambient,
+    Push,
+    Pull,
+    Cloud,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoShot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_hint: Option<ProductionHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generate_audio: Option<bool>,
+    #[serde(default)]
+    pub id: String,
+    pub duration: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selling_point: Option<String>,
+    pub composition: String,
+    pub camera: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    /// Only a completed script in this region can be a conversion source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_draft_apex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_fact_request: Option<VideoFactRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_project: Option<VideoProject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_progress: Option<TaskProgress>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -477,6 +690,45 @@ pub struct Detail {
     pub usage: Value,
 }
 
+impl Detail {
+    /// Conversation text remains readable in the trash and across regions.
+    /// Project payloads require a live session and a known matching origin.
+    pub(super) fn scope_video_projects(&mut self, apex: &str) {
+        for message in &mut self.messages {
+            if let Some(pin) = message
+                .video_project
+                .as_mut()
+                .and_then(|plan| plan.director_version.as_mut())
+            {
+                pin.hide_proof();
+            }
+            if let Some(pin) = message
+                .video_fact_request
+                .as_mut()
+                .and_then(|fact| fact.director_version.as_mut())
+            {
+                pin.hide_proof();
+            }
+            if self.session.deleted_at.is_some()
+                || message
+                    .video_project
+                    .as_ref()
+                    .is_some_and(|project| project.apex.as_deref() != Some(apex))
+            {
+                message.video_project = None;
+            }
+            if self.session.deleted_at.is_some()
+                || message
+                    .video_fact_request
+                    .as_ref()
+                    .is_some_and(|request| request.apex != apex)
+            {
+                message.video_fact_request = None;
+            }
+        }
+    }
+}
+
 /// The most characters the custom instructions may have.
 pub const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 
@@ -645,6 +897,8 @@ pub struct ExportMarkdownRequest {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
+    #[serde(default)]
+    pub video_reference: Option<super::video_reference::Request>,
     #[serde(default)]
     pub file_references: Vec<FileReference>,
     #[serde(default)]

@@ -113,6 +113,16 @@ use std::{
     time::Duration,
 };
 
+pub(super) fn pollable_video(media: &MediaRecord, apex: &str) -> bool {
+    media.kind == "video"
+        && media.apex.as_deref() == Some(apex)
+        && media.job_id.is_some()
+        && matches!(
+            media.status.as_str(),
+            "queued" | "in_progress" | "downloading" | "paused"
+        )
+}
+
 struct PollRegistration {
     set: Arc<Mutex<HashSet<String>>>,
     key: String,
@@ -326,13 +336,138 @@ impl AssistantHost {
         })
     }
 
+    /// Submit a single already-admitted shot. Both entry points persist a
+    /// submitting record before reaching this boundary. The caller owns its
+    /// approval and publication; only a refused key may cause a second POST.
+    pub(super) async fn submit_video_shot(
+        &self,
+        run: &Arc<RunControl>,
+        media: &mut MediaRecord,
+        prompt: &str,
+        params: &VideoRequest,
+        frames: &[(&str, String)],
+        references: &[(&str, String)],
+    ) -> Result<String, Failure> {
+        let client =
+            crate::proxy::http_client::assistant_media_client().map_err(Failure::unsent)?;
+        let gateway = self
+            .env
+            .gateway_base(&run.identity.apex)
+            .map_err(Failure::unsent)?;
+        let mut key = run.ofox_key().map_err(Failure::unsent)?;
+        let mut refreshed = false;
+        loop {
+            if let Some(call) = media
+                .tool_call_id
+                .as_deref()
+                .filter(|c| c.starts_with("shot-") || c.starts_with("retake-"))
+            {
+                // Admission, image encoding and a key refresh can all yield
+                // after a user stops the saved project. Check every POST.
+                let record = self.load(run).await.map_err(Failure::unsent)?;
+                let index = super::video_budget::project_index(
+                    &record,
+                    &run.message_id,
+                    &run.identity.apex,
+                )
+                .map_err(Failure::unsent)?;
+                let allowed = if let Some(version) = call.strip_prefix("retake-") {
+                    record.messages[index]
+                        .video_project
+                        .as_ref()
+                        .is_some_and(|p| {
+                            let Some(q) = p
+                                .production
+                                .as_ref()
+                                .filter(|q| q.version == version && q.input_ids == p.input_ids)
+                            else {
+                                return false;
+                            };
+                            let Some(r) = q.retakes.last().filter(|r| {
+                                r.call_id == call && !r.stopped && r.status == "submitting"
+                            }) else {
+                                return false;
+                            };
+                            p.timeline
+                                .as_ref()
+                                .filter(|t| t.version == r.offer.timeline_version)
+                                .and_then(|t| t.clips.get(r.offer.number.checked_sub(1)?))
+                                .is_some_and(|c| {
+                                    c.shot_id == r.offer.shot_id
+                                        && c.source_id.as_ref() == Some(&r.offer.source_id)
+                                })
+                        })
+                } else {
+                    record.messages[index]
+                        .video_project
+                        .as_ref()
+                        .and_then(|p| p.production.as_ref())
+                        .and_then(|q| q.filming.as_ref())
+                        .filter(|f| f.state == "submitting")
+                        .and_then(|f| f.jobs.last())
+                        .is_some_and(|j| j.call_id == call && j.status == "submitting")
+                };
+                if !allowed {
+                    return Err(Failure::unsent("assistant_video_project_halted".into()));
+                }
+            }
+            self.validate_run(run).map_err(Failure::unsent)?;
+            let result = video_http::create(
+                &client,
+                &gateway,
+                &key,
+                &media.model,
+                prompt,
+                params,
+                frames,
+                references,
+            )
+            .await;
+            let (receipt, usage) = match &result {
+                Ok(r) => (Some(&r.receipt), r.value.get("usage")),
+                Err(e) => (e.receipt.as_ref(), None),
+            };
+            if media.tool_call_id.is_some() {
+                super::provenance::record_attempt(media, receipt, usage);
+            } else {
+                self.record_media_attempt(run, receipt, usage).await?;
+            }
+            match result {
+                Ok(response) => return Ok(video::job_id(&response)?),
+                Err(error)
+                    if !refreshed
+                        && error.unbilled
+                        && error.code == "assistant_key_rejected"
+                        && !media.tool_call_id.as_deref().is_some_and(|id| {
+                            id.starts_with("shot-once-") || id.starts_with("retake-")
+                        }) =>
+                {
+                    key = self
+                        .key_for_retry(run, &json!({"apiKey":key}))
+                        .await
+                        .map_err(Failure::unsent)?;
+                    self.remember_key(&key);
+                    refreshed = true;
+                }
+                Err(error) => {
+                    return Err(Failure {
+                        code: error.code,
+                        unbilled: error.unbilled,
+                        detail: error.detail,
+                        native: None,
+                    })
+                }
+            }
+        }
+    }
+
     async fn submit_video(
         self: &Arc<Self>,
         run: &Arc<RunControl>,
         generation: u64,
         native_file: PathBuf,
         prompt: &str,
-        media: MediaRecord,
+        mut media: MediaRecord,
         frames: Vec<(&str, String)>,
     ) -> Result<(), Failure> {
         let _history = self
@@ -357,62 +492,11 @@ impl AssistantHost {
         })
         .await
         .map_err(Failure::unsent)?;
-        let client = crate::proxy::http_client::assistant_media_client()?;
-        let gateway = self.env.gateway_base(&run.identity.apex)?;
         let params: VideoRequest =
             serde_json::from_value(media.params.clone()).map_err(|_| media::INVALID)?;
-        let key = run.ofox_key()?;
-        self.validate_run(run).map_err(Failure::unsent)?;
-        let mut result = video_http::create(
-            &client,
-            &gateway,
-            &key,
-            &media.model,
-            prompt,
-            &params,
-            &frames,
-            &[],
-        )
-        .await;
-        let (receipt, usage) = match &result {
-            Ok(r) => (Some(&r.receipt), r.value.get("usage")),
-            Err(e) => (e.receipt.as_ref(), None),
-        };
-        self.record_media_attempt(run, receipt, usage).await?;
-        if result
-            .as_ref()
-            .is_err_and(|error| error.code == "assistant_key_rejected")
-        {
-            let key = self
-                .key_for_retry(run, &json!({"apiKey":key}))
-                .await
-                .map_err(Failure::unsent)?;
-            self.remember_key(&key);
-            self.validate_run(run).map_err(Failure::unsent)?;
-            result = video_http::create(
-                &client,
-                &gateway,
-                &key,
-                &media.model,
-                prompt,
-                &params,
-                &frames,
-                &[],
-            )
-            .await;
-            let (receipt, usage) = match &result {
-                Ok(r) => (Some(&r.receipt), r.value.get("usage")),
-                Err(e) => (e.receipt.as_ref(), None),
-            };
-            self.record_media_attempt(run, receipt, usage).await?;
-        }
-        let response = result.map_err(|error| Failure {
-            code: error.code,
-            unbilled: error.unbilled,
-            detail: error.detail,
-            native: None,
-        })?;
-        let job = video::job_id(&response)?;
+        let job = self
+            .submit_video_shot(run, &mut media, prompt, &params, &frames, &[])
+            .await?;
         // Preserve the known id even if the account was revoked while awaiting
         // the response. This writes only to the originating account's record.
         let detail = blocking({
@@ -537,6 +621,8 @@ impl AssistantHost {
                             record,
                             entries.as_array().ok_or(super::host::PROTOCOL)?,
                         );
+                    } else if let Some(usage) = message.usage.as_mut() {
+                        super::projection::add_generation_usage(usage, &message.generations);
                     }
                     return Ok(());
                 }
@@ -602,7 +688,8 @@ impl AssistantHost {
         let Ok(store) = self.store(&identity.owner) else {
             return;
         };
-        let apex = identity.apex.clone();
+        let current = identity.clone();
+        let host = self.clone();
         let jobs = blocking(move || {
             let mut sessions = store.list(false, "")?.sessions;
             sessions.extend(store.list(true, "")?.sessions);
@@ -610,21 +697,50 @@ impl AssistantHost {
             for session in sessions {
                 let record = store.load_record(&session.id)?;
                 for message in record.messages {
-                    for media in message.all_media() {
-                        if media.kind == "video"
-                            && media.apex.as_deref() == Some(&apex)
-                            && media.job_id.is_some()
-                            && matches!(
-                                media.status.as_str(),
-                                "queued" | "in_progress" | "downloading" | "paused"
-                            )
+                    for media in message
+                        .all_media()
+                        .filter(|m| pollable_video(m, &current.apex))
+                    {
+                        if let Some(call) = media
+                            .tool_call_id
+                            .as_deref()
+                            .filter(|call| call.starts_with("shot-") || call.starts_with("retake-"))
                         {
-                            jobs.push((
-                                session.id.clone(),
-                                message.id.clone(),
-                                media.tool_call_id.clone(),
-                            ));
+                            // Only orphaned polls need a checkpoint. Never pause
+                            // a foreground submission or an existing live poll.
+                            let key = poll_key(
+                                &current,
+                                &session.id,
+                                &message.id,
+                                Some(call),
+                                generation,
+                            );
+                            if record.session.active_run.is_some()
+                                || host.video_polling.lock().map_err(|_| STATE)?.contains(&key)
+                            {
+                                continue;
+                            }
+                            match host.hold_recovered_poll(
+                                &store,
+                                &session.id,
+                                &message,
+                                call,
+                                &current,
+                                generation,
+                            ) {
+                                Ok(true) => {}
+                                Ok(false) => continue,
+                                Err(_) => {
+                                    log::warn!("[Assistant] could not recover video checkpoint");
+                                    continue;
+                                }
+                            }
                         }
+                        jobs.push((
+                            session.id.clone(),
+                            message.id.clone(),
+                            media.tool_call_id.clone(),
+                        ));
                     }
                 }
             }
@@ -664,9 +780,26 @@ impl AssistantHost {
         let host = self.clone();
         self.track(format!("video-poll:{key}"), async move {
             let _registration = registration;
-            let _ = host
-                .poll_video(identity, generation, sid, mid, artifact)
+            let outcome = host
+                .poll_video(
+                    identity.clone(),
+                    generation,
+                    sid.clone(),
+                    mid.clone(),
+                    artifact.clone(),
+                )
                 .await;
+            if outcome.is_ok() {
+                if let Some(call) = artifact.as_ref().filter(|s| s.starts_with("retake-")) {
+                    let _ =
+                        Box::pin(host.finish_retake(identity, generation, sid, mid, call.clone()))
+                            .await;
+                } else if let Some(call) = artifact.filter(|s| s.starts_with("shot-")) {
+                    let _ = host
+                        .finish_project_shot(identity, generation, sid, mid, call)
+                        .await;
+                }
+            }
         });
     }
     async fn poll_video(
@@ -763,13 +896,22 @@ impl AssistantHost {
                             continue;
                         }
                     };
-                    self.record_video_usage(&control, job, &value["usage"])
-                        .await?;
-                    let cost = value["usage"]["video_cost"]
-                        .as_str()
-                        .and_then(|n| n.parse::<Decimal>().ok())
-                        .filter(|n| *n >= Decimal::ZERO)
-                        .map(|n| n.normalize().to_string());
+                    // Progress responses can include a placeholder zero. Only
+                    // the final status can establish the cost of a shot.
+                    let cost = if matches!(status, "queued" | "in_progress") {
+                        None
+                    } else {
+                        self.record_video_usage(&control, job, &value["usage"])
+                            .await?;
+                        let field = &value["usage"]["video_cost"];
+                        field
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| field.as_number().map(|n| n.to_string()))
+                            .and_then(|n| n.parse::<Decimal>().ok())
+                            .filter(|n| *n >= Decimal::ZERO)
+                            .map(|n| n.normalize().to_string())
+                    };
                     self.write_video_state(&control, Some(job), status, cost.clone(), None)
                         .await?;
                     self.emit_video_state(&control, generation).await?;
@@ -780,18 +922,29 @@ impl AssistantHost {
                         })
                         .await?;
                         self.ensure_current(&identity, generation).await?;
-                        let downloaded = video_http::download(
-                            self.store(&identity.owner)?,
-                            &client,
-                            &value,
-                            proxy,
-                            &control.secrets(),
-                        )
-                        .await;
+                        let downloaded = match video_http::download_url(&value) {
+                            Ok(url) => {
+                                self.env
+                                    .download_video(
+                                        self.store(&identity.owner)?,
+                                        &client,
+                                        &url,
+                                        proxy,
+                                        &control.secrets(),
+                                    )
+                                    .await
+                            }
+                            Err(error) => Err(error),
+                        };
                         self.ensure_current(&identity, generation).await?;
                         let result = match downloaded {
                             Ok(mut file) => {
                                 let mut media = media.clone();
+                                if artifact.as_deref().is_some_and(|a| {
+                                    a.starts_with("shot-") || a.starts_with("retake-")
+                                }) {
+                                    media.cost = cost.clone();
+                                }
                                 super::provenance::video_facts(&mut media, &value["usage"], cost);
                                 if let Some(usage) = &mut media.response_usage {
                                     super::host::scrub_secrets_in(usage, &self.known_keys());
@@ -809,7 +962,7 @@ impl AssistantHost {
                                             &sid,
                                             &mid,
                                             artifact.as_deref(),
-                                            file.as_file_mut(),
+                                            file.as_mut().as_mut(),
                                             media,
                                             |record| {
                                                 host.admit(generation)?;
@@ -1097,4 +1250,121 @@ fn poll_key(
         identity.apex,
         artifact.unwrap_or("")
     )
+}
+
+#[cfg(test)]
+mod resumed_production {
+    use super::*;
+    use crate::services::assistant::{
+        catalog,
+        host::{Admit, BoxFuture, Environment},
+        types::Event,
+    };
+    struct Offline(PathBuf, Identity);
+    impl Environment for Offline {
+        fn identity(&self) -> BoxFuture<'_, Result<Identity, String>> {
+            Box::pin(async { Ok(self.1.clone()) })
+        }
+        fn api_key<'a>(
+            &'a self,
+            _: &'a Identity,
+            _: Option<&'a str>,
+            _: &'a Admit<'a>,
+        ) -> BoxFuture<'a, Result<String, String>> {
+            panic!("no key for offline recovery")
+        }
+        fn key_ready<'a>(&'a self, _: &'a Identity) -> BoxFuture<'a, bool> {
+            panic!("no keys")
+        }
+        fn models<'a>(
+            &'a self,
+            _: &'a str,
+            _: catalog::Source,
+        ) -> BoxFuture<'a, Result<Vec<Model>, String>> {
+            panic!("no model access")
+        }
+        fn gateway_base(&self, _: &str) -> Result<String, String> {
+            Err("offline".into())
+        }
+        fn config_dir(&self) -> PathBuf {
+            self.0.clone()
+        }
+        fn runtime_dir(&self) -> Result<PathBuf, String> {
+            Err("offline".into())
+        }
+        fn emit(&self, _: Event) {}
+    }
+
+    #[tokio::test]
+    async fn video_mixed_production_auth_resume_pauses_only_matching_apex_before_polling() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = "a".repeat(64);
+        for apex in ["ofox.ai", "ofox.io"] {
+            let host = AssistantHost::new(Arc::new(Offline(
+                temp.path().into(),
+                Identity {
+                    owner: owner.clone(),
+                    apex: apex.into(),
+                },
+            )));
+            let store = host.store(&owner).unwrap();
+            let sid = store.create("test", false).unwrap().session.id;
+            let live = id();
+            let key = poll_key(
+                &host.identity().await.unwrap(),
+                &sid,
+                &live,
+                Some("shot-a"),
+                host.generation(),
+            );
+            host.video_polling.lock().unwrap().insert(key);
+            store
+                .mutate(&sid, |record| {
+                    for (origin, mid) in [("ofox.ai", id()), ("ofox.io", id()), (apex, live.clone())] {
+                        let media = MediaRecord {
+                            kind: "video".into(),
+                            status: "queued".into(),
+                            apex: Some(origin.into()),
+                            job_id: Some("saved".into()),
+                            tool_call_id: Some("shot-a".into()),
+                            ..Default::default()
+                        };
+                        let project = json!({
+                            "title":"Test","apex":origin,
+                            "shots":[{"id":"a","duration":5,"camera":"hold","composition":"front"}],
+                            "production":{
+                                "version":id(),"quotedAt":0,"inputIds":[],"videoUsd":"0.1","firstUsd":"0.1",
+                                "reserveUsd":"0.02","limitUsd":"0.12","customLimit":false,"belowEstimate":false,
+                                "complete":true,"rows":[{"shotId":"a","options":[]}],
+                                "filming":{"state":"queued","jobs":[
+                                    {"shotId":"a","callId":"shot-a","status":"queued","heldUsd":"0.1"}
+                                ]}
+                            }
+                        });
+                        let message = serde_json::from_value(json!({
+                            "id":mid,"role":"assistant","content":"","createdAt":1,"status":"completed",
+                            "generations":[media],"videoProject":project
+                        })).unwrap();
+                        record.messages.push(message);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            host.resume_video_jobs().await;
+            let record = store.load_record(&sid).unwrap();
+            for message in record.messages {
+                let p = message.video_project.unwrap();
+                let film = p.production.unwrap().filming.unwrap();
+                assert_eq!(
+                    film.state,
+                    if p.apex.as_deref() == Some(apex) && message.id != live {
+                        "paused"
+                    } else {
+                        "queued"
+                    }
+                );
+                assert_eq!(film.jobs[0].status, "queued");
+            }
+        }
+    }
 }

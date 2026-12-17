@@ -66,17 +66,88 @@ fn open_file(
     store: &AssistantStore,
     sid: &str,
     aid: &str,
+    apex: Option<&str>,
 ) -> Result<(Attachment, std::fs::File, u64), String> {
     validate_id(sid)?;
     validate_id(aid)?;
     let record = store.load_record(sid)?;
+    let reviewed_by = |mid: Option<&str>| {
+        record.session.deleted_at.is_none()
+            && apex.is_some()
+            && record
+                .messages
+                .iter()
+                .filter(|m| {
+                    !m.superseded
+                        && m.status == "completed"
+                        && m.role == "assistant"
+                        && mid.is_none_or(|id| m.id == id)
+                })
+                .filter_map(|m| {
+                    m.video_project
+                        .as_ref()
+                        .filter(|p| p.apex.as_deref() == apex)?
+                        .production
+                        .as_ref()?
+                        .review
+                        .as_ref()
+                })
+                .any(|r| {
+                    r.frames.iter().any(|frame| {
+                        frame.attachment_id == aid || frame.end_id.as_deref() == Some(aid)
+                    })
+                })
+    };
+    // A locally rendered Blender preview is private to one storyboard. Raw
+    // imports remain inaccessible, even if a user picks a file named previs.mp4.
+    let is_preview = |f: &Attachment| {
+        f.origin.as_deref() == Some("video-input")
+            && record.session.deleted_at.is_none()
+            && apex.is_some()
+            && record.messages.iter().any(|m| {
+                !m.superseded
+                    && m.status == "completed"
+                    && m.role == "assistant"
+                    && f.source_message_id.as_deref() == Some(&m.id)
+                    && m.attachments.iter().any(|a| a.id == aid)
+                    && m.video_project.as_ref().is_some_and(|p| {
+                        p.apex.as_deref() == apex
+                            && super::video_cut::blender::Preview::read(f, p).is_some()
+                    })
+            })
+    };
     let file = record
         .attachments
         .into_iter()
         .find(|f| {
             f.id == aid
-                && (f.origin.as_deref() == Some("generated")
-                    || (is_document(&f.mime_type) && f.selectable())
+                && ((f.origin.as_deref() == Some("generated")
+                    && !record.messages.iter().any(|m| {
+                        f.source_message_id.as_ref() == Some(&m.id)
+                            && m.video_project
+                                .as_ref()
+                                .is_some_and(|p| p.apex.as_deref() != apex)
+                    }))
+                    || is_preview(f)
+                    || ((match f.origin.as_deref() {
+                        Some("video-input") => {
+                            f.status == "ready"
+                                && f.details
+                                    .as_ref()
+                                    .is_none_or(|d| d.get("videoLayer").is_none())
+                                && f.source_message_id
+                                    .as_deref()
+                                    .is_some_and(|mid| reviewed_by(Some(mid)))
+                        }
+                        None => f.selectable() && reviewed_by(None),
+                        _ => false,
+                    }) && matches!(
+                        f.mime_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/webp"
+                    ))
+                    || (f.origin.as_deref() != Some("generated")
+                        && is_document(&f.mime_type)
+                        && f.selectable())
                     || (f.origin.as_deref() == Some("audio-input")
                         && matches!(f.mime_type.as_str(), "audio/wav" | "audio/mpeg")
                         && record.operations.iter().any(|op| {
@@ -92,6 +163,7 @@ fn open_file(
                         | "image/jpeg"
                         | "image/webp"
                         | "image/gif"
+                        | "image/svg+xml"
                         | "video/mp4"
                         | "audio/wav"
                         | "audio/mpeg"
@@ -132,13 +204,67 @@ fn open_file(
     } else if file.mime_type.starts_with("audio/") {
         super::speech::MAX_OUTPUT_BYTES as u64
     } else {
-        30 * 1024 * 1024
+        super::media::MAX_IMAGE_BYTES as u64
     };
     if !meta.is_file() || meta.len() == 0 || meta.len() > cap || meta.len() != file.size_bytes {
         return Err(fail());
     }
     Ok((file, handle, meta.len()))
 }
+/// A product reference can be inspected before preview approval. Its URL
+/// expires with this quote. It grants no general file or save access.
+fn product_photo(
+    store: &AssistantStore,
+    parts: &[&str],
+    apex: &str,
+    method: &Method,
+) -> Result<Response<Vec<u8>>, String> {
+    let (sid, aid, mid, version) = (parts[0], parts[1], parts[3], parts[4]);
+    for value in [sid, aid, mid, version] {
+        validate_id(value)?;
+    }
+    let record = store.load_record(sid)?;
+    let index = super::video_budget::project_index(&record, mid, apex)?;
+    let project = record.messages[index]
+        .video_project
+        .as_ref()
+        .ok_or(OPEN_FAILED)?;
+    let budget = project
+        .production
+        .as_ref()
+        .filter(|p| p.version == version && p.input_ids == project.input_ids)
+        .ok_or(OPEN_FAILED)?;
+    let file = if project.input_ids.iter().any(|id| id == aid)
+        && budget.product.as_ref().is_some_and(|p| p.contains(aid))
+    {
+        record
+            .attachments
+            .iter()
+            .find(|f| f.id == aid && f.selectable() && f.origin.as_deref() != Some("video-input"))
+            .ok_or(OPEN_FAILED)?
+    } else if super::video_budget::frame::can_bind(budget) {
+        super::video_budget::frame::imported(&record, mid, aid)?
+    } else {
+        return Err(OPEN_FAILED.into());
+    };
+    let image = super::media_host::read_frame(store.attachment_root(sid)?, file)?;
+    if image.mime != file.mime_type || image.bytes.len() as u64 != file.size_bytes {
+        return Err(OPEN_FAILED.into());
+    }
+    Response::builder()
+        .status(200)
+        .header("Cache-Control", "no-store")
+        .header("Content-Type", image.mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Length", image.bytes.len())
+        .body(if method == Method::HEAD {
+            vec![]
+        } else {
+            image.bytes
+        })
+        .map_err(|_| OPEN_FAILED.into())
+}
+
 fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
     let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
     if start.is_empty() {
@@ -153,10 +279,20 @@ fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
     };
     (start < len && start <= end).then_some((start, end))
 }
+#[cfg(test)]
 fn serve(
     store: &AssistantStore,
     owner: &str,
     generation: u64,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    serve_at(store, owner, generation, "ofox.ai", request)
+}
+fn serve_at(
+    store: &AssistantStore,
+    owner: &str,
+    generation: u64,
+    apex: &str,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     if request.method() != Method::GET && request.method() != Method::HEAD {
@@ -192,16 +328,23 @@ fn serve(
     if parts.len() == 4 && parts[2] == "preview" {
         return document_preview(store, parts[0], parts[1], parts[3], request.method());
     }
+    if parts.len() == 5 && parts[2] == "product" {
+        return product_photo(store, &parts, apex, request.method()).unwrap_or_else(|_| empty(404));
+    }
     if parts.len() != 2 {
         return empty(400);
     }
-    let Ok((file, mut handle, len)) = open_file(store, parts[0], parts[1]) else {
+    let Ok((file, mut handle, len)) = open_file(store, parts[0], parts[1], Some(apex)) else {
         return empty(404);
     };
     // The renderer shows a document as a card and saves it; it never loads
     // one here. Served, a model-written HTML file would run in this origin.
     if is_document(&file.mime_type) {
         return empty(404);
+    }
+    let svg = file.mime_type == "image/svg+xml";
+    if svg && request.headers().contains_key("range") {
+        return empty(416);
     }
     let range = request.headers().get("range");
     let (start, end, status) = if let Some(header) = range {
@@ -226,6 +369,9 @@ fn serve(
     {
         return empty(404);
     }
+    if svg && request.method() != Method::HEAD && super::media::image_type(&bytes) != Some("svg") {
+        return empty(404);
+    }
     let mut response = Response::builder()
         .status(status)
         .header("Content-Type", file.mime_type)
@@ -233,6 +379,12 @@ fn serve(
         .header("Accept-Ranges", "bytes")
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff");
+    if svg {
+        response = response.header(
+            "Content-Security-Policy",
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+        );
+    }
     if status == 206 {
         response = response.header("Content-Range", format!("bytes {start}-{end}/{len}"));
     }
@@ -254,7 +406,7 @@ fn document_preview(
     else {
         return empty(404);
     };
-    let Ok((file, _, _)) = open_file(store, sid, aid) else {
+    let Ok((file, _, _)) = open_file(store, sid, aid, None) else {
         return empty(404);
     };
     if !preview::pages(&file).contains(&page)
@@ -298,7 +450,9 @@ impl AssistantHost {
             return empty(404);
         };
         let owner = identity.owner.clone();
-        let result = blocking(move || Ok(serve(&store, &owner, generation, &request))).await;
+        let apex = identity.apex.clone();
+        let result =
+            blocking(move || Ok(serve_at(&store, &owner, generation, &apex, &request))).await;
         if self.ensure_current(&identity, generation).await.is_err() {
             return empty(403);
         }
@@ -322,7 +476,8 @@ impl AssistantHost {
             let store = self.store(&identity.owner)?;
             let sid = authority.session_id.clone();
             let aid = request.attachment_id.clone();
-            move || open_file(&store, &sid, &aid).map(|(file, _, _)| file.name)
+            let apex = identity.apex.clone();
+            move || open_file(&store, &sid, &aid, Some(&apex)).map(|(file, _, _)| file.name)
         })
         .await?;
         self.ensure_current(&identity, generation).await?;
@@ -333,12 +488,20 @@ impl AssistantHost {
         let host = self.clone();
         blocking(move || {
             let store = host.store(&identity.owner)?;
-            let (_, file, len) = open_file(&store, &authority.session_id, &request.attachment_id)?;
+            let (attachment, file, len) = open_file(
+                &store,
+                &authority.session_id,
+                &request.attachment_id,
+                Some(&identity.apex),
+            )?;
             let mut bytes = vec![];
             file.take(len + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|_| "assistant_attachment_read_failed")?;
-            if bytes.len() as u64 != len {
+            if bytes.len() as u64 != len
+                || (attachment.mime_type == "image/svg+xml"
+                    && super::media::image_type(&bytes) != Some("svg"))
+            {
                 return Err("assistant_attachment_read_failed".into());
             }
             let target = super::transfers::destination(&path, &host.env.config_dir())?;
@@ -415,6 +578,30 @@ mod tests {
             .body(vec![])
             .unwrap()
     }
+    #[test]
+    fn generated_svg_previews_are_sandboxed_and_restored_bytes_revalidated() {
+        let (_root, store, owner, sid, aid) = fixture();
+        for (svg, expected) in [("<svg><path/></svg>", 200), ("<svg onload='run()'/>", 404)] {
+            store
+                .mutate(&sid, |r| {
+                    r.attachments[0].mime_type = "image/svg+xml".into();
+                    r.attachments[0].size_bytes = svg.len() as u64;
+                    Ok(())
+                })
+                .unwrap();
+            std::fs::write(store.attachment_dir(&sid).unwrap().join(&aid), svg).unwrap();
+            let response = serve(&store, &owner, 7, &request(&owner, &sid, &aid));
+            assert_eq!(response.status(), expected);
+            if expected == 200 {
+                assert_eq!(response.headers()["Content-Type"], "image/svg+xml");
+                assert!(response.headers()["Content-Security-Policy"]
+                    .to_str()
+                    .unwrap()
+                    .contains("sandbox"));
+            }
+        }
+    }
+
     #[test]
     fn document_preview_is_scoped_and_serves_only_recorded_raster_pages() {
         let (_root, store, owner, sid, aid) = fixture();
@@ -906,7 +1093,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            assert!(open_file(&store, &sid, &aid).is_ok(), "{mime}");
+            assert!(open_file(&store, &sid, &aid, None).is_ok(), "{mime}");
             store
                 .mutate(&sid, |r| {
                     r.attachments[0].origin = Some("user".into());
@@ -914,7 +1101,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(
-                open_file(&store, &sid, &aid).is_ok(),
+                open_file(&store, &sid, &aid, None).is_ok(),
                 "Owned input {mime} can be saved via the dialog"
             );
             store
@@ -924,7 +1111,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(
-                open_file(&store, &sid, &aid).is_err(),
+                open_file(&store, &sid, &aid, None).is_err(),
                 "Missing input {mime} cannot be opened"
             );
         }
@@ -936,7 +1123,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            open_file(&store, &sid, &aid).err().as_deref(),
+            open_file(&store, &sid, &aid, None).err().as_deref(),
             Some("assistant_attachment_not_found")
         );
     }
@@ -950,7 +1137,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            assert!(open_file(&store, &sid, &aid).is_ok(), "{mime}");
+            assert!(open_file(&store, &sid, &aid, None).is_ok(), "{mime}");
             let response = serve(&store, &owner, 7, &request(&owner, &sid, &aid));
             assert_eq!(response.status(), 404, "{mime}");
             assert!(response.body().is_empty(), "{mime}");
@@ -970,7 +1157,11 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            assert_eq!(open_file(&store, &sid, &aid).is_ok(), readable, "{size}");
+            assert_eq!(
+                open_file(&store, &sid, &aid, None).is_ok(),
+                readable,
+                "{size}"
+            );
         }
     }
 

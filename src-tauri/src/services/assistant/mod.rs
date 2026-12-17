@@ -36,8 +36,14 @@ pub mod tools;
 mod transfers;
 pub mod types;
 pub mod video;
+pub mod video_budget;
+pub mod video_cut;
 mod video_host;
 mod video_http;
+pub mod video_platforms;
+mod video_project;
+pub mod video_reference;
+pub mod video_revision;
 mod web;
 
 pub use host::AssistantHost;

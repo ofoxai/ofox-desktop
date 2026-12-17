@@ -220,6 +220,61 @@ async fn download_keeps_original_tls_name_and_http_host_with_private_bounded_out
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn image_download_failure_is_not_a_retryable_video() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AssistantStore::for_owner(root.path(), &"ab".repeat(32)).unwrap();
+    let code = get_image(
+        store,
+        "http://127.0.0.1/private",
+        None,
+        &reqwest::Client::new(),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, super::super::media::UNKNOWN);
+}
+
+#[tokio::test]
+async fn image_download_allows_only_bounded_raster_bytes() {
+    for (body, expected) in [
+        (b"\x89PNG\r\n\x1a\nfixture".as_slice(), true),
+        (b"<svg><path/></svg>", false),
+        (&[0u8; 65], false),
+    ] {
+        let (tls, acceptor) = fixture_tls();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = acceptor.accept(tcp).await.unwrap();
+            let request = String::from_utf8(headers(&mut io).await)
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(!request.contains("authorization:") && !request.contains("cookie:"));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            io.write_all(head.as_bytes()).await.unwrap();
+            io.write_all(body).await.unwrap();
+            io.shutdown().await.unwrap();
+        });
+        let url = Url::parse("https://example.com/image").unwrap();
+        let response = request_on(&url, Box::new(TcpStream::connect(addr).await.unwrap()), tls)
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let store = AssistantStore::for_owner(root.path(), &"ab".repeat(32)).unwrap();
+        assert_eq!(
+            collect_media(store, response, 64, true).await.is_ok(),
+            expected
+        );
+        server.await.unwrap();
+    }
+}
+
 #[test]
 fn download_signed_url_never_forwards_a_known_gateway_key_in_raw_or_encoded_form() {
     let key = "synthetic-gateway-key".to_owned();

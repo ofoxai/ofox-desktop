@@ -27,17 +27,15 @@ import type {
 } from "@/lib/api/assistant";
 
 const mocks = vi.hoisted(() => ({
-  listSkills: vi
-    .fn()
-    .mockResolvedValue([
-      {
-        name: "manual",
-        description: "Selected instructions",
-        mode: "manual",
-        reviewed: false,
-        origin: "unreviewed",
-      },
-    ]),
+  listSkills: vi.fn().mockResolvedValue([
+    {
+      name: "manual",
+      description: "Selected instructions",
+      mode: "manual",
+      reviewed: false,
+      origin: "unreviewed",
+    },
+  ]),
   bootstrap: vi.fn(),
   listSessions: vi.fn(),
   getSession: vi.fn(),
@@ -307,13 +305,16 @@ describe("ordinary chat queue", () => {
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
-  it("queues an interruption rejected by a local task as a separate turn", async () => {
-    mocks.steer.mockRejectedValueOnce("assistant_local_task_in_progress");
+  it.each([
+    ["assistant_local_task_in_progress", "A different question"],
+    ["assistant_video_project_separate_turn", "Create a product ad"],
+  ])("queues a separate turn after %s", async (reason, text) => {
+    mocks.steer.mockRejectedValueOnce(reason);
     await openConversation();
-    fireEvent.change(composer(), { target: { value: "A different question" } });
+    fireEvent.change(composer(), { target: { value: text } });
     await userEvent.click(screen.getByRole("button", { name: "Interrupt" }));
     const queued = await screen.findByRole("region", { name: "Message queue" });
-    expect(within(queued).getByText("A different question")).toBeVisible();
+    expect(within(queued).getByText(text)).toBeVisible();
     expect(composer()).toHaveValue("");
     expect(mocks.send).not.toHaveBeenCalled();
 
@@ -321,32 +322,38 @@ describe("ordinary chat queue", () => {
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     expect(mocks.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: "A different question",
+        text,
         runId: expect.not.stringMatching(initialRun.runId),
       }),
     );
   });
 
-  it("preserves an edited draft when an old interruption cannot steer a local task", async () => {
-    const pending = deferred<null>();
-    mocks.steer.mockReturnValueOnce(pending.promise);
-    const hook = await openHook();
-    act(() => hook.result.current.setDraft("Earlier draft"));
-    let admitted: Promise<boolean>;
-    act(() => {
-      admitted = hook.result.current.steer();
-    });
-    await waitFor(() => expect(mocks.steer).toHaveBeenCalledOnce());
-    act(() => hook.result.current.setDraft("Edited draft"));
-    await act(async () => {
-      pending.reject("assistant_local_task_in_progress");
-      expect(await admitted!).toBe(false);
-    });
-    expect(hook.result.current.draft).toBe("Edited draft");
-    expect(hook.result.current.queue).toBeUndefined();
-    expect(hook.result.current.error).toBeNull();
-    expect(mocks.send).not.toHaveBeenCalled();
-  });
+  it.each([
+    "assistant_local_task_in_progress",
+    "assistant_video_project_separate_turn",
+  ])(
+    "preserves an edited draft when a previous interruption gets %s",
+    async (reason) => {
+      const pending = deferred<null>();
+      mocks.steer.mockReturnValueOnce(pending.promise);
+      const hook = await openHook();
+      act(() => hook.result.current.setDraft("Earlier draft"));
+      let admitted: Promise<boolean>;
+      act(() => {
+        admitted = hook.result.current.steer();
+      });
+      await waitFor(() => expect(mocks.steer).toHaveBeenCalledOnce());
+      act(() => hook.result.current.setDraft("Edited draft"));
+      await act(async () => {
+        pending.reject(reason);
+        expect(await admitted!).toBe(false);
+      });
+      expect(hook.result.current.draft).toBe("Edited draft");
+      expect(hook.result.current.queue).toBeUndefined();
+      expect(hook.result.current.error).toBeNull();
+      expect(mocks.send).not.toHaveBeenCalled();
+    },
+  );
 
   it("rotates streaming replies when the sidecar consumes an interruption", async () => {
     const hook = await openHook();

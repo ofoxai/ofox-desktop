@@ -161,6 +161,13 @@ pub(super) fn settle_interrupted(
         }
     }
     for message in &mut record.messages {
+        if let Some(budget) = message
+            .video_project
+            .as_mut()
+            .and_then(|p| p.production.as_mut())
+        {
+            budget.interrupt();
+        }
         if message.role == "user"
             && message.status == "queued"
             && message
@@ -445,6 +452,9 @@ pub(super) fn merge_native(
             }
         } else {
             record.messages.push(Message {
+                video_draft_apex: None,
+                video_fact_request: None,
+                video_project: None,
                 task_progress: None,
                 file_references: vec![],
                 presentation_visual_policy: None,
@@ -710,7 +720,7 @@ fn count_reply_usage(record: &mut SessionRecord, entries: &[Value]) {
 /// running, or billed by tokens) leaves only the total unknown, never marks
 /// the usage incomplete: that mark is for good, and would take the chat's
 /// cost with it at the next count.
-fn add_generation_usage(usage: &mut Value, generations: &[MediaRecord]) {
+pub(super) fn add_generation_usage(usage: &mut Value, generations: &[MediaRecord]) {
     ensure_object(usage);
     let chat = usage
         .get("chatCostUsd")
@@ -732,14 +742,20 @@ fn add_generation_usage(usage: &mut Value, generations: &[MediaRecord]) {
         }
         return;
     }
-    let lines = counted.iter().map(|m| {
-        json!({"kind":m.kind,"modelId":m.model,"apex":m.apex,"toolCallId":m.tool_call_id,
-            "status":m.status,"priceSnapshot":m.price_snapshot,"estimatedCostUsd":m.cost,
-            "billedCostUsd":null})
-    });
-    match usage.get_mut("requests").and_then(Value::as_array_mut) {
-        Some(existing) => existing.extend(lines),
-        None => usage["requests"] = json!(lines.collect::<Vec<_>>()),
+    if !usage["requests"].is_array() {
+        usage["requests"] = json!([]);
+    }
+    let lines = usage["requests"].as_array_mut().expect("initialized above");
+    for m in &counted {
+        if m.kind == "video" && m.tool_call_id.is_some() && !m.request_attempts.is_empty() {
+            lines.extend(super::provenance::submission_receipts(m));
+        } else {
+            lines.push(
+                json!({"kind":m.kind,"modelId":m.model,"apex":m.apex,"toolCallId":m.tool_call_id,
+                "status":m.status,"priceSnapshot":m.price_snapshot,"estimatedCostUsd":m.cost,
+                "billedCostUsd":null}),
+            );
+        }
     }
     let media = counted.iter().try_fold(Decimal::ZERO, |sum, m| {
         sum.checked_add(m.cost.as_deref()?.parse().ok()?)

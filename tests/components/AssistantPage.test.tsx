@@ -2078,6 +2078,109 @@ describe("attachments", () => {
     );
   }
 
+  const reference = {
+    ...photo,
+    id: "source",
+    name: "private.mp4",
+    mimeType: "video/mp4",
+  };
+  it.each([
+    ["zh", "ofox.ai", "视频模板"],
+    ["en", "ofox.io", "Video templates"],
+    ["ja", "ofox.ai", "動画テンプレート"],
+  ] as const)(
+    "keeps generation and PPT actions without video templates in the signed-in %s composer",
+    async (language, apex, templateLabel) => {
+      i18n.addResourceBundle("zh", "translation", zh, true, true);
+      i18n.addResourceBundle("ja", "translation", ja, true, true);
+      await i18n.changeLanguage(language);
+      mocks.bootstrap.mockResolvedValue({ ...capabilities, apex });
+      current = withDraftFiles([photo], "A fresh bottle");
+      render(page());
+      const checkMenu = async () => {
+        const trigger = await screen.findByRole("button", {
+          name: i18n.t("assistant.generation.plus"),
+        });
+        await waitFor(() => expect(trigger).toBeEnabled());
+        await userEvent.click(trigger);
+        const menu = within(await screen.findByRole("menu"));
+        expect(
+          menu.queryByRole("menuitem", { name: templateLabel }),
+        ).toBeNull();
+        for (const key of [
+          "generation.attach",
+          "presentation.open",
+          "generation.kinds.image",
+          "generation.kinds.video",
+          "generation.kinds.speech",
+        ]) {
+          expect(
+            menu.getByRole("menuitem", { name: i18n.t("assistant." + key) }),
+          ).toBeVisible();
+        }
+        await userEvent.keyboard("{Escape}");
+        await waitFor(() => expect(trigger).toHaveFocus());
+      };
+
+      await checkMenu();
+      await userEvent.click(
+        await screen.findByRole("button", { name: /My conversation/ }),
+      );
+      const draft = await screen.findByDisplayValue("A fresh bottle");
+      await checkMenu();
+      expect(draft).toHaveValue("A fresh bottle");
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(mocks.quoteMedia).not.toHaveBeenCalled();
+    },
+  );
+  it("sends a reference video study only with explicit approval for this visual model", async () => {
+    current = withDraftFiles([reference, photo], "A perfume bottle");
+    mocks.bootstrap.mockResolvedValue({
+      ...capabilities,
+      models: [
+        { ...capabilities.models[0], supportsImages: true, tools: true },
+      ],
+    });
+    await openConversation();
+    const action = screen.getByRole("button", {
+      name: "Analyze reference video",
+    });
+    await userEvent.click(action);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Balanced model");
+    expect(screen.getByRole("dialog")).toHaveTextContent("private.mp4");
+    await userEvent.keyboard("{Escape}");
+    expect(mocks.send).not.toHaveBeenCalled();
+    await userEvent.click(action);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and send" }),
+    );
+    await waitFor(() =>
+      expect(mocks.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attachmentIds: ["source", "file-png"],
+          text: "A perfume bottle",
+          expectedOwner: capabilities.owner,
+          expectedGeneration: 1,
+          videoReference: { attachmentId: "source", modelId: "balanced" },
+        }),
+      ),
+    );
+  });
+
+  it("explains missing vision and does not grant reference access on ordinary send", async () => {
+    current = withDraftFiles([reference], "An ordinary question");
+    await openConversation();
+    expect(
+      screen.getByText(/Reference analysis requires a chat model/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Analyze reference video" }),
+    ).toBeNull();
+    await userEvent.click(sendButton());
+    await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty("videoReference");
+  });
+
   it("attaches picked files to the draft and saves them with it", async () => {
     await openConversation();
     await pick([pdf, photo]);
@@ -7885,8 +7988,8 @@ describe("generation tools", () => {
       ...capabilities,
       models: [...capabilities.models, imageModel, videoModel],
     });
-  const startRun = async () => {
-    await userEvent.type(composer(), "Draw a fox");
+  const startRun = async (text = "Draw a fox") => {
+    await userEvent.type(composer(), text);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("button", { name: "Stop" });
     const sent = mocks.send.mock.calls[0][0];
@@ -7926,6 +8029,368 @@ describe("generation tools", () => {
       ...current.session,
       ...patch,
     }));
+  });
+
+  const storyboard: AssistantMessage = {
+    id: "reply",
+    role: "assistant",
+    status: "completed",
+    content: "Your storyboard is ready.",
+    createdAt: 3,
+    videoProject: {
+      title: "Morning light",
+      shots: [
+        {
+          id: "a",
+          duration: 4,
+          sellingPoint: "Glass texture",
+          composition: "Backlit bottle, front view",
+          camera: "Slow push in",
+        },
+        {
+          id: "b",
+          duration: 11,
+          sellingPoint: "Bottle silhouette",
+          composition: "Center the label",
+          camera: "Pull back",
+        },
+      ],
+    },
+  };
+
+  function ProjectLinks() {
+    const shell = useShell();
+    const open = (generation: number, messageId: string) =>
+      shell.locateVideoProject({
+        owner: capabilities.owner,
+        generation,
+        apex: "ofox.ai",
+        sessionId: session.id,
+        messageId,
+      });
+    return (
+      <>
+        <button onClick={() => open(1, storyboard.id)}>From library</button>
+        <button onClick={() => open(2, storyboard.id)}>Stale link</button>
+        <button onClick={() => open(1, "missing")}>Removed project</button>
+      </>
+    );
+  }
+  const linkedPage = () => (
+    <ShellProvider openSettings={() => undefined}>
+      <ProjectLinks />
+      <AssistantPage />
+    </ShellProvider>
+  );
+  const savedProject = {
+    ...storyboard,
+    videoProject: { ...storyboard.videoProject!, apex: "ofox.ai" },
+  };
+  it("reflects a live provider event in the matching storyboard without requoting or resubmitting", async () => {
+    const api = await import("@/lib/api/videoBudget");
+    mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+    const media = {
+      toolCallId: "shot-call",
+      kind: "video" as const,
+      apex: "ofox.ai",
+      model: "video/test",
+      status: "queued" as const,
+      cost: null,
+      params: { duration: 4, resolution: "480p" },
+      inputIds: [],
+      outputs: [],
+      submittedAt: Date.now() - 30000,
+    };
+    const quote = vi.spyOn(api, "videoBudget").mockResolvedValue({
+      version: "v",
+      quotedAt: 100,
+      inputIds: [],
+      rows: [],
+      planningUsd: "0",
+      videoUsd: "0.08",
+      previewUsd: "0",
+      previewModel: null,
+      firstUsd: "0.08",
+      reserveUsd: "0.02",
+      limitUsd: "0.1",
+      customLimit: true,
+      belowEstimate: false,
+      complete: true,
+      review: {
+        state: "ready",
+        spentUsd: "0",
+        frames: [{ shotId: "a", attachmentId: "img" }],
+      },
+      filming: {
+        state: "queued",
+        jobs: [
+          {
+            shotId: "a",
+            callId: media.toolCallId,
+            status: "queued",
+            heldUsd: "0.08",
+          },
+        ],
+      },
+    });
+    try {
+      current.messages = [{ ...savedProject, generations: [media] }];
+      await openConversation();
+      await userEvent.click(
+        await screen.findByRole("button", { name: "View models and budget" }),
+      );
+      const workspace = within(
+        screen.getByRole("complementary", { name: "Video storyboard" }),
+      );
+      expect(await workspace.findByText(/Shot 1 · Queued/)).toBeVisible();
+      act(() =>
+        mocks.listener?.({
+          sessionId: session.id,
+          runId: "video-run",
+          operationId: "video-op",
+          type: "media_progress",
+          data: {
+            owner: capabilities.owner,
+            generation: 1,
+            apex: "ofox.ai",
+            messageId: savedProject.id,
+            toolCallId: media.toolCallId,
+            status: "in_progress",
+            message: {
+              ...savedProject,
+              generations: [{ ...media, status: "in_progress" }],
+            },
+            usage: {},
+            elapsedMs: 30000,
+            updatedAt: Date.now() + 1000,
+          },
+        } as AssistantEvent),
+      );
+      expect(
+        await workspace.findByText(/Shot 1 · Generating video/),
+      ).toHaveTextContent(/· 3\d s/);
+      expect(quote).toHaveBeenCalledTimes(1);
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      quote.mockRestore();
+    }
+  });
+  it("opens the budget from the matching reply once without submitting or losing the draft", async () => {
+    const api = await import("@/lib/api/videoBudget");
+    mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+    const quote = vi
+      .spyOn(api, "videoBudget")
+      .mockRejectedValue(new Error("offline"));
+    try {
+      current.messages = [
+        savedProject,
+        {
+          ...savedProject,
+          id: "newer",
+          videoProject: { ...savedProject.videoProject, title: "Sunset" },
+        },
+      ];
+      await openConversation();
+      await userEvent.type(composer(), "Unsaved");
+      const links = await screen.findAllByRole("button", {
+        name: "View models and budget",
+      });
+      await userEvent.click(links[0]);
+      const panel = screen.getByRole("complementary", {
+        name: "Video storyboard",
+      });
+      expect(within(panel).getByText("Morning light")).toBeVisible();
+      const button = within(panel).getByRole("button", {
+        name: "Models & budget",
+      });
+      await waitFor(() => expect(button).toHaveFocus());
+      expect(button).toHaveAttribute("aria-expanded", "true");
+      expect(quote).toHaveBeenCalledTimes(1);
+      expect(quote).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "reply" }),
+        { action: "quote" },
+      );
+      expect(composer()).toHaveValue("Unsaved");
+    } finally {
+      quote.mockRestore();
+    }
+  });
+  it("remixes only the open storyboard locally, even when another project is newer", async () => {
+    const api = await import("@/lib/api/videoCut");
+    const local = vi.spyOn(api, "videoCut");
+    try {
+      const files = {
+        sources: [],
+        outputs: [],
+        timeline: { version: "draft", clips: [], outputId: "old" },
+      };
+      local
+        .mockResolvedValueOnce(files)
+        .mockResolvedValueOnce({
+          ...files,
+          timeline: { ...files.timeline, version: "new", outputId: "remix" },
+          outputs: [{ id: "remix", name: "remix.mp4", sourceIds: [] }],
+        })
+        .mockResolvedValue(files);
+      mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+      current.messages = [
+        savedProject,
+        {
+          ...savedProject,
+          id: "newer",
+          videoProject: { ...savedProject.videoProject, title: "Sunset" },
+        },
+      ];
+      render(linkedPage());
+      await userEvent.click(
+        screen.getByRole("button", { name: "From library" }),
+      );
+      await screen.findByRole("heading", { name: "Morning light" });
+      await userEvent.type(composer(), "音乐再轻一点{Enter}");
+      await waitFor(() =>
+        expect(local).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionId: session.id,
+            messageId: savedProject.id,
+            expectedOwner: capabilities.owner,
+            expectedGeneration: 1,
+          }),
+          expect.objectContaining({
+            action: "remix",
+            version: "draft",
+            change: { bus: "music", action: "softer" },
+          }),
+        ),
+      );
+      await waitFor(() => expect(composer()).toHaveValue(""));
+      local.mockRejectedValueOnce("assistant_video_music_missing");
+      await userEvent.type(composer(), "Lower the music{Enter}");
+      await waitFor(() => expect(toasts.error).toHaveBeenCalled());
+      expect(composer()).toHaveValue("Lower the music");
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(mocks.quoteMedia).not.toHaveBeenCalled();
+    } finally {
+      local.mockRestore();
+    }
+  });
+  it("hides a previously loaded library storyboard when a same-session reload fails", async () => {
+    mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+    current.messages = [savedProject];
+    render(linkedPage());
+    const trigger = screen.getByRole("button", { name: "From library" });
+    await userEvent.click(trigger);
+    await screen.findByRole("heading", { name: "Morning light" });
+    mocks.getSession.mockRejectedValueOnce("assistant_session_not_found");
+    await userEvent.click(trigger);
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        en.library.projects.unavailable,
+      ),
+    );
+    expect(screen.queryByText("Morning light")).toBeNull();
+  });
+  it("hides region-bound projects until the matching region is known", async () => {
+    current.messages = [savedProject];
+    await openConversation();
+    expect(screen.queryByText("Morning light")).toBeNull();
+  });
+  it("reopens the selected library storyboard, even with a later project in the same conversation", async () => {
+    mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+    current.messages = [
+      savedProject,
+      {
+        ...savedProject,
+        id: "newer",
+        videoProject: { ...savedProject.videoProject, title: "Sunset" },
+      },
+    ];
+    render(linkedPage());
+    const trigger = screen.getByRole("button", { name: "From library" });
+    await userEvent.click(trigger);
+    const heading = await screen.findByRole("heading", {
+      name: "Morning light",
+    });
+    expect(heading).toHaveFocus();
+    await userEvent.type(composer(), "Unsent notes");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close storyboard" }),
+    );
+    await userEvent.click(trigger);
+    expect(
+      await screen.findByRole("heading", { name: "Morning light" }),
+    ).toBeVisible();
+    expect(composer()).toHaveValue("Unsent notes");
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.quoteMedia).not.toHaveBeenCalled();
+  });
+  it("does not open a stale library link or substitute the latest project for a removed one", async () => {
+    mocks.bootstrap.mockResolvedValue({ ...capabilities, apex: "ofox.ai" });
+    current.messages = [savedProject];
+    render(linkedPage());
+    await userEvent.click(screen.getByRole("button", { name: "Stale link" }));
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+    expect(mocks.getSession).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Removed project" }),
+    );
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("Morning light")).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("opens a storyboard from the saved reply and keeps it through refresh, collapse and reopening", async () => {
+    await openConversation();
+    const emit = await startRun("Make a perfume commercial");
+    const reply = { ...storyboard, runId: mocks.send.mock.calls[0][0].runId };
+    current.messages = [reply];
+    emit("message", { message: reply });
+    const panel = await screen.findByRole("complementary", {
+      name: "Video storyboard",
+    });
+    expect(within(panel).getByText("Morning light")).toBeVisible();
+    expect(within(panel).getByText("Glass texture")).toBeVisible();
+    expect(panel).toHaveTextContent("Backlit bottle, front view");
+    expect(panel).toHaveTextContent("Slow push in");
+    expect(panel).toHaveTextContent("00:04 – 00:15");
+    emit("run_end", { status: "completed", stopped: false });
+    await waitFor(() => expect(composer()).toBeEnabled());
+    await userEvent.type(composer(), "Keep this draft");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Close storyboard" }),
+    );
+    const opener = screen.getByRole("button", { name: "Open storyboard" });
+    expect(opener).toHaveFocus();
+    expect(panel).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByText("Morning light")).toBeVisible();
+    expect(composer()).toHaveValue("Keep this draft");
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.quoteMedia).not.toHaveBeenCalled();
+  });
+
+  it("restores the active storyboard from history but excludes superseded, failed and ordinary replies", async () => {
+    current.messages = [
+      storyboard,
+      { ...storyboard, id: "old", superseded: true },
+      { ...storyboard, id: "failed", status: "error" },
+      {
+        ...storyboard,
+        id: "text",
+        content: "Make an ad",
+        videoProject: undefined,
+      },
+    ];
+    await openConversation();
+    const panel = screen.getByRole("complementary", {
+      name: "Video storyboard",
+    });
+    expect(within(panel).getByText("Morning light")).toBeVisible();
+    expect(
+      within(panel).queryByRole("button", { name: "Switch preview" }),
+    ).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(previewMocks.manifest).not.toHaveBeenCalled();
   });
 
   it("opens a conversation that generated directly on a chat model, keeping that model as its default", async () => {
@@ -8856,6 +9321,39 @@ describe("generation tools", () => {
     const details = await screen.findByRole("dialog", { name: "Details" });
     expect(details).toHaveTextContent("Image Test");
     expect(details).toHaveTextContent("1024x1024");
+  });
+
+  it("requires one-time approval when the image format needs another model", async () => {
+    await openConversation();
+    const emit = await startRun();
+    emit("approval", {
+      approvalId: "approval-svg",
+      toolCallId: "call-svg",
+      name: "generate_image",
+      category: "generation",
+      allowSession: false,
+      expectedOwner: capabilities.owner,
+      expectedGeneration: 1,
+      details: {
+        previousModel: "google/gemini-nano-banana-3",
+        model: "openai/gpt-image-2.6-flare",
+        outputFormat: "svg",
+        svgModel: "gpt-6.1-sol",
+        count: 1,
+      },
+    });
+    const card = await screen.findByRole("group", {
+      name: /cannot guarantee SVG/,
+    });
+    expect(card).toHaveTextContent("openai/gpt-image-2.6-flare");
+    expect(card).toHaveTextContent("gpt-6.1-sol");
+    expect(within(card).getAllByRole("button")).toHaveLength(2);
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Generate" }),
+    );
+    expect(mocks.respondApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: "approval-svg", choice: "once" }),
+    );
   });
 
   it("confirms a video's estimate on its card before it is made", async () => {

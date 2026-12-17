@@ -477,7 +477,11 @@ pub(super) fn generated(
                     &Planned {
                         source,
                         name: name.clone(),
-                        mime: mime_type(ext).ok_or(UNSUPPORTED)?,
+                        mime: if ext == "svg" {
+                            "image/svg+xml"
+                        } else {
+                            mime_type(ext).ok_or(UNSUPPORTED)?
+                        },
                         size: bytes.len() as u64,
                     },
                 )?;
@@ -595,6 +599,11 @@ pub(super) fn generated_video(
                 if artifact.is_some() {
                     message.attachments.push(item.clone());
                     message.put_generation(media.clone());
+                    // The last poll may have accounted for this shot while its
+                    // file was still downloading. Refresh the displayed status.
+                    if let Some(usage) = message.usage.as_mut() {
+                        super::projection::add_generation_usage(usage, &message.generations);
+                    }
                     record.attachments.push(item.clone());
                     return Ok(());
                 }

@@ -466,6 +466,13 @@ function GenerationApproval({
   onRespond: (choice: AssistantApprovalChoice) => void;
 }) {
   const { t } = useTranslation();
+  const title = details.previousModel
+    ? t("assistant.media.switchFormat", {
+        previous: details.previousModel,
+        format: details.outputFormat?.toUpperCase(),
+        model: details.model,
+      })
+    : t("assistant.generation.confirmTitle");
   const materials = details.materials;
   const files = materials?.firstFrame
     ? t(
@@ -480,6 +487,8 @@ function GenerationApproval({
       : "";
   const line = [
     details.model,
+    details.outputFormat?.toUpperCase(),
+    details.count && "×" + details.count,
     details.duration
       ? t("assistant.video.seconds", { count: details.duration })
       : "",
@@ -497,12 +506,15 @@ function GenerationApproval({
   return (
     <div
       role="group"
-      aria-label={t("assistant.generation.confirmTitle")}
+      aria-label={title}
       className="mt-2 space-y-2 rounded-list border border-line bg-card-2 px-3 py-2 text-ctl"
     >
-      <p className="font-medium text-ink">
-        {t("assistant.generation.confirmTitle")}
-      </p>
+      <p className="font-medium text-ink">{title}</p>
+      {details.svgModel && (
+        <p className="text-note text-ink-muted">
+          {t("assistant.media.svgBilling", { model: details.svgModel })}
+        </p>
+      )}
       <p className="text-note text-ink-2">{line}</p>
       <p className="font-medium tabular-nums text-ink">
         {details.estimatedCostUsd

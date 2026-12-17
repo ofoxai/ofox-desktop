@@ -41,6 +41,7 @@ import { VersionSwitcher } from "./VersionSwitcher";
 import type { AssistantActivity, AssistantThinking } from "./useAssistant";
 
 import { AssistantQuote } from "./AssistantQuote";
+import { storyboardReply } from "./storyboardReply";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -239,6 +240,7 @@ export const AssistantMessageView = memo(function AssistantMessageView({
   onQuote,
   onOpenFile,
   onSpeak,
+  onViewBudget,
   onEnableLocal,
   immutable = false,
   mediaBlock,
@@ -288,6 +290,7 @@ export const AssistantMessageView = memo(function AssistantMessageView({
   onQuote?: (text: string) => void;
   onOpenFile?: (file: AssistantAttachment) => void;
   onSpeak?: (messageId: string, text: string) => void;
+  onViewBudget?: () => void;
   onEnableLocal?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -325,6 +328,12 @@ export const AssistantMessageView = memo(function AssistantMessageView({
       ? designDecision.decisionSummary.trim().slice(0, 2000)
       : "";
   const streaming = message.status === "streaming";
+  const content =
+    message.role === "assistant" &&
+    message.videoProject?.shots.length &&
+    message.status === "completed"
+      ? storyboardReply(message.content)
+      : message.content;
   // A generation's files show on its card, not in the reply's file list.
   const generated = new Set(
     (message.generations ?? []).flatMap((item) => item.outputs),
@@ -531,10 +540,7 @@ export const AssistantMessageView = memo(function AssistantMessageView({
                 <MessageMarkdown
                   content={
                     !isUser
-                      ? message.content.replaceAll(
-                          "[[enable_local_config]]",
-                          "",
-                        )
+                      ? content.replaceAll("[[enable_local_config]]", "")
                       : message.content
                   }
                   highlight={highlight}
@@ -546,7 +552,43 @@ export const AssistantMessageView = memo(function AssistantMessageView({
                   streaming={streaming}
                 />
               </AssistantQuote>
+              {content !== message.content && (
+                <details
+                  key={"original-" + message.id}
+                  className="mt-2 text-sub text-ink-muted"
+                >
+                  <summary className="cursor-pointer">
+                    {t("assistant.budget.original")}
+                  </summary>
+                  {onSpeak &&
+                    !immutable &&
+                    !message.superseded &&
+                    !message.media && (
+                      <Button
+                        variant="ghost"
+                        disabled={disabled}
+                        onClick={() => onSpeak(message.id, message.content)}
+                      >
+                        <Volume2 aria-hidden className="h-3.5 w-3.5" />
+                        {t("assistant.budget.readOriginal")}
+                      </Button>
+                    )}
+                  <MessageMarkdown
+                    content={message.content}
+                    highlight={highlight}
+                    syntaxHighlight
+                    math
+                    previews={false}
+                    streaming={false}
+                  />
+                </details>
+              )}
             </div>
+          )}
+          {onViewBudget && (
+            <Button variant="secondary" className="mt-2" onClick={onViewBudget}>
+              {t("assistant.budget.view")}
+            </Button>
           )}
           {files.length > 0 && (
             <AttachmentList
@@ -655,7 +697,7 @@ export const AssistantMessageView = memo(function AssistantMessageView({
                   "opacity-0 focus-within:opacity-100 group-hover:opacity-100",
               )}
             >
-              {message.content && <CopyButton text={message.content} />}
+              {content && <CopyButton text={content} />}
               {isUser && branchable && (
                 <Button
                   variant="icon"
@@ -679,14 +721,15 @@ export const AssistantMessageView = memo(function AssistantMessageView({
                 message.status === "completed" &&
                 !message.superseded &&
                 !message.media &&
-                message.content.trim() && (
+                content === message.content &&
+                content.trim() && (
                   <Button
                     variant="icon"
                     className="h-6 w-6"
                     aria-label={t("assistant.speech.read")}
                     title={t("assistant.speech.read")}
                     disabled={disabled}
-                    onClick={() => onSpeak(message.id, message.content)}
+                    onClick={() => onSpeak(message.id, content)}
                   >
                     <Volume2 aria-hidden className="h-3.5 w-3.5" />
                   </Button>

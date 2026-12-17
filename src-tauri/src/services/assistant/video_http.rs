@@ -190,7 +190,7 @@ async fn read_response(
     Err(Failure {
         receipt: Some(receipt),
         code: code.into(),
-        unbilled: status.is_client_error(),
+        unbilled: confirmed_unbilled(status.as_u16(), &value),
         detail: value["error"]["message"].as_str().map(|text| {
             super::host::scrub_detail(text, &[key.to_owned()])
                 .chars()
@@ -199,6 +199,25 @@ async fn read_response(
         }),
     })
 }
+
+// A provider can create a failed task even when POST returns 400. A
+// missing receipt must not free the shot reservation or authorize fallback.
+fn confirmed_unbilled(status: u16, body: &Value) -> bool {
+    if !(400..500).contains(&status) || !body["id"].is_null() || !body["status"].is_null() {
+        return false;
+    }
+    match &body["usage"]["video_cost"] {
+        Value::Null => matches!(status, 401 | 402),
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(s) => {
+            s == "0"
+                || s.strip_prefix("0.")
+                    .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b == b'0'))
+        }
+        _ => false,
+    }
+}
+
 fn safe_download_url(value: &str) -> bool {
     super::download::source_url(value).is_ok()
 }
@@ -216,16 +235,6 @@ pub(super) fn download_url(value: &Value) -> Result<String, String> {
     }
     Err("assistant_media_download_failed".into())
 }
-pub(super) async fn download(
-    store: super::store::AssistantStore,
-    client: &reqwest::Client,
-    value: &Value,
-    proxy: Option<super::types::RunProxy>,
-    secrets: &[String],
-) -> Result<super::download::Downloaded, String> {
-    super::download::get(store, &download_url(value)?, proxy, client, secrets).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +255,49 @@ mod tests {
             json!({"duration":4,"resolution":"480p","aspectRatio":"16:9","generateAudio":false}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn video_submit_requires_evidence_before_releasing_a_failed_shot() {
+        for status in [400, 403, 404, 408, 422, 429, 500] {
+            assert!(!confirmed_unbilled(
+                status,
+                &json!({"error":{"code":"invalid_request"}})
+            ));
+        }
+        for status in [401, 402] {
+            assert!(confirmed_unbilled(status, &Value::Null));
+            assert!(!confirmed_unbilled(
+                status,
+                &json!({"usage":{"video_cost":"0.01"}})
+            ));
+        }
+        for cost in [json!("0"), json!("0.0000"), json!(0), json!(0.0)] {
+            assert!(confirmed_unbilled(
+                400,
+                &json!({"usage":{"video_cost":cost}})
+            ));
+            assert!(!confirmed_unbilled(
+                400,
+                &json!({"id":"existing","usage":{"video_cost":cost}})
+            ));
+            assert!(!confirmed_unbilled(
+                500,
+                &json!({"usage":{"video_cost":cost}})
+            ));
+        }
+        for cost in [
+            json!(""),
+            json!("0."),
+            json!("0.00001"),
+            json!(1),
+            json!(false),
+        ] {
+            assert!(!confirmed_unbilled(
+                400,
+                &json!({"usage":{"video_cost":cost}})
+            ));
+        }
     }
     #[tokio::test]
     async fn video_provider_prices_are_keyless_bounded_and_no_redirect() {

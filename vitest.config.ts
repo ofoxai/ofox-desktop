@@ -13,6 +13,8 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       "assistant-runtime/**",
+      // Standalone node:test browser check, run with node --test.
+      "scripts/video-review/review.test.mjs",
       ".real-eval/**",
     ],
     environment: "jsdom",
