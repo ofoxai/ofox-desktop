@@ -355,22 +355,47 @@ async fn mixed_edit(bundle: &Path) {
     assert_eq!(edited["review"]["spentUsd"], "0.02");
     assert_eq!(edited["review"]["frames"][0]["attachmentId"], *image);
     assert_ne!(edited["review"]["frames"][2]["attachmentId"], *image);
-    let mixed=dispatch(&host,scope,&edited,json!({"action":"route","shotId":ready["rows"][1]["shotId"],"motion":{"kind":"still","zoom":100,"x":50,"y":50}})).await.unwrap();
+    let route = |motion: Value| json!({"action":"route","shotId":ready["rows"][1]["shotId"],"motion":motion});
+    let mixed = dispatch(
+        &host,
+        scope,
+        &edited,
+        route(json!({"kind":"still","zoom":100,"x":50,"y":50})),
+    )
+    .await
+    .unwrap();
     gateway.reply(Reply::Json(
         400,
         json!({"error":{"message":"stop after first fake submission"}}),
     ));
-    let _ = dispatch(&host, scope, &mixed, json!({"action":"produce"})).await;
+    let produce = json!({"action":"produce"});
+    let (result, local_next) = match dispatch(&host, scope, &mixed, produce.clone()).await {
+        Ok(result) => (result, true),
+        Err(reason) => {
+            // Without FFmpeg + FFprobe the local insert must fail preflight
+            // before even the first cloud request. Explicitly choose cloud
+            // for the insert to exercise the edited frame on these hosts too.
+            assert_eq!(reason, "assistant_video_cut_unavailable");
+            assert_eq!(gateway.requests().len(), start_gateway + 1);
+            let cloud = dispatch(&host, scope, &mixed, route(Value::Null))
+                .await
+                .unwrap();
+            assert_eq!(cloud["review"]["frames"], edited["review"]["frames"]);
+            (
+                dispatch(&host, scope, &cloud, produce).await.unwrap(),
+                false,
+            )
+        }
+    };
+    assert_eq!(result["filming"]["state"], "paused");
     let requests = gateway.requests();
     let first = requests
         .iter()
         .find(|r| r.path == "/v1/videos")
         .expect("first cloud shot");
     let prompt = first.body["prompt"].as_str().unwrap();
-    assert!(
-        prompt.contains("exact spelling") && prompt.contains("next shot"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("exact spelling"), "{prompt}");
+    assert_eq!(prompt.contains("next shot"), local_next, "{prompt}");
     assert_eq!(requests[start_gateway].path, "/v1/images/edits");
     assert_eq!(requests.len(), start_gateway + 2);
     host.shutdown().await;
