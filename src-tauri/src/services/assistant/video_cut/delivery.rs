@@ -184,13 +184,14 @@ async fn export(
     match fs::symlink_metadata(&dir) {
         Ok(m) if m.is_dir() => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let created = {
                 use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(&dir).map_err(|_| FAILED)?;
+                fs::DirBuilder::new().mode(0o700).create(&dir)
+            };
+            #[cfg(not(unix))]
+            let created = fs::create_dir(&dir);
+            created.map_err(|_| FAILED)?;
         }
         _ => return Err(FAILED.into()),
     }
