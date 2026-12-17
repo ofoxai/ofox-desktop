@@ -3,6 +3,7 @@
 //! the tool call and its short result in native history, and the host keeps
 //! each generation on the reply. Nothing here repeats a request whose outcome
 //! is unknown; only a refused key is retried once with a new one.
+mod production;
 use super::*;
 use crate::services::assistant::{
     attachments::{self, Source},
@@ -11,14 +12,18 @@ use crate::services::assistant::{
         DocumentFormat, PreviewRecord, LIMIT as DOCUMENT_LIMIT, MAX_PREVIEWS_PER_NAME,
         MAX_PREVIEWS_PER_RUN,
     },
-    host::{blocking, scrub_secrets, scrub_secrets_in, AssistantHost, RunControl, PROTOCOL, STATE},
+    host::{
+        blocking, scrub_secrets, scrub_secrets_in, AssistantHost, Identity, RunControl, PROTOCOL,
+        STATE,
+    },
     materials::{self, Material, Plan},
     media, media_host, media_http,
+    provenance::record_attempt,
     speech::{self, SpeechRequest},
     store::SessionRecord,
     tools::registry,
     types::{now, validate_id, Attachment, MediaRecord},
-    video, video_http,
+    video,
 };
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -34,6 +39,17 @@ use std::{
 type CallRecord = (String, Option<Result<Value, String>>);
 /// Files read for a video request, by id: MIME type and bytes.
 type MaterialFiles = HashMap<String, (String, Vec<u8>)>;
+/// The immutable inputs reviewed at the approval boundary. No second
+/// catalog, defaults or file lookup can change what gets submitted.
+struct PreparedVideo {
+    model: String,
+    prompt: String,
+    request: VideoRequest,
+    estimate: Option<String>,
+    plan: Plan,
+    files: MaterialFiles,
+}
+
 /// A video request's inputs: frame or reference kind, and data URL.
 type Inputs = Vec<(&'static str, String)>;
 
@@ -41,6 +57,7 @@ type Inputs = Vec<(&'static str, String)>;
 /// started, and what it has made so far.
 pub(in crate::services::assistant) struct MediaRun {
     pub defaults: MediaDefaults,
+    pub chat_model_id: String,
     /// A regeneration the user started from a result card: its parameters
     /// and cost were confirmed there, without the chat model.
     direct: bool,
@@ -164,6 +181,7 @@ impl MediaRun {
     pub fn new(defaults: MediaDefaults) -> Self {
         Self {
             defaults,
+            chat_model_id: String::new(),
             direct: false,
             speech_authorized: AtomicBool::new(false),
             images: AtomicUsize::new(0),
@@ -432,6 +450,11 @@ pub(in crate::services::assistant) fn fingerprint(call: &registry::Call) -> Resu
 const AUDIO_REFERENCE_BYTES: u64 = 15 * 1024 * 1024;
 const VIDEO_REFERENCE_BYTES: u64 = 25 * 1024 * 1024;
 
+enum ImageContext<'a> {
+    Presentation(&'a ImageArgs),
+    Opening(&'a crate::services::assistant::video_budget::frame::FrameOffer),
+}
+
 impl AssistantHost {
     /// The runtime's tool call of `run`, once its run, identity and call id
     /// are checked.
@@ -469,7 +492,9 @@ impl AssistantHost {
         let media = run
             .media
             .as_ref()
-            .filter(|_| !run.compact_only)
+            .filter(|_| {
+                !run.compact_only && run.video_brief.is_none() && !run.video_intent.text_only()
+            })
             .ok_or("assistant_capability_disabled")?;
         let fingerprint = fingerprint(&call)?;
         if let Some(earlier) = media.begin_call(&call.tool_call_id, &fingerprint) {
@@ -487,7 +512,15 @@ impl AssistantHost {
                 VIDEO => {
                     let args = serde_json::from_value(call.args.clone())
                         .map_err(|_| refuse(INVALID, "unknown or malformed arguments"))?;
-                    self.tool_video(run, media, &mid, &call.tool_call_id, args)
+                    let shot = self
+                        .prepare_video_shot(
+                            &run.identity,
+                            self.load(run).await?,
+                            media.defaults.video.as_ref(),
+                            args,
+                        )
+                        .await?;
+                    self.tool_video(run, media, &mid, &call.tool_call_id, shot)
                         .await
                 }
                 SPEECH => {
@@ -552,16 +585,16 @@ impl AssistantHost {
             images_on,
             media.images.load(Ordering::SeqCst) + args.n.map_or(1, usize::from),
         )?;
-        let defaults = media.defaults.image.as_ref();
+        let defaults = media.defaults.image.as_ref().filter(|_| !media.direct);
         let catalog = self.models(&run.identity.apex).await?;
-        let model = pick_model(
+        let (model, switch_from) = image_for_format(
             &catalog.models,
-            Kind::Image,
-            args.model.as_deref(),
             defaults.and_then(|d| d.model.as_deref()),
-        )?
-        .clone();
-        let (prompt, request) = image_request(&model, defaults, &args, 0)?;
+            &args,
+            media.direct,
+        )?;
+        let (prompt, mut request) = image_request(model, defaults, &args, 0)?;
+        request.set_svg_writer(&media.chat_model_id, &catalog.models)?;
         let prompt = if let Some(asset) = args.presentation_asset_id.as_deref() {
             format!(
                 "{}\n{}",
@@ -581,13 +614,23 @@ impl AssistantHost {
         if prompt.chars().count() > MAX_PROMPT_CHARS {
             return Err(refuse(INVALID,"Image prompt plus presentation style guidance exceeds the 4000-character limit; shorten the prompt"));
         }
+        if let Some(previous) = switch_from {
+            let details = json!({"previousModel":previous,"model":model.id,"prompt":prompt,
+                "outputFormat":args.output_format,"svgModel":request.svg_model,"count":request.count()});
+            if !self
+                .confirm_generation(run, call_id, IMAGE, details)
+                .await?
+            {
+                return Err(refuse(DECLINED,"the user declined the model switch; stop without retrying or changing the format"));
+            }
+        }
         let count = request.count();
         let reservation = if planned {
             // A per-image price is held as it is; a token-priced model holds
             // the most this generation can cost.
             let quote = model.image.as_ref().and_then(|caps| {
                 caps.per_image_price.clone().or_else(|| {
-                    media::token_upper_bound(caps, &prompt, &request).map(|bound| {
+                    media::token_upper_bound(&model.id, caps, &prompt, &request).map(|bound| {
                         bound
                             .round_dp_with_strategy(6, rust_decimal::RoundingStrategy::AwayFromZero)
                             .normalize()
@@ -619,10 +662,10 @@ impl AssistantHost {
             .make_image(
                 run,
                 (mid, call_id),
-                &model,
+                model,
                 &prompt,
                 &request,
-                planned.then_some(&args),
+                planned.then_some(ImageContext::Presentation(&args)),
             )
             .await;
         if outcome.as_ref().is_err_and(|(_, unbilled)| *unbilled) {
@@ -658,7 +701,7 @@ impl AssistantHost {
         model: &Model,
         prompt: &str,
         request: &ImageRequest,
-        presentation: Option<&ImageArgs>,
+        context: Option<ImageContext<'_>>,
     ) -> Result<Value, (String, bool)> {
         let (mid, call_id) = origin;
         let unsent = |error: String| (error, true);
@@ -671,7 +714,30 @@ impl AssistantHost {
         .map_err(unsent)?;
         let input = match &request.input_attachment_id {
             Some(id) => {
-                let file = selectable(&record, id).map_err(unsent)?;
+                let file = match &context {
+                    Some(ImageContext::Opening(offer)) => {
+                        use crate::services::assistant::video_budget::{frame, ReviewState, STALE};
+                        let bound = record
+                            .messages
+                            .iter()
+                            .find(|m| m.id == mid)
+                            .and_then(|m| m.video_project.as_ref())
+                            .and_then(|p| p.production.as_ref())
+                            .and_then(|q| q.review.as_ref())
+                            .filter(|r| r.state == ReviewState::Making)
+                            .is_some_and(|r| {
+                                r.frames
+                                    .iter()
+                                    .any(|f| f.shot_id == offer.shot_id && f.attachment_id == *id)
+                            });
+                        if !bound || offer.opening_id.as_ref() != Some(id) || mid != run.message_id
+                        {
+                            return Err(unsent(STALE.into()));
+                        }
+                        frame::imported(&record, mid, id).map_err(unsent)?.clone()
+                    }
+                    _ => selectable(&record, id).map_err(unsent)?,
+                };
                 if materials::Kind::of_mime(&file.mime_type) != Some(materials::Kind::Image) {
                     return Err(unsent(refuse(
                         INVALID,
@@ -701,7 +767,7 @@ impl AssistantHost {
             status: "submitting".into(),
             ..Default::default()
         };
-        if let Some(plan) = presentation {
+        if let Some(ImageContext::Presentation(plan)) = context {
             record_media.params["presentationPlanId"] = json!(plan.plan_id);
             record_media.params["presentationRevision"] = json!(plan.revision);
             record_media.params["presentationAssetId"] = json!(plan.presentation_asset_id);
@@ -768,14 +834,21 @@ impl AssistantHost {
             }
         };
         let billed = |error: String| (error, false);
-        let images = media::decode(&response.value, request.count()).map_err(billed)?;
-        record_media.cost = media::cost(
-            caps,
-            &response.value["usage"],
-            request.count(),
-            input.is_some(),
-        )
-        .map(|n| n.normalize().to_string());
+        let images = match self
+            .image_outputs(run, &client, &model.id, &response.value, request)
+            .await
+        {
+            Ok(images) => images,
+            Err(error) => {
+                record_media.status = "unknown".into();
+                record_media.error_code = Some(error.clone());
+                let _ = self.save_generation(run, mid, &record_media).await;
+                return Err(billed(error));
+            }
+        };
+        record_media.cost = self
+            .image_cost(&run.identity.apex, model, request, &response.value["usage"])
+            .await;
         record_media.status = "completed".into();
         let files = blocking({
             let store = self.store(&run.identity.owner).map_err(billed)?;
@@ -814,43 +887,64 @@ impl AssistantHost {
         }))
     }
 
+    async fn prepare_video_shot(
+        &self,
+        identity: &Identity,
+        record: SessionRecord,
+        defaults: Option<&VideoDefaults>,
+        args: VideoArgs,
+    ) -> Result<PreparedVideo, String> {
+        let catalog = self.models(&identity.apex).await?;
+        let model = pick_model(
+            &catalog.models,
+            Kind::Video,
+            args.model.as_deref(),
+            defaults.and_then(|d| d.model.as_deref()),
+        )?;
+        let root = self
+            .store(&identity.owner)?
+            .attachment_root(&record.session.id)?;
+        let ids = args.material_ids.clone();
+        let (files, materials) = blocking(move || read_materials(&record, root, &ids)).await?;
+        let plan = materials::plan(&materials, args.material_use)
+            .map_err(|code| refuse(&code, material_hint(&code)))?;
+        let (prompt, request) = video_request(model, defaults, &args, &plan)?;
+        let estimate = self
+            .env
+            .provider_prices(&identity.apex, &model.id)
+            .await
+            .ok()
+            .and_then(|data| video::estimate_for_plan(&data, &request, &plan))
+            .map(|n| n.normalize().to_string());
+        Ok(PreparedVideo {
+            model: model.id.clone(),
+            prompt,
+            request,
+            estimate,
+            plan,
+            files,
+        })
+    }
+
     async fn tool_video(
         self: &Arc<Self>,
         run: &Arc<RunControl>,
         media: &MediaRun,
         mid: &str,
         call_id: &str,
-        args: VideoArgs,
+        shot: PreparedVideo,
     ) -> Result<Value, String> {
-        let defaults = media.defaults.video.as_ref();
-        let catalog = self.models(&run.identity.apex).await?;
-        let model = pick_model(
-            &catalog.models,
-            Kind::Video,
-            args.model.as_deref(),
-            defaults.and_then(|d| d.model.as_deref()),
-        )?
-        .clone();
-        let record = self.load(run).await?;
-        let root = self.attachment_root(run)?;
-        let (files, materials) = {
-            let record = record.clone();
-            let ids = args.material_ids.clone();
-            blocking(move || read_materials(&record, root, &ids)).await?
-        };
-        let plan = materials::plan(&materials, args.material_use)
-            .map_err(|code| refuse(&code, material_hint(&code)))?;
-        let (prompt, request) = video_request(&model, defaults, &args, &plan)?;
+        let PreparedVideo {
+            model,
+            prompt,
+            request,
+            estimate,
+            plan,
+            files,
+        } = shot;
         let prompt = scrub_secrets(&prompt, &run.secrets());
-        let estimate = self
-            .env
-            .provider_prices(&run.identity.apex, &model.id)
-            .await
-            .ok()
-            .and_then(|data| video::estimate(&data, &request))
-            .map(|n| n.normalize().to_string());
         let details = json!({
-            "model": model.id, "prompt": prompt, "duration": request.duration,
+            "model": model, "prompt": prompt, "duration": request.duration,
             "resolution": request.resolution, "aspectRatio": request.aspect_ratio,
             "generateAudio": request.generate_audio, "materials": plan,
             "estimatedCostUsd": estimate,
@@ -872,7 +966,7 @@ impl AssistantHost {
             prompt: Some(prompt.clone()),
             kind: "video".into(),
             price_snapshot: Some(json!({"quotedTotalUsd": estimate, "params": request})),
-            model: model.id.clone(),
+            model: model.clone(),
             params: video_params(&request, &plan),
             input_ids: plan.ids(),
             status: "submitting".into(),
@@ -884,55 +978,18 @@ impl AssistantHost {
         self.save_generation(run, mid, &record_media).await?;
         drop(admission);
         let (frames, references) = encode_materials(&plan, &files);
-        let gateway = self.env.gateway_base(&run.identity.apex)?;
-        let client = crate::proxy::http_client::assistant_media_client()?;
-        let mut key = run.ofox_key()?;
-        let frames: Vec<(&str, String)> = frames.iter().map(|(k, v)| (*k, v.clone())).collect();
-        let references: Vec<(&str, String)> =
-            references.iter().map(|(k, v)| (*k, v.clone())).collect();
-        let mut result = video_http::create(
-            &client,
-            &gateway,
-            &key,
-            &model.id,
-            &prompt,
-            &request,
-            &frames,
-            &references,
-        )
-        .await;
-        for retry in [true, false] {
-            match &result {
-                Ok(response) => record_attempt(
-                    &mut record_media,
-                    Some(&response.receipt),
-                    response.value.get("usage"),
-                ),
-                Err(error) => record_attempt(&mut record_media, error.receipt.as_ref(), None),
-            }
-            let refused = result
-                .as_ref()
-                .is_err_and(|e| e.code == "assistant_key_rejected");
-            if !(retry && refused) {
-                break;
-            }
-            key = self.key_for_retry(run, &json!({ "apiKey": key })).await?;
-            self.remember_key(&key);
-            self.validate_run(run)?;
-            result = video_http::create(
-                &client,
-                &gateway,
-                &key,
-                &model.id,
+        let job = match self
+            .submit_video_shot(
+                run,
+                &mut record_media,
                 &prompt,
                 &request,
                 &frames,
                 &references,
             )
-            .await;
-        }
-        let response = match result {
-            Ok(response) => response,
+            .await
+        {
+            Ok(job) => job,
             Err(error) => {
                 record_media.status = if error.unbilled { "failed" } else { "unknown" }.into();
                 record_media.cost = error.unbilled.then(|| "0".into());
@@ -944,11 +1001,9 @@ impl AssistantHost {
                 return Err(format!("{}: {why}", error.code));
             }
         };
-        let job = video::job_id(&response.value)?;
         record_media.job_id = Some(job);
         record_media.status = "queued".into();
         self.save_generation(run, mid, &record_media).await?;
-        self.publish_generation(run, mid, &record_media, &[]);
         media.polls.lock().map_err(|_| STATE)?.push((
             mid.to_owned(),
             call_id.to_owned(),
@@ -956,7 +1011,7 @@ impl AssistantHost {
         ));
         Ok(json!({
             "status": "queued",
-            "model": model.id,
+            "model": model,
             "estimatedCostUsd": estimate,
             "note": "The video is being generated and will appear under this reply in a few minutes; do not submit it again.",
         }))
@@ -970,11 +1025,27 @@ impl AssistantHost {
         call_id: &str,
         args: SpeechArgs,
     ) -> Result<Value, String> {
+        Box::pin(self.synthesize_speech(run, media, mid, call_id, args, None)).await
+    }
+
+    async fn synthesize_speech(
+        &self,
+        run: &Arc<RunControl>,
+        media: &MediaRun,
+        mid: &str,
+        call_id: &str,
+        args: SpeechArgs,
+        project_version: Option<&str>,
+    ) -> Result<Value, String> {
         // Schema filtering is helpful, but the paid boundary is enforced here
         // too, before catalog work, counters, ledger writes or any HTTP call.
         // A direct regeneration comes from the user's own result-card action.
         media.check_speech_authorized()?;
-        let defaults = media.defaults.speech.as_ref();
+        let defaults = media
+            .defaults
+            .speech
+            .as_ref()
+            .filter(|_| project_version.is_none());
         let catalog = self.models(&run.identity.apex).await?;
         let model = pick_model(
             &catalog.models,
@@ -1049,6 +1120,10 @@ impl AssistantHost {
         let gateway = self.env.gateway_base(&run.identity.apex)?;
         let key = run.ofox_key()?;
         media.check_speech_authorized()?;
+        if let Some(version) = project_version {
+            self.verify_project_narration(run, version, call_id, &request, &model)
+                .await?;
+        }
         let mut result = speech::http::synthesize(&client, &gateway, &key, &model, &request).await;
         if result
             .as_ref()
@@ -1058,6 +1133,10 @@ impl AssistantHost {
             self.remember_key(&key);
             self.validate_run(run)?;
             media.check_speech_authorized()?;
+            if let Some(version) = project_version {
+                self.verify_project_narration(run, version, call_id, &request, &model)
+                    .await?;
+            }
             result = speech::http::synthesize(&client, &gateway, &key, &model, &request).await;
         }
         let trace = record_media.audio.as_mut().ok_or(INVALID)?;
@@ -1127,11 +1206,7 @@ impl AssistantHost {
         self: &Arc<Self>,
         request: RegenerateRequest,
     ) -> Result<Value, String> {
-        use crate::services::assistant::{
-            host::IDENTITY_CHANGED,
-            store,
-            types::{id, Operation, OperationStatus, RunRef, SendRequest},
-        };
+        use crate::services::assistant::{host::IDENTITY_CHANGED, store, types::id};
         for value in [
             &request.session_id,
             &request.operation_id,
@@ -1163,86 +1238,38 @@ impl AssistantHost {
             .and_then(|m| m.media_for(request.tool_call_id.as_deref()))
             .cloned()
             .ok_or(INVALID)?;
-        let args = regeneration_args(&source, &request)?;
-        if let Regeneration::Video(args) = &args {
-            let catalog = self.models(&identity.apex).await?;
-            let model = pick_model(&catalog.models, Kind::Video, args.model.as_deref(), None)?;
-            let materials = {
-                let record = record.clone();
-                let root = self
-                    .store(&identity.owner)?
-                    .attachment_root(&request.session_id)?;
-                let ids = args.material_ids.clone();
-                blocking(move || read_materials(&record, root, &ids))
-                    .await?
-                    .1
-            };
-            let plan = materials::plan(&materials, args.material_use)
-                .map_err(|code| refuse(&code, material_hint(&code)))?;
-            let (_, video) = video_request(model, None, args, &plan)?;
-            let estimate = self
-                .env
-                .provider_prices(&identity.apex, &model.id)
-                .await
-                .ok()
-                .and_then(|data| video::estimate(&data, &video))
-                .map(|n| n.normalize().to_string());
-            if request.confirmed_cost_usd != estimate
-                || estimate.is_none() && !request.confirm_unknown_cost
-            {
-                return Ok(json!({"needsConfirmation": true, "estimatedCostUsd": estimate}));
+        let args = match regeneration_args(&source, &request)? {
+            Regeneration::Image(args) => Regeneration::Image(args),
+            Regeneration::Speech(args) => Regeneration::Speech(args),
+            Regeneration::Video(args) => {
+                // Reuse the validated quote and materials when the task starts.
+                // A result card never inherits new composer defaults.
+                let shot = self
+                    .prepare_video_shot(&identity, record.clone(), None, args)
+                    .await?;
+                if request.confirmed_cost_usd != shot.estimate
+                    || shot.estimate.is_none() && !request.confirm_unknown_cost
+                {
+                    return Ok(
+                        json!({"needsConfirmation": true, "estimatedCostUsd": shot.estimate}),
+                    );
+                }
+                Regeneration::Video(shot)
             }
-        }
-        let key = self
-            .env
-            .api_key(&identity, None, &|| self.admit(generation))
+        };
+        let control = self
+            .start_direct_media(
+                identity,
+                generation,
+                (
+                    &request.session_id,
+                    &request.operation_id,
+                    &request.message_id,
+                ),
+                &record,
+                |_| Ok(()),
+            )
             .await?;
-        self.ensure_current(&identity, generation).await?;
-        self.remember_key(&key);
-        let run_id = id();
-        let send: SendRequest = serde_json::from_value(json!({
-            "sessionId": request.session_id, "runId": run_id,
-            "operationId": request.operation_id, "text": "",
-        }))
-        .map_err(|_| INVALID)?;
-        let mut control = RunControl::new(identity.clone(), &send, key);
-        control.message_id = request.message_id.clone();
-        control.media = Some(MediaRun {
-            direct: true,
-            ..MediaRun::new(record.session.media.clone())
-        });
-        let control = Arc::new(control);
-        blocking({
-            let host = self.clone();
-            let store = self.store(&identity.owner)?;
-            let control = control.clone();
-            move || {
-                host.register_run(control.clone(), generation, || {
-                    store.mutate(&control.session_id, |record| {
-                        if record.session.deleted_at.is_some() {
-                            return Err("assistant_session_deleted".into());
-                        }
-                        if record.session.active_run.is_some() {
-                            return Err("assistant_session_busy".into());
-                        }
-                        store::ensure_new_operation(record, &control.operation_id)?;
-                        record.operations.push(Operation {
-                            id: control.operation_id.clone(),
-                            run_id: control.run_id.clone(),
-                            status: OperationStatus::Running,
-                            media: None,
-                            search_price: None,
-                        });
-                        record.session.active_run = Some(RunRef {
-                            run_id: control.run_id.clone(),
-                            operation_id: control.operation_id.clone(),
-                        });
-                        Ok(())
-                    })
-                })
-            }
-        })
-        .await?;
         let call_id = format!("regen-{}", id());
         let host = self.clone();
         let done = control.clone();
@@ -1265,6 +1292,76 @@ impl AssistantHost {
             host.end_regeneration(&done, outcome.is_ok()).await;
         });
         Ok(json!({"status": "started", "toolCallId": call_id}))
+    }
+
+    /// Take the same session/operation lock for direct media cards and project work.
+    /// A project consumes the approved version in this transaction, before any POST.
+    async fn start_direct_media(
+        self: &Arc<Self>,
+        identity: Identity,
+        generation: u64,
+        (sid, operation_id, mid): (&str, &str, &str),
+        record: &SessionRecord,
+        authorize: impl FnOnce(&mut SessionRecord) -> Result<(), String> + Send + 'static,
+    ) -> Result<Arc<RunControl>, String> {
+        use crate::services::assistant::{
+            store,
+            types::{id, Operation, OperationStatus, RunRef, SendRequest},
+        };
+        let session = &record.session;
+        let key = self
+            .env
+            .api_key(&identity, None, &|| self.admit(generation))
+            .await?;
+        self.ensure_current(&identity, generation).await?;
+        self.remember_key(&key);
+        let run_id = id();
+        let send: SendRequest = serde_json::from_value(json!({
+            "sessionId": sid, "runId": run_id,
+            "operationId": operation_id, "text": "",
+        }))
+        .map_err(|_| INVALID)?;
+        let mut control = RunControl::new(identity.clone(), &send, key);
+        control.message_id = mid.to_owned();
+        control.media = Some(MediaRun {
+            direct: true,
+            chat_model_id: session.model_id.clone(),
+            ..MediaRun::new(session.media.clone())
+        });
+        let control = Arc::new(control);
+        blocking({
+            let host = self.clone();
+            let store = self.store(&identity.owner)?;
+            let control = control.clone();
+            move || {
+                host.register_run(control.clone(), generation, || {
+                    store.mutate(&control.session_id, |record| {
+                        if record.session.deleted_at.is_some() {
+                            return Err("assistant_session_deleted".into());
+                        }
+                        if record.session.active_run.is_some() {
+                            return Err("assistant_session_busy".into());
+                        }
+                        store::ensure_new_operation(record, &control.operation_id)?;
+                        authorize(record)?;
+                        record.operations.push(Operation {
+                            id: control.operation_id.clone(),
+                            run_id: control.run_id.clone(),
+                            status: OperationStatus::Running,
+                            media: None,
+                            search_price: None,
+                        });
+                        record.session.active_run = Some(RunRef {
+                            run_id: control.run_id.clone(),
+                            operation_id: control.operation_id.clone(),
+                        });
+                        Ok(())
+                    })
+                })
+            }
+        })
+        .await?;
+        Ok(control)
     }
 
     /// Settle a regeneration's operation, recount the conversation and
@@ -1523,21 +1620,6 @@ pub(in crate::services::assistant) fn still_running(
     Ok(())
 }
 
-fn record_attempt(
-    media: &mut MediaRecord,
-    receipt: Option<&crate::services::assistant::provenance::Receipt>,
-    usage: Option<&Value>,
-) {
-    if media.request_attempts.len() < 2 {
-        media
-            .request_attempts
-            .push(receipt.cloned().unwrap_or_default());
-    }
-    if let Some(usage) = usage.filter(|u| u.is_object()) {
-        media.response_usage = Some(usage.clone());
-    }
-}
-
 fn shown_files(files: &[Attachment]) -> Vec<Value> {
     files
         .iter()
@@ -1564,7 +1646,7 @@ fn material_hint(code: &str) -> String {
 }
 
 /// The files `ids` names, read for a video request, and what they are.
-fn read_materials(
+pub(in crate::services::assistant) fn read_materials(
     record: &SessionRecord,
     root: std::path::PathBuf,
     ids: &[String],
@@ -1723,9 +1805,9 @@ pub struct RegenerateRequest {
     pub confirm_unknown_cost: bool,
 }
 
-enum Regeneration {
+enum Regeneration<V = VideoArgs> {
     Image(ImageArgs),
-    Video(VideoArgs),
+    Video(V),
     Speech(SpeechArgs),
 }
 
@@ -1746,9 +1828,15 @@ fn regeneration_args(
             model,
             size: text("size"),
             quality: text("quality"),
-            n: request.params["n"]
-                .as_u64()
-                .and_then(|n| u8::try_from(n).ok()),
+            output_format: text("outputFormat"),
+            resolution: text("resolution"),
+            aspect_ratio: text("aspectRatio"),
+            complexity: text("complexity"),
+            frame_count: serde_json::from_value(request.params["frameCount"].clone())
+                .map_err(|_| INVALID)?,
+            frame_duration_ms: serde_json::from_value(request.params["frameDurationMs"].clone())
+                .map_err(|_| INVALID)?,
+            n: serde_json::from_value(request.params["n"].clone()).map_err(|_| INVALID)?,
             image_ids: source.input_ids.iter().take(1).cloned().collect(),
         }),
         "video" => {

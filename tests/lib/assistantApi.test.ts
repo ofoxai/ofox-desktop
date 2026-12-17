@@ -524,6 +524,10 @@ describe("sign-in changes", () => {
 describe("assistant error messages", () => {
   it.each([
     ["assistant_session_busy", "assistant.errors.sessionBusy"],
+    [
+      "assistant_video_project_separate_turn",
+      "assistant.errors.videoProjectSeparateTurn",
+    ],
     [new Error("assistant_unknown_apex"), "assistant.errors.unknownApex"],
     [
       { code: "assistant_insufficient_balance", message: "402 credits" },

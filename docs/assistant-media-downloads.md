@@ -1,11 +1,12 @@
 # Assistant media downloads
 
-Only video results use gateway-provided output URLs. Images return bounded base64
-and speech returns binary data from the selected gateway. The model's gateway URL
-and credentials still come from the selected Ofox apex; an artifact host never
-receives the gateway's Authorization header, cookies or proxy credentials.
+Video results and temporary Qwen Image 3.0 / Pro results can use gateway-provided
+output URLs. Other images return bounded base64 and speech returns binary data
+from the selected gateway. The selected Ofox apex determines the gateway URL
+and credentials. Artifact hosts never receive gateway keys, cookies or proxy
+credentials.
 
-The unsigned video URL must be HTTPS, bounded and free of URL user credentials.
+The unsigned result URL must be HTTPS, bounded and free of URL user credentials.
 Known gateway keys in raw or percent-encoded URL text are refused. Local names,
 private/reserved IPv4, mapped/transition IPv6 and non-global IPv6 are rejected.
 Every resolved address must pass; an empty, mixed or excessive answer fails
@@ -31,9 +32,11 @@ infrastructure rather than an Ofox runtime/auth/catalog/key endpoint.
 
 Downloads have bounded connection/overall deadlines, no redirects, no automatic
 generation replay and no transparent compression. Data is streamed to a private
-0600 file under the owner's 0700 `.downloads` directory, at most 200 MiB, with the
-existing MP4 signature check. Three process-wide staging permits remain held
-through file publication or cancellation, including the final attachment copy.
+0600 file under the owner's 0700 `.downloads` directory. Videos require an MP4
+signature and are capped at 200 MiB. Qwen images must have a PNG, JPEG or
+WebP signature and are capped at 30 MiB each. Image links are never persisted.
+A failed image download leaves the outcome unknown. Three process-wide staging
+permits cover downloads, including the final attachment copy for video.
 The socket driver is owned and aborted when the response is dropped.
 
 Partial filenames are generated ownership markers, never provider filenames or

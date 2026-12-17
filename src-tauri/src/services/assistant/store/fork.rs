@@ -89,6 +89,11 @@ impl ForkStage {
         for message in &mut record.messages {
             message.superseded = false;
             message.usage = None;
+            // Keep the conversation text. A fork cannot duplicate the
+            // original project's job references or its approval scope.
+            message.video_project = None;
+            message.video_fact_request = None;
+            message.video_draft_apex = None;
             for a in &message.attachments {
                 needed.insert(a.id.clone());
             }
@@ -390,6 +395,31 @@ mod tests {
             })
             .unwrap();
         (temp, store, record, entries)
+    }
+
+    #[test]
+    fn video_project_stays_in_original_conversation_on_fork() {
+        let (_temp, store, mut record, entries) = fixture();
+        let shot = json!({"id":id(),"duration":3,"sellingPoint":"Shape","composition":"Front","camera":"Push"});
+        record.messages[1].video_project = Some(
+            serde_json::from_value(json!({"title":"First","apex":"ofox.ai","shots":[shot,shot]}))
+                .unwrap(),
+        );
+        let sid = record.session.id.clone();
+        store
+            .mutate(&sid, |saved| {
+                *saved = record.clone();
+                Ok(())
+            })
+            .unwrap();
+        let stage = store.stage_fork(&sid).unwrap();
+        write_bytes(&stage.native_path(), b"native copy\n").unwrap();
+        let fork = stage.publish(record, &entries, "fork", || Ok(())).unwrap();
+        assert_eq!(fork.messages[1].content, "answer");
+        assert!(fork.messages[1].video_project.is_none());
+        let (rows, _) = store.video_projects("ofox.ai").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["sessionId"], sid);
     }
 
     #[test]

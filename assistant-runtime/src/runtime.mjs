@@ -23,7 +23,8 @@ import {
   singleStepResult,
 } from "./task-plan.mjs";
 import { skillTools, skillPrompt } from "./skills.mjs";
-import { mediaTools } from "./media-tools.mjs";
+import { mediaTools, videoSelectionContext } from "./media-tools.mjs";
+import { directorContext } from "./video-director.mjs";
 import { documentTools } from "./document-tools.mjs";
 import { modelActivity } from "./model-activity.mjs";
 import { modelTransport } from "./model-transport.mjs";
@@ -1986,6 +1987,23 @@ export class AssistantRuntime {
           closeoutTimeout || context.localTask?.finalStep,
         );
         const summaryRequest = options?.sessionId !== manager.getSessionId();
+        if (
+          !summaryRequest &&
+          !compactOnly &&
+          (params.media?.videoBrief?.director ||
+            params.media?.videoWriting?.director ||
+            params.media?.videoBrief?.reference)
+        ) {
+          transcript = directorContext(transcript, params);
+        }
+        if (
+          !summaryRequest &&
+          !compactOnly &&
+          (params.media?.videoBrief?.selection ||
+            params.media?.videoBrief?.chapterGoal)
+        ) {
+          transcript = videoSelectionContext(transcript, params);
+        }
         const forceInitialPlan = Boolean(
           !summaryRequest &&
           !compactOnly &&
@@ -2718,9 +2736,19 @@ export class AssistantRuntime {
               vision: model.input.includes("image"),
               // A model that takes tools can pass files on to generation;
               // images it cannot view only while a generation chip is on.
+              planning: Boolean(
+                context.params.media?.videoBrief ||
+                context.params.media?.videoWriting,
+              ),
               generation:
-                Boolean(context.params.media) && params.model?.tools !== false,
-              blindImages: Boolean(context.params.media?.hints?.length),
+                Boolean(context.params.media) &&
+                !context.params.media.videoWriting &&
+                !context.params.media.videoBrief &&
+                params.model?.tools !== false,
+              blindImages:
+                !context.params.media?.videoWriting &&
+                !context.params.media?.videoBrief &&
+                Boolean(context.params.media?.hints?.length),
               imageLimit: MAX_MESSAGE_IMAGES,
               scrub: (value) => scrubSecrets(value, secrets),
               signal: context.abort.signal,

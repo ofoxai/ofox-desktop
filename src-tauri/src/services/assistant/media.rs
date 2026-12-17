@@ -1,5 +1,6 @@
 //! Image requests stay in Rust; a submitted request is never replayed after
 //! an ambiguous response. Only a refused key permits one deliberate retry.
+mod svg;
 use super::catalog::ImageCapabilities;
 use base64::Engine;
 use rust_decimal::Decimal;
@@ -18,18 +19,93 @@ pub(super) const MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
 pub struct ImageRequest {
     pub size: Option<String>,
     pub quality: Option<String>,
+    pub resolution: Option<String>,
+    pub aspect_ratio: Option<String>,
+    pub output_format: Option<String>,
+    pub complexity: Option<String>,
+    pub frame_count: Option<u8>,
+    pub frame_duration_ms: Option<u32>,
     pub n: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_model: Option<String>,
     pub input_attachment_id: Option<String>,
 }
 
 impl ImageRequest {
+    // Only the host selects the separately billed writer, never a tool argument.
+    pub fn set_svg_writer(
+        &mut self,
+        chat_id: &str,
+        models: &[super::catalog::Model],
+    ) -> Result<(), String> {
+        if self.output_format.as_deref() != Some("svg") {
+            return Ok(());
+        }
+        let id = if chat_id.starts_with("openai/") {
+            chat_id
+        } else {
+            "openai/gpt-6.1-sol"
+        };
+        let writer = models
+            .iter()
+            .find(|m| m.id == id && m.kind == super::catalog::Kind::Chat)
+            .and_then(|m| m.id.strip_prefix("openai/"))
+            .ok_or(super::media_tools::NO_MODEL)?;
+        self.svg_model = Some(writer.to_owned());
+        Ok(())
+    }
+    pub fn batch_limit(id: &str) -> usize {
+        match id {
+            "qwen/qwen-image-3.0" | "qwen/qwen-image-3.0-pro" => 6,
+            _ => 10,
+        }
+    }
     pub fn count(&self) -> usize {
         self.n.unwrap_or(1) as usize
     }
+    pub fn accepts_size(caps: &ImageCapabilities, size: &str, gif: bool) -> bool {
+        if gif {
+            return size == "512x512";
+        }
+        caps.sizes.iter().any(|s| s == size)
+            || caps
+                .custom_size
+                .as_ref()
+                .is_some_and(|limits| limits.accepts(size))
+    }
     pub fn validate(&self, caps: &ImageCapabilities) -> Result<(), String> {
+        let gif = self.output_format.as_deref() == Some("gif");
+        let svg = self.output_format.as_deref() == Some("svg");
         if !(1..=10).contains(&self.count())
+            || self
+                .output_format
+                .as_ref()
+                .is_some_and(|v| !caps.output_formats.contains(v))
+            || self
+                .complexity
+                .as_ref()
+                .is_some_and(|v| !caps.complexities.contains(v))
+            || self
+                .resolution
+                .as_ref()
+                .is_some_and(|v| !caps.resolutions.contains(v))
+            || self
+                .aspect_ratio
+                .as_ref()
+                .is_some_and(|v| !caps.aspect_ratios.contains(v))
+            || (svg && (self.input_attachment_id.is_some() || self.count() != 1))
+            || (!svg && self.svg_model.is_some())
+            || (!gif && (self.frame_count.is_some() || self.frame_duration_ms.is_some()))
+            || self.frame_count.is_some_and(|v| !(2..=16).contains(&v))
+            || self
+                .frame_duration_ms
+                .is_some_and(|v| v < 20 || v % 10 != 0)
+            || (gif && self.size.is_some() && self.frame_count == Some(2))
             || (self.n.is_some() && !caps.n)
-            || self.size.as_ref().is_some_and(|s| !caps.sizes.contains(s))
+            || self
+                .size
+                .as_ref()
+                .is_some_and(|s| !Self::accepts_size(caps, s, gif))
             || self
                 .quality
                 .as_ref()
@@ -44,6 +120,68 @@ impl ImageRequest {
         }
         Ok(())
     }
+}
+
+pub(super) fn request_cost(
+    model: &super::catalog::Model,
+    request: &ImageRequest,
+    usage: &Value,
+    writer: Option<&super::catalog::Model>,
+) -> Option<Decimal> {
+    let rate = |price: Option<&String>| {
+        price?
+            .parse::<Decimal>()
+            .ok()
+            .filter(|v| !v.is_sign_negative())
+    };
+    let caps = model.image.as_ref()?;
+    if let Some(prompt) = usage["promptTokenCount"].as_u64() {
+        // Native Gemini bills image output separately from text and thoughts.
+        let images = usage["candidatesTokensDetails"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["modality"] == "IMAGE")
+            .try_fold(0_u64, |sum, row| {
+                sum.checked_add(row["tokenCount"].as_u64()?)
+            })?;
+        if images == 0 {
+            return None;
+        }
+        let other = usage["candidatesTokenCount"]
+            .as_u64()?
+            .checked_sub(images)?
+            .checked_add(usage["thoughtsTokenCount"].as_u64().unwrap_or(0))?;
+        let input =
+            Decimal::from(prompt).checked_mul(rate(model.input_price_per_million.as_ref())?)?;
+        let text =
+            Decimal::from(other).checked_mul(rate(model.output_price_per_million.as_ref())?)?;
+        let output = Decimal::from(images)
+            .checked_mul(rate(Some(&caps.token_pricing.as_ref()?.output_image))?)?;
+        return input
+            .checked_add(text)?
+            .checked_add(output)?
+            .checked_div(Decimal::from(1_000_000));
+    }
+    let base = cost(
+        caps,
+        usage,
+        request.count(),
+        request.input_attachment_id.is_some(),
+    )?;
+    if request.output_format.as_deref() != Some("svg") {
+        return Some(base);
+    }
+    let writer = writer?;
+    let svg = &usage["svg_usage"];
+    let input = Decimal::from(svg["input_tokens"].as_u64()?)
+        .checked_mul(rate(writer.input_price_per_million.as_ref())?)?;
+    let output = Decimal::from(svg["output_tokens"].as_u64()?)
+        .checked_mul(rate(writer.output_price_per_million.as_ref())?)?;
+    base.checked_add(
+        input
+            .checked_add(output)?
+            .checked_div(Decimal::from(1_000_000))?,
+    )
 }
 
 pub(super) fn cost(
@@ -90,11 +228,30 @@ pub(super) fn cost(
 /// `None` for a per-image price (that price is used as it is), an edit, or a
 /// model without token prices.
 pub(super) fn token_upper_bound(
+    model_id: &str,
     caps: &ImageCapabilities,
     prompt: &str,
     request: &ImageRequest,
 ) -> Option<Decimal> {
-    if caps.per_image_price.is_some() || request.input_attachment_id.is_some() {
+    // The legacy token table is not a bound for 2.5, 2.6 or other
+    // vendors. Use count-only plans until a reliable bound is published.
+    if !matches!(model_id, "openai/gpt-image-2" | "openai/gpt-image-1.5")
+        || caps.per_image_price.is_some()
+        || request.input_attachment_id.is_some()
+        || request
+            .output_format
+            .as_deref()
+            .is_some_and(|v| matches!(v, "svg" | "gif"))
+        || request.resolution.is_some()
+        || request
+            .quality
+            .as_deref()
+            .is_some_and(|v| matches!(v, "xhigh" | "max"))
+        || request
+            .size
+            .as_deref()
+            .is_some_and(|s| !matches!(s, "1024x1024" | "1536x1024" | "1024x1536"))
+    {
         return None;
     }
     let rates = caps.token_pricing.as_ref()?;
@@ -117,27 +274,28 @@ pub(super) fn token_upper_bound(
         .checked_div(Decimal::from(1_000_000))
 }
 
+#[cfg(test)]
 pub(super) fn decode(value: &Value, expected: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
     let data = value["data"]
         .as_array()
         .filter(|a| a.len() == expected && (1..=10).contains(&expected))
         .ok_or(UNKNOWN)?;
-    data.iter()
-        .map(|item| {
-            let encoded = item["b64_json"]
-                .as_str()
-                .filter(|s| s.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4)
-                .ok_or(UNKNOWN)?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .map_err(|_| UNKNOWN)?;
-            if bytes.len() > MAX_IMAGE_BYTES {
-                return Err(UNKNOWN.into());
-            }
-            let ext = image_type(&bytes).ok_or(UNKNOWN)?;
-            Ok((ext.into(), bytes))
-        })
-        .collect()
+    data.iter().map(decode_item).collect()
+}
+
+pub(super) fn decode_item(item: &Value) -> Result<(String, Vec<u8>), String> {
+    let encoded = item["b64_json"]
+        .as_str()
+        .filter(|s| s.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4)
+        .ok_or(UNKNOWN)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| UNKNOWN)?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(UNKNOWN.into());
+    }
+    let ext = image_type(&bytes).ok_or(UNKNOWN)?;
+    Ok((ext.into(), bytes))
 }
 
 pub(super) fn image_type(bytes: &[u8]) -> Option<&'static str> {
@@ -149,6 +307,8 @@ pub(super) fn image_type(bytes: &[u8]) -> Option<&'static str> {
         Some("gif")
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         Some("webp")
+    } else if svg::is_static(bytes) {
+        Some("svg")
     } else {
         None
     }
@@ -169,8 +329,9 @@ mod tests {
             quality: quality.map(Into::into),
             ..ImageRequest::default()
         };
-        let bound =
-            |size, quality| token_upper_bound(&caps(), "ab", &request(size, quality)).unwrap();
+        let bound = |size, quality| {
+            token_upper_bound("openai/gpt-image-2", &caps(), "ab", &request(size, quality)).unwrap()
+        };
         // 2 prompt bytes at $5/M plus 1.5 x the published output tokens at $30/M.
         assert_eq!(
             bound(Some("1024x1024"), Some("low")),
@@ -192,15 +353,40 @@ mod tests {
         // A per-image price, an edit or a model without token prices gives no bound here.
         let mut fixed = caps();
         fixed.per_image_price = Some("0.02".into());
-        assert!(token_upper_bound(&fixed, "ab", &request(None, None)).is_none());
+        assert!(
+            token_upper_bound("openai/gpt-image-2", &fixed, "ab", &request(None, None)).is_none()
+        );
         let edit = ImageRequest {
             input_attachment_id: Some("a".into()),
             ..ImageRequest::default()
         };
-        assert!(token_upper_bound(&caps(), "ab", &edit).is_none());
+        assert!(token_upper_bound("openai/gpt-image-2", &caps(), "ab", &edit).is_none());
         let mut unpriced = caps();
         unpriced.token_pricing = None;
-        assert!(token_upper_bound(&unpriced, "ab", &request(None, None)).is_none());
+        assert!(
+            token_upper_bound("openai/gpt-image-2", &unpriced, "ab", &request(None, None))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn legacy_budget_does_not_underprice_new_image_models() {
+        let request = ImageRequest {
+            size: Some("1024x1024".into()),
+            quality: Some("low".into()),
+            ..Default::default()
+        };
+        for id in [
+            "openai/gpt-image-2.6-flare",
+            "openai/gpt-image-2.6-sunburst",
+            "openai/gpt-image-2.5-flare",
+            "google/gemini-nano-banana-3",
+        ] {
+            assert!(
+                token_upper_bound(id, &caps(), "ab", &request).is_none(),
+                "{id}"
+            );
+        }
     }
 
     fn caps() -> ImageCapabilities {
@@ -210,6 +396,12 @@ mod tests {
             n: true,
             sizes: vec!["1024x1024".into()],
             qualities: vec!["low".into()],
+            custom_size: None,
+            output_formats: vec![],
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            native_formats: vec![],
+            complexities: vec![],
             per_image_price: None,
             token_pricing: Some(ImageTokenPricing {
                 input: Some("5".into()),

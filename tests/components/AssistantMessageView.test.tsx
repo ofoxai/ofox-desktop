@@ -1183,3 +1183,115 @@ it("keeps a background connection failure out of a plain translation reply", () 
   expect(screen.queryByRole("list", { name: "MCP tool steps" })).toBeNull();
   expect(screen.queryByText(/Third-party MCP charges/)).toBeNull();
 });
+
+it.each([
+  "## 预算建议\n| 制作预算 | ¥2,000 |",
+  "## Production budget\nEstimate $300",
+  "### 制作予算\n20,000円",
+])(
+  "keeps unverified storyboard prices out of the main reply and leaves ordinary chat intact: %s",
+  async (budget) => {
+    const content = "Creative brief\n\n" + budget;
+    const videoProject = {
+      title: "Glass",
+      shots: [
+        {
+          id: "s",
+          duration: 5,
+          sellingPoint: "Glass",
+          composition: "Front",
+          camera: "Pan",
+        },
+      ],
+    };
+    const { rerender } = render(
+      view({ content, status: "completed", videoProject }),
+    );
+    expect(screen.getByText("Creative brief")).toBeVisible();
+    expect(screen.getByText(/unverified prices/i)).toBeVisible();
+    expect(copyButtonRenders).toHaveBeenCalledWith("Creative brief");
+    await userEvent.click(screen.getByText(/unverified prices/i));
+    expect(screen.getByText(/2,000|300|20,000/)).toBeVisible();
+    rerender(view({ content, status: "completed" }));
+    expect(markdown).toHaveBeenLastCalledWith(content);
+  },
+);
+
+it("keeps a product price when an unrelated line links to the project budget", () => {
+  const content = "镜头一，字幕「售价 ¥199」\n\n请到选模与预算查看费用。";
+  render(
+    view({
+      content,
+      status: "completed",
+      videoProject: {
+        title: "Glass",
+        shots: [
+          {
+            id: "s",
+            duration: 5,
+            sellingPoint: "Glass",
+            composition: "Front",
+            camera: "Pan",
+          },
+        ],
+      },
+    }),
+  );
+  expect(copyButtonRenders).toHaveBeenCalledWith(content);
+  expect(screen.queryByText(/unverified prices/i)).toBeNull();
+});
+
+it("only offers original narration inside an archived estimate", async () => {
+  const content = "Creative brief\n\n## Budget\n$300";
+  const onSpeak = vi.fn();
+  const message = view({
+    content,
+    status: "completed",
+    videoProject: {
+      title: "Glass",
+      shots: [
+        {
+          id: "s",
+          duration: 5,
+          sellingPoint: "Glass",
+          composition: "Front",
+          camera: "Pan",
+        },
+      ],
+    },
+  });
+  render(cloneElement(message, { onSpeak }));
+  expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull();
+  await userEvent.click(screen.getByText(/unverified prices/i));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Read original reply" }),
+  );
+  expect(onSpeak).toHaveBeenCalledWith("m", content);
+});
+
+it("recognizes a bold cost heading and preserves ad copy with product pricing on the previous line", () => {
+  const lead = "镜头一，字幕「售价 ¥199」\n请到选模与预算查看费用。";
+  const videoProject = {
+    title: "Glass",
+    shots: [
+      {
+        id: "s",
+        duration: 5,
+        sellingPoint: "Glass",
+        composition: "Front",
+        camera: "Pan",
+      },
+    ],
+  };
+  render(
+    view({
+      content:
+        lead +
+        "\n\n**预算建议**\n\n| 项目 | 金额 |\n|---|---|\n| 总计 | ¥2,000 |",
+      status: "completed",
+      videoProject,
+    }),
+  );
+  expect(copyButtonRenders).toHaveBeenCalledWith(lead);
+  expect(screen.getByText(/unverified prices/i)).toBeVisible();
+});

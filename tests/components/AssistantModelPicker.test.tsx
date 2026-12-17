@@ -454,7 +454,8 @@ it("shows video prices per second and capabilities rather than zero token prices
   const list = await open();
   const option = within(list).getByRole("option");
   // The name keeps its line: the price sits beside it, the rest below.
-  expect(within(option).getByText("From $0.04/s")).toBeInTheDocument();
+  expect(within(option).getByText("Catalog $0.04/s")).toBeInTheDocument();
+  expect(screen.getByText(/Storyboard estimates use/)).toBeVisible();
   expect(
     within(option).getByText("4–15 s · 480p / 1080p · Audio"),
   ).toBeInTheDocument();

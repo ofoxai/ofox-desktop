@@ -76,6 +76,11 @@ pub async fn assistant_list_sessions(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_list_video_projects(host: Host<'_>) -> Result<Value, String> {
+    host.list_video_projects().await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn assistant_usage_summary(host: Host<'_>) -> Result<Value, String> {
     host.usage_summary().await
 }
@@ -538,6 +543,9 @@ fn runtime_dir_for(
 }
 
 impl Environment for AssistantEnvironment {
+    fn director_source(&self) -> Option<store::director_update::Source> {
+        store::director_update::Source::configured()
+    }
     fn skill_database(&self) -> Result<std::sync::Arc<crate::Database>, String> {
         Ok(self.app.state::<crate::store::AppState>().db.clone())
     }
@@ -1019,6 +1027,61 @@ mod tests {
     }
 }
 
+/// Imported clips are chosen in a native dialog. IPC carries attachment IDs only.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_cut(
+    app: tauri::AppHandle,
+    host: Host<'_>,
+    request: crate::services::assistant::video_cut::Request,
+) -> Result<Option<crate::services::assistant::video_cut::Library>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let audio = matches!(
+        request.action,
+        crate::services::assistant::video_cut::Action::ImportAudio
+    );
+    let logo = matches!(
+        request.action,
+        crate::services::assistant::video_cut::Action::ImportImage
+    );
+    let model = matches!(
+        request.action,
+        crate::services::assistant::video_cut::Action::ImportModel
+    );
+    let folder = matches!(
+        request.action,
+        crate::services::assistant::video_cut::Action::Deliver { .. }
+    );
+    host.video_cut(request, move || {
+        let picker = app.dialog().file();
+        if folder {
+            return picker
+                .blocking_pick_folder()
+                .map(|file| {
+                    file.into_path()
+                        .map_err(|_| attachments::UNREADABLE.to_string())
+                })
+                .transpose();
+        }
+        let picker = if audio {
+            picker.add_filter("WAV / MP3", &["wav", "mp3"])
+        } else if model {
+            picker.add_filter("Wavefront OBJ", &["obj"])
+        } else if logo {
+            picker.add_filter("PNG / JPEG / WebP", &["png", "jpg", "jpeg", "webp"])
+        } else {
+            picker.add_filter("MP4", &["mp4"])
+        };
+        picker
+            .blocking_pick_file()
+            .map(|file| {
+                file.into_path()
+                    .map_err(|_| attachments::UNREADABLE.to_string())
+            })
+            .transpose()
+    })
+    .await
+}
+
 /// The destination comes only from the native save dialog, never IPC; `open`
 /// opens that saved path with the OS default app and nothing else.
 #[tauri::command(rename_all = "camelCase")]
@@ -1051,6 +1114,54 @@ pub async fn assistant_save_media(
         },
     )
     .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_revision(
+    host: Host<'_>,
+    request: crate::services::assistant::video_revision::Request,
+) -> Result<crate::services::assistant::video_revision::View, String> {
+    host.video_revision(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_budget(
+    host: Host<'_>,
+    request: crate::services::assistant::video_budget::Request,
+) -> Result<crate::services::assistant::video_budget::Budget, String> {
+    host.video_budget(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_platforms(
+    host: Host<'_>,
+    request: crate::services::assistant::video_platforms::Request,
+) -> Result<crate::services::assistant::video_platforms::View, String> {
+    host.video_platforms(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_frame_quote(
+    host: Host<'_>,
+    request: crate::services::assistant::video_budget::frame::FrameQuoteRequest,
+) -> Result<crate::services::assistant::video_budget::frame::FrameOffer, String> {
+    host.video_frame_quote(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_quality(
+    host: Host<'_>,
+    request: crate::services::assistant::video_cut::quality::Request,
+) -> Result<crate::services::assistant::video_cut::quality::Review, String> {
+    host.video_quality(request).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn assistant_video_retake(
+    host: Host<'_>,
+    request: crate::services::assistant::video_budget::retake::Request,
+) -> Result<serde_json::Value, String> {
+    host.video_retake(request).await
 }
 
 #[tauri::command(rename_all = "camelCase")]

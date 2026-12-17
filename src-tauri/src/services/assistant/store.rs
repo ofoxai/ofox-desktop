@@ -13,6 +13,7 @@
 //! writers to one file are serialized in this process. A damaged file is an
 //! error for that session; it is never read as, or overwritten by, an empty one.
 mod backup;
+pub mod director_update;
 mod downloads;
 mod fork;
 mod lifecycle;
@@ -437,6 +438,48 @@ impl AssistantStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         Ok(list)
+    }
+
+    /// A fresh projection of the same saved replies the workspace opens.
+    /// Never cache projects in the global tools library or copy attachments,
+    /// activity, draft text or billing data into a separate record.
+    pub(super) fn video_projects(&self, apex: &str) -> Result<(Vec<Value>, usize), String> {
+        let mut projects = Vec::new();
+        let mut unreadable = 0;
+        if !real_dir(&self.root)? {
+            return Ok((projects, unreadable));
+        }
+        for sid in self.session_ids()? {
+            let record = match read_listed(&self.root, &sid) {
+                Ok(Some(record)) if record.session.deleted_at.is_none() => record,
+                Ok(_) => continue,
+                Err(_) => {
+                    unreadable += 1;
+                    continue;
+                }
+            };
+            for message in record.messages {
+                let Some(plan) = message.video_project else {
+                    continue;
+                };
+                if message.role != "assistant"
+                    || message.status != "completed"
+                    || message.superseded
+                    || plan.apex.as_deref() != Some(apex)
+                    || plan.shots.is_empty()
+                {
+                    continue;
+                }
+                projects.push(json!({
+                    "sessionId":sid,"messageId":message.id,"title":plan.title,
+                    "chapter":plan.chapter.as_ref().map(|c|json!({"number":c.number,"count":c.count})),
+                    "createdAt":message.created_at,"shotCount":plan.shots.len(),
+                    "duration":plan.shots.iter().map(|shot|u64::from(shot.duration)).sum::<u64>()
+                }));
+            }
+        }
+        projects.sort_by_key(|row| std::cmp::Reverse(row["createdAt"].as_i64()));
+        Ok((projects, unreadable))
     }
 
     pub fn load_detail(&self, sid: &str) -> Result<Detail, String> {
@@ -1672,6 +1715,7 @@ mod tests {
 
     fn send(sid: &str, edit: Option<&str>, regenerate: Option<&str>) -> SendRequest {
         SendRequest {
+            video_reference: None,
             file_references: vec![],
             replace_file_references: false,
             presentation_workflow_version: None,

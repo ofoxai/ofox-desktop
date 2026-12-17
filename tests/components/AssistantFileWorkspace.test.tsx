@@ -81,17 +81,21 @@ const ready = () => within(pane()).findByRole("img");
 
 function TranscriptPreviewWorkspace({
   files,
+  videoProjects,
 }: {
   files: AssistantAttachment[];
+  videoProjects?: typeof plans;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   return (
     <AssistantFileWorkspace
       {...props()}
       files={files}
+      videoProjects={videoProjects}
       selectedId={selectedId}
       onSelect={setSelectedId}
     >
+      {videoProjects && props().children}
       {files.map((attachment) => (
         <button
           key={attachment.id}
@@ -151,6 +155,201 @@ beforeEach(async () => {
   api.page.mockImplementation(async ({ page }) => result(page));
 });
 afterEach(() => vi.restoreAllMocks());
+
+const plans = ["Night edition", "Daylight"].map((title, index) => ({
+  messageId: `project-${index}`,
+  plan: {
+    title,
+    shots: [
+      {
+        id: "hero",
+        duration: 68,
+        sellingPoint: "Silhouette",
+        composition: "Front",
+        camera: "Dolly in",
+      },
+    ],
+  },
+}));
+
+describe("video storyboard workspace", () => {
+  it("distinguishes duplicate titles, scopes explicit edits to this branch and forgets stale targets", async () => {
+    const twins = plans.map((p) => ({
+      ...p,
+      plan: { ...p.plan, title: "Dawn" },
+    }));
+    const choose = vi.fn();
+    const view = (videoProjects: typeof plans) => (
+      <AssistantFileWorkspace
+        {...props()}
+        files={[]}
+        selectedId={null}
+        onVideoProjectChange={choose}
+        videoProjects={videoProjects}
+      />
+    );
+    const page = render(view(twins));
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "project-1" }),
+      false,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Switch preview" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "2 · Dawn" }),
+    ).toHaveAttribute("aria-current", "true");
+    await userEvent.click(screen.getByRole("menuitem", { name: "1 · Dawn" }));
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "project-0" }),
+      true,
+    );
+    page.rerender(view(twins.slice(1)));
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "project-1" }),
+      true,
+    );
+    page.rerender(view(twins));
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "project-1" }),
+      false,
+    );
+  });
+  it("reopens the latest storyboard after closing an older one and keeps both selectable", async () => {
+    render(<TranscriptPreviewWorkspace files={[]} videoProjects={plans} />);
+    const switcher = () =>
+      screen.getByRole("button", { name: "Switch preview" });
+    await userEvent.click(switcher());
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Night edition" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Night edition" }),
+    ).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close storyboard" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open storyboard" }),
+    );
+    expect(screen.getByRole("heading", { name: "Daylight" })).toBeVisible();
+    await userEvent.click(switcher());
+    expect(
+      await screen.findByRole("menuitem", { name: "Night edition" }),
+    ).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "Daylight" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+  });
+  it.each([
+    ["en", en],
+    ["zh", zh],
+    ["ja", ja],
+  ] as const)(
+    "allows keyboard navigation in a narrow %s workspace",
+    async (language, messages) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        width: 635,
+        right: 635,
+      } as DOMRect);
+      i18n.addResourceBundle(language, "translation", messages, true, true);
+      await i18n.changeLanguage(language);
+      const words = messages.assistant.storyboard;
+      render(<TranscriptPreviewWorkspace files={[]} videoProjects={plans} />);
+      const panel = screen.getByRole("complementary", { name: words.title });
+      expect(within(panel).getByText("Daylight")).toBeVisible();
+      expect(within(panel).getByText(words.composition)).toBeVisible();
+      expect(within(panel).getByText(words.camera)).toBeVisible();
+      expect(within(panel).getByText("00:00 – 01:08")).toBeVisible();
+      const input = screen.getByRole("textbox", { name: "Message" });
+      await userEvent.click(
+        screen.getByRole("button", { name: messages.assistant.chat }),
+      );
+      expect(panel).toHaveClass("hidden");
+      await userEvent.click(screen.getByRole("button", { name: words.tab }));
+      expect(panel).not.toHaveClass("hidden");
+      within(panel).getByRole("button", { name: words.close }).focus();
+      await userEvent.keyboard("{Escape}");
+      expect(screen.getByRole("button", { name: words.open })).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      expect(screen.getByRole("heading", { name: "Daylight" })).toHaveFocus();
+      expect(input).toHaveValue("Keep this draft");
+      expect(api.manifest).not.toHaveBeenCalled();
+    },
+  );
+
+  it("switches between existing storyboards and a document without losing the draft", async () => {
+    render(<TranscriptPreviewWorkspace files={[file]} videoProjects={plans} />);
+    const switchTo = async (name: string) => {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Switch preview" }),
+      );
+      await userEvent.click(await screen.findByRole("menuitem", { name }));
+    };
+    await switchTo("Night edition");
+    expect(
+      screen.getByRole("heading", { name: "Night edition" }),
+    ).toBeVisible();
+    await switchTo(file.name);
+    await ready();
+    await switchTo("Daylight");
+    expect(screen.getByRole("heading", { name: "Daylight" })).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("Keep this draft");
+    expect(api.manifest).toHaveBeenCalledTimes(1);
+  });
+
+  it("reveals a newly completed storyboard over an open file only once", async () => {
+    const view = (videoProjects: typeof plans) => (
+      <TranscriptPreviewWorkspace
+        files={[file]}
+        videoProjects={videoProjects}
+      />
+    );
+    const ui = render(view([]));
+    const openFile = () =>
+      userEvent.click(
+        screen.getByRole("button", {
+          name: `Open transcript attachment ${file.name}`,
+        }),
+      );
+    await openFile();
+    await ready();
+    ui.rerender(view(plans));
+    expect(screen.getByRole("heading", { name: "Daylight" })).toBeVisible();
+    await openFile();
+    await ready();
+    ui.rerender(view([...plans]));
+    expect(pane()).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("Keep this draft");
+  });
+
+  it("keeps dismissal scoped to the current project and account", async () => {
+    const p = { ...props(), files: [], selectedId: null };
+    const ui = render(
+      <AssistantFileWorkspace {...p} videoProjects={plans.slice(0, 1)} />,
+    );
+    const close = () =>
+      userEvent.click(screen.getByRole("button", { name: "Close storyboard" }));
+    await close();
+    ui.rerender(<AssistantFileWorkspace {...p} videoProjects={plans} />);
+    expect(screen.getByText("Daylight")).toBeVisible();
+    await close();
+    ui.rerender(
+      <AssistantFileWorkspace
+        {...p}
+        authority={{ ...authority, expectedOwner: "new" }}
+        videoProjects={plans}
+      />,
+    );
+    expect(screen.getByText("Daylight")).toBeVisible();
+    ui.rerender(<AssistantFileWorkspace {...p} />);
+    expect(screen.queryByText("Daylight")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Open storyboard" }),
+    ).toBeNull();
+  });
+});
 
 describe("real generated file workspace", () => {
   it("shows the saved slide immediately while the full page is rendering", async () => {

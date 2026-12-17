@@ -17,6 +17,77 @@ use serde_json::json;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 impl AssistantHost {
+    pub(super) async fn image_cost(
+        &self,
+        apex: &str,
+        model: &Model,
+        params: &ImageRequest,
+        usage: &serde_json::Value,
+    ) -> Option<String> {
+        let catalog = if params.svg_model.is_some() {
+            Some(self.models(apex).await.ok()?)
+        } else {
+            None
+        };
+        let writer = catalog.as_ref().and_then(|c| {
+            c.models
+                .iter()
+                .find(|m| m.id.strip_prefix("openai/") == params.svg_model.as_deref())
+        });
+        media::request_cost(model, params, usage, writer).map(|n| n.normalize().to_string())
+    }
+
+    // Qwen returns temporary OSS links. Fetch only for the documented routes,
+    // using the same public-address checks and unsigned transport as videos.
+    pub(super) async fn image_outputs(
+        &self,
+        control: &RunControl,
+        client: &reqwest::Client,
+        model: &str,
+        value: &serde_json::Value,
+        params: &ImageRequest,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        self.validate_run(control)?;
+        let mut images = Vec::new();
+        let data = value["data"]
+            .as_array()
+            .filter(|v| v.len() == params.count())
+            .ok_or(media::UNKNOWN)?;
+        for item in data {
+            let (ext, bytes) = if matches!(model, "qwen/qwen-image-3.0" | "qwen/qwen-image-3.0-pro")
+                && item.get("b64_json").is_none()
+            {
+                let url = item["url"].as_str().ok_or(media::UNKNOWN)?;
+                let proxy = blocking({
+                    let env = self.env.clone();
+                    move || Ok(env.proxy())
+                })
+                .await?;
+                self.validate_run(control)?;
+                let bytes = super::download::get_image(
+                    self.store(&control.identity.owner)?,
+                    url,
+                    proxy,
+                    client,
+                    &control.secrets(),
+                )
+                .await?;
+                self.validate_run(control)?;
+                (
+                    media::image_type(&bytes).ok_or(media::UNKNOWN)?.to_owned(),
+                    bytes,
+                )
+            } else {
+                media::decode_item(item)?
+            };
+            if (ext == "svg") != (params.output_format.as_deref() == Some("svg")) {
+                return Err(media::UNKNOWN.into());
+            }
+            images.push((ext, bytes));
+        }
+        Ok(images)
+    }
+
     /// Finish only the local history write after a crash; never re-submit.
     pub(super) async fn repair_media_history(
         &self,
@@ -127,7 +198,13 @@ impl AssistantHost {
         {
             return Err(media::INVALID.into());
         }
-        let params = request.media.clone().unwrap_or_default();
+        let mut params = request.media.clone().unwrap_or_default();
+        if params.output_format.as_deref() == Some("svg") {
+            params.set_svg_writer("", &self.models(&identity.apex).await?.models)?;
+        }
+        if params.count() > ImageRequest::batch_limit(&model.id) {
+            return Err(media::INVALID.into());
+        }
         params.validate(model.image.as_ref().ok_or(media::INVALID)?)?;
         let selected = match &params.input_attachment_id {
             None if request.attachment_ids.is_empty() => vec![],
@@ -316,14 +393,12 @@ impl AssistantHost {
             native: None,
         })?;
         self.validate_run(control)?;
-        let images = media::decode(&response, params.count())?;
-        media.cost = media::cost(
-            model.image.as_ref().ok_or(media::INVALID)?,
-            &response["usage"],
-            params.count(),
-            input.is_some(),
-        )
-        .map(|n| n.normalize().to_string());
+        let images = self
+            .image_outputs(control, &client, &model.id, &response, &params)
+            .await?;
+        media.cost = self
+            .image_cost(&control.identity.apex, model, &params, &response["usage"])
+            .await;
         media.status = "completed".into();
         let files = blocking({
             let store = self.store(&control.identity.owner)?;

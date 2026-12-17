@@ -41,6 +41,7 @@ export function AssistantModelPicker({
   useEffect(() => setKind(selectedKind), [selectedKind, value]);
 
   const options = useModelOptions(models, kind);
+  const showRates = kind === "video" && options.some((option) => option.meta);
 
   const count = (of: AssistantModelKind) =>
     models.filter((model) => kindOf(model) === of).length;
@@ -73,7 +74,7 @@ export function AssistantModelPicker({
       triggerClassName="!max-w-[min(250px,100%)]"
       options={options}
       head={
-        (switchable || partial) && (
+        (switchable || partial || showRates) && (
           // A click here must not take the focus off the search field or the
           // highlighted option, where the keyboard works the list.
           <div
@@ -106,6 +107,7 @@ export function AssistantModelPicker({
               />
             )}
             {partial && <p>{t("assistant.modelsPartial")}</p>}
+            {showRates && <p>{t("assistant.video.catalogHint")}</p>}
           </div>
         )
       }

@@ -211,6 +211,12 @@ pub(super) struct Downloaded {
     inner: tempfile::NamedTempFile,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
+impl AsMut<std::fs::File> for Downloaded {
+    fn as_mut(&mut self) -> &mut std::fs::File {
+        self.as_file_mut()
+    }
+}
+
 impl std::ops::Deref for Downloaded {
     type Target = tempfile::NamedTempFile;
     fn deref(&self) -> &Self::Target {
@@ -292,6 +298,44 @@ pub(super) async fn get(
     metadata: &reqwest::Client,
     secrets: &[String],
 ) -> Result<Downloaded, String> {
+    get_media(store, value, proxy, metadata, secrets, false).await
+}
+
+pub(super) async fn get_image(
+    store: AssistantStore,
+    value: &str,
+    proxy: Option<RunProxy>,
+    metadata: &reqwest::Client,
+    secrets: &[String],
+) -> Result<Vec<u8>, String> {
+    // This image may already be billed. A temporary image URL cannot
+    // use the persistent video job's retry workflow.
+    let mut file = get_media(store, value, proxy, metadata, secrets, true)
+        .await
+        .map_err(|code| {
+            if code == FAILED {
+                super::media::UNKNOWN.to_string()
+            } else {
+                code
+            }
+        })?;
+    blocking(move || {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|_| super::media::UNKNOWN)?;
+        Ok(bytes)
+    })
+    .await
+}
+
+async fn get_media(
+    store: AssistantStore,
+    value: &str,
+    proxy: Option<RunProxy>,
+    metadata: &reqwest::Client,
+    secrets: &[String],
+    image: bool,
+) -> Result<Downloaded, String> {
     if value.len() > 8192 || !secret_free(value, secrets) {
         return Err(FAILED.into());
     }
@@ -316,7 +360,12 @@ pub(super) async fn get(
         )
         .await
         .map_err(|_| FAILED)??;
-        let inner = collect_video(store, response, super::video::MAX_VIDEO_BYTES).await?;
+        let cap = if image {
+            super::media::MAX_IMAGE_BYTES as u64
+        } else {
+            super::video::MAX_VIDEO_BYTES
+        };
+        let inner = collect_media(store, response, cap, image).await?;
         Ok(Downloaded {
             inner,
             _permit: permit,
@@ -325,10 +374,20 @@ pub(super) async fn get(
     .await
     .map_err(|_| FAILED)?
 }
+#[cfg(test)]
 async fn collect_video(
+    store: AssistantStore,
+    network: NetworkResponse,
+    cap: u64,
+) -> Result<tempfile::NamedTempFile, String> {
+    collect_media(store, network, cap, false).await
+}
+
+async fn collect_media(
     store: AssistantStore,
     mut network: NetworkResponse,
     cap: u64,
+    image: bool,
 ) -> Result<tempfile::NamedTempFile, String> {
     let response = &mut network.response;
     let encoding = response
@@ -372,7 +431,15 @@ async fn collect_video(
         file.seek(SeekFrom::Start(0)).map_err(|_| FAILED)?;
         let mut head = [0_u8; 12];
         file.read_exact(&mut head).map_err(|_| FAILED)?;
-        if &head[4..8] != b"ftyp" {
+        let valid = if image {
+            matches!(
+                super::media::image_type(&head),
+                Some("png" | "jpg" | "webp")
+            )
+        } else {
+            &head[4..8] == b"ftyp"
+        };
+        if !valid {
             return Err(FAILED.into());
         }
         file.seek(SeekFrom::Start(0)).map_err(|_| FAILED)?;

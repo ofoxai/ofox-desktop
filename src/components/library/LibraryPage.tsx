@@ -31,20 +31,26 @@ import { LibrarySection } from "./LibrarySection";
 import { LibraryMcpTable } from "./LibraryMcpTable";
 import { LibrarySkillsPage } from "./LibrarySkillsPage";
 import { LibraryScenarioWizard } from "./LibraryScenarioWizard";
+import { LibraryVideoProjects } from "./LibraryVideoProjects";
 import { libraryScroller, type LibraryLeaveGuard } from "./useLibraryInline";
 
 const KINDS: LibraryKind[] = ["instructions", "mcp", "skills"];
+type LibraryTab = LibraryKind | "projects";
 export function LibraryPage({
+  projectsEnabled = false,
   location,
   onLocated,
 }: {
+  projectsEnabled?: boolean;
   location?: { kind: "mcp" | "skills"; request: number } | null;
   onLocated?: (request: number) => void;
 }) {
   const { t } = useTranslation();
   const active = useInteractionActive();
   const shell = useShell();
-  const [tab, setTab] = useState<LibraryKind>("instructions");
+  const [tab, setTab] = useState<LibraryTab>("instructions");
+  if (!projectsEnabled && tab === "projects") setTab("instructions");
+  const tabs: LibraryTab[] = projectsEnabled ? [...KINDS, "projects"] : KINDS;
   const [skillsManagementRequest, setSkillsManagementRequest] =
     useState<number>();
   const [visited, setVisited] = useState<Set<LibraryKind>>(
@@ -52,7 +58,7 @@ export function LibraryPage({
   );
   const root = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLElement>(null);
-  const positions = useRef(new Map<LibraryKind, number>());
+  const positions = useRef(new Map<LibraryTab, number>());
   useLayoutEffect(() => {
     if (!active) return;
     const scroll = libraryScroller(root.current);
@@ -76,13 +82,14 @@ export function LibraryPage({
     observer.observe(header.current);
     return () => observer.disconnect();
   }, []);
-  function changeTab(kind: LibraryKind) {
+  function changeTab(kind: LibraryTab) {
     const scroll = libraryScroller(root.current);
     if (scroll) positions.current.set(tab, scroll.scrollTop);
     setTab(kind);
-    setVisited((previous) => new Set(previous).add(kind));
+    if (kind !== "projects")
+      setVisited((previous) => new Set(previous).add(kind));
   }
-  const leaveActions = useRef(new Map<LibraryKind, LibraryLeaveGuard>());
+  const leaveActions = useRef(new Map<LibraryTab, LibraryLeaveGuard>());
   const historyActions = useRef(new Map<LibraryKind, () => void>());
   const scenarioTrigger = useRef<HTMLButtonElement>(null);
   const [scenarioRequest, setScenarioRequest] = useState(0);
@@ -144,13 +151,13 @@ export function LibraryPage({
     },
     [],
   );
-  const actions = useRef(new Map<LibraryKind, () => Promise<unknown>>());
+  const actions = useRef(new Map<LibraryTab, () => Promise<unknown>>());
   const summary = useQuery({
     ...librarySummaryOptions,
     enabled: active,
   });
   const register = useCallback(
-    (kind: LibraryKind, fn: () => Promise<unknown>) => {
+    (kind: LibraryTab, fn: () => Promise<unknown>) => {
       actions.current.set(kind, fn);
       return () => {
         if (actions.current.get(kind) === fn) actions.current.delete(kind);
@@ -164,10 +171,10 @@ export function LibraryPage({
   // The sub-pages live in the sidebar; switching there passes the same
   // unsaved-changes guard the page's own tabs did.
   useShellSubnav("library", {
-    items: KINDS.map((kind) => ({
+    items: tabs.map((kind) => ({
       value: kind,
       label: t(`library.tabs.${kind}`),
-      count: summary.data?.[kind],
+      count: kind === "projects" ? undefined : summary.data?.[kind],
       controls: `library-panel-${kind}`,
     })),
     value: tab,
@@ -183,61 +190,78 @@ export function LibraryPage({
         title={t(`pages.library.${tab}.title`)}
         description={t(`pages.library.${tab}.description`)}
         actions={
-          <>
-            <LibraryScenarioWizard
-              request={scenarioRequest}
-              returnFocusRef={scenarioTrigger}
-              onChanged={async () => {
-                await Promise.all([
-                  summary.refetch(),
-                  ...Array.from(actions.current.values(), (action) => action()),
-                ]);
-              }}
-            />
-            <Button
-              variant="ghost"
-              onClick={(event) =>
-                discoverActions.current.get(tab)?.(event.currentTarget)
-              }
-            >
-              <Compass className="mr-1 h-3.5 w-3.5" />
-              {t(
-                tab === "instructions"
-                  ? "library.interaction.templates"
-                  : "library.interaction.discover",
-              )}
-            </Button>
-            <ResourcePackDialog
-              menuRef={scenarioTrigger}
-              beforeAction={guarded}
-              additionalActions={[
-                {
-                  label: t("library.interaction.scenarioAction"),
-                  onSelect: () =>
-                    guarded(() => setScenarioRequest((value) => value + 1)),
-                },
-                // Only the list-style tab keeps an operation history to show.
-                ...(tab === "instructions"
-                  ? [
-                      {
-                        label: t("library.interaction.historyAction"),
-                        onSelect: () => historyActions.current.get(tab)?.(),
-                      },
-                    ]
-                  : []),
-              ]}
-              onChanged={async () => {
-                await Promise.all([
-                  summary.refetch(),
-                  ...Array.from(actions.current.values(), (action) => action()),
-                ]);
-              }}
-            />
+          tab === "projects" ? (
             <ShellRefreshButton />
-          </>
+          ) : (
+            <>
+              <LibraryScenarioWizard
+                request={scenarioRequest}
+                returnFocusRef={scenarioTrigger}
+                onChanged={async () => {
+                  await Promise.all([
+                    summary.refetch(),
+                    ...Array.from(actions.current.values(), (action) =>
+                      action(),
+                    ),
+                  ]);
+                }}
+              />
+              <Button
+                variant="ghost"
+                onClick={(event) =>
+                  discoverActions.current.get(tab)?.(event.currentTarget)
+                }
+              >
+                <Compass className="mr-1 h-3.5 w-3.5" />
+                {t(
+                  tab === "instructions"
+                    ? "library.interaction.templates"
+                    : "library.interaction.discover",
+                )}
+              </Button>
+              <ResourcePackDialog
+                menuRef={scenarioTrigger}
+                beforeAction={guarded}
+                additionalActions={[
+                  {
+                    label: t("library.interaction.scenarioAction"),
+                    onSelect: () =>
+                      guarded(() => setScenarioRequest((value) => value + 1)),
+                  },
+                  // Only the list-style tab keeps an operation history to show.
+                  ...(tab === "instructions"
+                    ? [
+                        {
+                          label: t("library.interaction.historyAction"),
+                          onSelect: () => historyActions.current.get(tab)?.(),
+                        },
+                      ]
+                    : []),
+                ]}
+                onChanged={async () => {
+                  await Promise.all([
+                    summary.refetch(),
+                    ...Array.from(actions.current.values(), (action) =>
+                      action(),
+                    ),
+                  ]);
+                }}
+              />
+              <ShellRefreshButton />
+            </>
+          )
         }
       />
       <div className={cn(PAGE_BODY, "space-y-3")}>
+        {active && projectsEnabled && tab === "projects" && (
+          <div
+            id="library-panel-projects"
+            role="tabpanel"
+            aria-label={t("library.tabs.projects")}
+          >
+            <LibraryVideoProjects registerRefresh={register} />
+          </div>
+        )}
         {KINDS.filter((kind) => visited.has(kind)).map((kind) => (
           <div
             key={kind}

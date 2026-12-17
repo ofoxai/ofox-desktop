@@ -22,6 +22,7 @@ use std::{
 
 pub type SkillRead = Box<dyn FnOnce(&VerifiedSkillAccess<'_>) -> Result<Value, AppError> + Send>;
 pub(super) const PPTX_BUILTIN: &str = "ofox-office-pptx";
+const DIRECTOR_BUILTIN: &str = "ofox-video-director";
 pub fn snapshot(db: &Database) -> Result<AssistantSkillSnapshot, String> {
     assistant_target::assistant_skill_snapshot(db, &assistant_target::reviewed_names())
         .map_err(|e| e.to_string())
@@ -36,6 +37,7 @@ pub fn read_verified(
 }
 #[derive(Default)]
 pub struct SkillRunState {
+    director_shadowed: bool,
     entries: BTreeMap<String, (AssistantSkill, AssistantSkillProof)>,
     bundled: Vec<bundled::BundledSkill>,
     selected: BTreeMap<String, AssistantSkillProof>,
@@ -49,6 +51,10 @@ impl SkillRunState {
         bundled: Vec<bundled::BundledSkill>,
     ) -> Value {
         let mut entries = BTreeMap::new();
+        self.director_shadowed = snapshot
+            .skills
+            .iter()
+            .any(|entry| entry.name == DIRECTOR_BUILTIN);
         for skill in &snapshot.skills {
             if skill.broken.is_some() {
                 continue;
@@ -85,6 +91,9 @@ impl SkillRunState {
         let bundled = self
             .bundled
             .iter()
+            // Routed only by a host-admitted video task. Keep the director
+            // out of ordinary auto-use prompts, even after an index refresh.
+            .filter(|skill| skill.name != DIRECTOR_BUILTIN)
             .filter(|skill| self.unshadowed(skill))
             .map(|skill| json!({"name":skill.name,"description":crate::redact::scrub(&skill.description),"dir":skill.dir,"mode":SkillMode::Auto,"hasScripts":false,"reviewed":true,"bundled":true}));
         json!({"revision":self.revision,"skills":user.chain(bundled).collect::<Vec<_>>()})
@@ -126,7 +135,7 @@ impl SkillRunState {
     }
     /// A bundled skill no user skill shadows.
     pub fn bundled_skill(&self, name: &str) -> Option<&bundled::BundledSkill> {
-        if self.entries.contains_key(name) {
+        if self.entries.contains_key(name) || (name == DIRECTOR_BUILTIN && self.director_shadowed) {
             return None;
         }
         self.bundled.iter().find(|skill| skill.name == name)
@@ -156,8 +165,11 @@ fn read_dir(dir: &Path, shown: &Path) -> Result<Value, String> {
 }
 /// Priming loads only the complete builtin instruction body, not its potentially
 /// large resource inventory. No path or name comes from a model or request.
-fn read_pptx_priming_body(skill: &bundled::BundledSkill) -> Result<Value, String> {
-    if skill.name != PPTX_BUILTIN
+fn read_priming_body(
+    skill: &bundled::BundledSkill,
+    expected: &'static str,
+) -> Result<Value, String> {
+    if skill.name != expected
         || std::fs::canonicalize(&skill.dir).map_err(|e| e.to_string())? != skill.dir
     {
         return Err("assistant_skill_unavailable".into());
@@ -166,12 +178,10 @@ fn read_pptx_priming_body(skill: &bundled::BundledSkill) -> Result<Value, String
     let scope = Scope::new(root.clone(), vec![root.clone()], vec![])?;
     let body = files::read_skill(&scope, &root.join("SKILL.md"))?;
     let (name, _) = assistant_target::metadata_bytes(body.as_bytes()).map_err(|e| e.to_string())?;
-    if name != PPTX_BUILTIN || body.chars().count() > 60000 {
+    if name != expected || body.chars().count() > 60000 {
         return Err("assistant_skill_unavailable".into());
     }
-    Ok(
-        json!({"name":PPTX_BUILTIN,"dir":skill.dir,"body":body,"files":["SKILL.md"],"truncated":false}),
-    )
+    Ok(json!({"name":expected,"dir":skill.dir,"body":body,"files":["SKILL.md"],"truncated":false}))
 }
 /// The runtime's bundled skills; none when the runtime cannot be found.
 fn bundled_in(env: &dyn super::host::Environment) -> Vec<bundled::BundledSkill> {
@@ -217,7 +227,7 @@ impl AssistantHost {
                 .cloned()
                 .ok_or("assistant_skill_unavailable")?
         };
-        let result = blocking(move || read_pptx_priming_body(&skill)).await;
+        let result = blocking(move || read_priming_body(&skill, PPTX_BUILTIN)).await;
         self.validate_run(run)?;
         if self.identity().await? != run.identity {
             return Err("assistant_identity_changed".into());
@@ -225,6 +235,89 @@ impl AssistantHost {
         let mut result = result.map_err(|_| "assistant_skill_unavailable")?;
         result["scriptsUnavailable"] = json!(true);
         Ok(Some(result))
+    }
+
+    /// A manually picked official director uses the same per-request excerpt
+    /// and pin as automatic selection. Other user choices keep their own path.
+    /// The boolean tells the caller not to load the full skill a second time.
+    pub(super) async fn director_for_turn(
+        &self,
+        run: &Arc<RunControl>,
+        text: &str,
+        selected: Option<&str>,
+    ) -> Result<(Option<String>, bool), String> {
+        let builtin_selected = selected == Some(DIRECTOR_BUILTIN)
+            && run
+                .skills
+                .lock()
+                .map_err(|_| "assistant_state_unavailable")?
+                .bundled_skill(DIRECTOR_BUILTIN)
+                .is_some();
+        if run.video_brief.is_none() && run.video_intent.writing().is_none() {
+            return Ok((None, builtin_selected));
+        }
+        if super::video_project::director_disabled(text)
+            || (selected.is_some() && !builtin_selected)
+        {
+            if let Some(brief) = &run.video_brief {
+                if let Some(pin) = brief.previous_director.clone() {
+                    let _ = brief.director.set(pin);
+                }
+            }
+            return Ok((None, builtin_selected));
+        }
+        Ok((self.prime_director_skill(run).await?, builtin_selected))
+    }
+
+    /// Reuse the run's admitted builtin. A same-name user skill (including
+    /// manual mode) must never become an automatically injected reference.
+    pub(super) async fn prime_director_skill(
+        &self,
+        run: &Arc<RunControl>,
+    ) -> Result<Option<String>, String> {
+        let Some(skill) = run
+            .skills
+            .lock()
+            .map_err(|_| "assistant_state_unavailable")?
+            .bundled_skill(DIRECTOR_BUILTIN)
+            .cloned()
+        else {
+            if let Some(brief) = &run.video_brief {
+                let _ = brief
+                    .director
+                    .set(super::store::director_update::Pin::blocked(
+                        brief.previous_director.clone(),
+                    ));
+            }
+            return Ok(None);
+        };
+        self.validate_run(run)?;
+        let store = self.store(&run.identity.owner)?;
+        let source = self.env.director_source();
+        let fixed = run
+            .video_brief
+            .as_ref()
+            .and_then(|b| b.previous_director.clone());
+        let result = blocking(move || {
+            let value = read_priming_body(&skill, DIRECTOR_BUILTIN)?;
+            let body = value["body"]
+                .as_str()
+                .ok_or("assistant_skill_unavailable")?;
+            Ok(store.director_document(source.as_ref(), body.to_owned(), fixed))
+        })
+        .await;
+        self.validate_run(run)?;
+        if self.identity().await? != run.identity {
+            return Err("assistant_identity_changed".into());
+        }
+        let (pin, body) = result.map_err(|_| "assistant_skill_unavailable")?;
+        if let Some(brief) = &run.video_brief {
+            brief
+                .director
+                .set(pin)
+                .map_err(|_| "assistant_skill_unavailable")?;
+        }
+        Ok(body)
     }
 
     pub async fn list_skills(&self) -> Result<Value, String> {
@@ -238,7 +331,14 @@ impl AssistantHost {
             .collect();
         let bundled = bundled
             .iter()
-            .filter(|b| !user.iter().any(|s| s.name == b.name))
+            .filter(|b| {
+                if b.name == DIRECTOR_BUILTIN {
+                    // Even a broken user director blocks automatic fallback.
+                    !snapshot.skills.iter().any(|s| s.name == b.name)
+                } else {
+                    !user.iter().any(|s| s.name == b.name)
+                }
+            })
             .map(|b| json!({"name":b.name,"description":crate::redact::scrub(&b.description),"mode":SkillMode::Auto,"reviewed":true,"origin":"bundled"}));
         Ok(json!(user.iter().map(|s| json!({"name":s.name,"description":crate::redact::scrub(&s.description),"mode":s.mode,"reviewed":s.reviewed,"origin":s.origin})).chain(bundled).collect::<Vec<_>>()))
     }
@@ -258,11 +358,12 @@ impl AssistantHost {
         }
         // Bundled skills come with the runtime: a damaged library keeps them.
         let env = self.env.clone();
-        let bundled = blocking(move || Ok(bundled_in(env.as_ref()))).await?;
+        let mut bundled = blocking(move || Ok(bundled_in(env.as_ref()))).await?;
         let env = self.env.clone();
         let snapshot = match blocking(move || env.skill_snapshot()).await {
             Ok(snapshot) => snapshot,
             Err(error) if degrade => {
+                bundled.retain(|skill| skill.name != DIRECTOR_BUILTIN);
                 log::warn!("[Assistant] skills are unavailable for this run: {error}");
                 Default::default()
             }
@@ -344,6 +445,9 @@ impl AssistantHost {
             .bundled_skill(name)
             .cloned();
         if let Some(skill) = bundled {
+            if !selected && name == DIRECTOR_BUILTIN {
+                return Err("not_available: director requires a video task".into());
+            }
             return self.load_bundled(run, skill).await;
         }
         let proof = run
@@ -730,6 +834,50 @@ mod primer_tests {
             assert_eq!(self.env.external_reads.load(Ordering::SeqCst), 0);
             assert!(self.run.skills.lock().unwrap().selected.is_empty());
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn video_director_auto_use_never_reads_manual_skills_or_promotes_them_in_chat() {
+        let _sandbox = crate::test_sandbox::sandbox();
+        let f = Fixture::new(false, None, false).await;
+        bundled::write_skill(
+            &f.env.runtime,
+            DIRECTOR_BUILTIN,
+            DIRECTOR_BUILTIN,
+            "Official director",
+        );
+        let index = f.host.admit_run_skills(&f.run).await.unwrap();
+        assert!(!index.to_string().contains(DIRECTOR_BUILTIN));
+        assert!(f
+            .host
+            .load_run_skill(&f.run, DIRECTOR_BUILTIN, false)
+            .await
+            .is_err());
+        assert!(f
+            .host
+            .select_run_skill(&f.run, DIRECTOR_BUILTIN)
+            .await
+            .is_ok());
+        assert!(f
+            .host
+            .prime_director_skill(&f.run)
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("Official director"));
+        let dir = assistant_target::skills_dir().join(DIRECTOR_BUILTIN);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {DIRECTOR_BUILTIN}\ndescription: User choice\n---\nUser body"),
+        )
+        .unwrap();
+        assistant_target::set_skill_mode(DIRECTOR_BUILTIN, SkillMode::Manual).unwrap();
+        *f.env.db.lock().unwrap() = Some(Arc::new(Database::memory().unwrap()));
+        f.host.admit_run_skills(&f.run).await.unwrap();
+        assert!(f.host.prime_director_skill(&f.run).await.unwrap().is_none());
+        f.no_side_effects();
     }
 
     #[tokio::test]

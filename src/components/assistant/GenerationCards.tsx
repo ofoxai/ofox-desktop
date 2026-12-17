@@ -79,6 +79,12 @@ export function generationFields(
       model: generation.model,
       size: generation.params.size ?? undefined,
       quality: generation.params.quality ?? undefined,
+      resolution: generation.params.resolution ?? undefined,
+      aspectRatio: generation.params.aspectRatio ?? undefined,
+      outputFormat: generation.params.outputFormat ?? undefined,
+      complexity: generation.params.complexity ?? undefined,
+      frameCount: generation.params.frameCount ?? undefined,
+      frameDurationMs: generation.params.frameDurationMs ?? undefined,
       n: generation.params.n ?? undefined,
     };
   if (generation.kind === "video")
@@ -104,7 +110,17 @@ export function regenerationParams(
   const value = fields as Record<string, unknown>;
   const keys =
     generation.kind === "image"
-      ? ["size", "quality", "n"]
+      ? [
+          "size",
+          "quality",
+          "n",
+          "resolution",
+          "aspectRatio",
+          "outputFormat",
+          "complexity",
+          "frameCount",
+          "frameDurationMs",
+        ]
       : generation.kind === "video"
         ? ["duration", "resolution", "aspectRatio", "generateAudio"]
         : ["voice", "format"];
@@ -133,7 +149,11 @@ function summary(
     generation.kind === "image"
       ? [
           generation.params.size,
+          generation.params.resolution,
+          generation.params.aspectRatio,
           generation.params.quality,
+          generation.params.outputFormat?.toUpperCase(),
+          generation.params.svgModel,
           generation.params.n && generation.params.n > 1
             ? `×${generation.params.n}`
             : "",
@@ -265,6 +285,7 @@ export function GenerationCards({
   owner,
   generation: authority,
   models,
+  chatModelId,
   disabled,
   onSave,
   onSaveAndOpen,
@@ -279,6 +300,7 @@ export function GenerationCards({
   owner: string;
   generation: number;
   models: ReadonlyArray<AssistantModel>;
+  chatModelId?: string;
   disabled?: boolean;
   onSave: (file: AssistantAttachment) => Promise<unknown>;
   /** Save a copy and open it with the default app. */
@@ -415,6 +437,7 @@ export function GenerationCards({
       {editing && onRegenerate && (
         <RegenerateDialog
           item={editing}
+          chatModelId={chatModelId}
           models={models}
           sources={generationSources(editing, sourceFile, t)}
           url={(file) =>
@@ -932,6 +955,7 @@ function generationSources(
 function RegenerateDialog({
   item,
   models,
+  chatModelId,
   sources,
   url,
   onClose,
@@ -939,6 +963,7 @@ function RegenerateDialog({
 }: {
   item: MediaGeneration;
   models: ReadonlyArray<AssistantModel>;
+  chatModelId?: string;
   sources: { file: AssistantAttachment; label: string }[];
   url: (file: AssistantAttachment) => string;
   onClose: () => void;
@@ -1042,6 +1067,8 @@ function RegenerateDialog({
           </div>
           <MediaDefaultsFields
             kind={item.kind}
+            chatModelId={chatModelId}
+            editing={item.inputIds.length > 0}
             models={models}
             value={fields}
             onChange={setFields}

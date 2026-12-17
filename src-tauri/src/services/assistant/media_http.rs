@@ -1,6 +1,7 @@
 //! One gateway image attempt. Authentication retry belongs to the host.
-use super::media::{ImageRequest, CREDITS, INVALID, MAX_IMAGE_BYTES, SAFETY, UNKNOWN};
+use super::media::{ImageRequest, CREDITS, INVALID, SAFETY, UNKNOWN};
 use super::provenance::{Receipt, Response};
+use base64::Engine;
 use serde_json::{json, Value};
 
 pub(super) struct InputImage {
@@ -42,42 +43,89 @@ pub(super) async fn request(
     if let Some(quality) = &params.quality {
         fields["quality"] = json!(quality);
     }
-    let endpoint = if input.is_some() {
-        "edits"
+    if let Some(format) = &params.output_format {
+        fields["output_format"] = json!(format);
+    }
+    if let Some(level) = &params.complexity {
+        fields["complexity"] = json!(level);
+    }
+    if let Some(frames) = params.frame_count {
+        fields["frame_count"] = json!(frames);
+    }
+    if let Some(ms) = params.frame_duration_ms {
+        fields["frame_duration_ms"] = json!(ms);
+    }
+    if let Some(writer) = &params.svg_model {
+        fields["svg"] = json!({"model":writer});
+    }
+    let native = matches!(
+        model,
+        "google/gemini-2.5-flash-image"
+            | "google/gemini-3-pro-image"
+            | "google/gemini-3.1-flash-image"
+            | "google/gemini-3.1-flash-lite-image"
+            | "google/gemini-nano-banana-2.1"
+            | "google/gemini-nano-banana-3"
+    ) && (params.resolution.is_some() || params.aspect_ratio.is_some());
+    let endpoint = if native {
+        format!("gemini/v1beta/models/{model}:generateContent")
+    } else if input.is_some() {
+        "v1/images/edits".into()
     } else {
-        "generations"
+        "v1/images/generations".into()
     };
     // Only a host-resolved base is accepted by this private function. Never
     // use a provider-supplied URL for an authenticated image request.
     let mut request = client
-        .post(format!(
-            "{}/v1/images/{endpoint}",
-            gateway.trim_end_matches('/')
-        ))
-        .bearer_auth(key);
-    if let Some(input) = input {
-        let mut form = reqwest::multipart::Form::new();
-        for (key, value) in fields.as_object().expect("object") {
-            form = form.text(
-                key.clone(),
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string()),
-            );
+        .post(format!("{}/{endpoint}", gateway.trim_end_matches('/')))
+        .timeout(std::time::Duration::from_secs(600));
+    if native {
+        request = request.header("x-goog-api-key", key);
+        let mut config = json!({});
+        if let Some(ratio) = &params.aspect_ratio {
+            config["aspectRatio"] = json!(ratio);
         }
-        let part = reqwest::multipart::Part::bytes(input.bytes.clone())
-            .file_name(input.name.clone())
-            .mime_str(&input.mime)
-            .map_err(|_| Failure {
-                receipt: None,
-                detail: None,
-                code: INVALID.into(),
-                unbilled: true,
-            })?;
-        request = request.multipart(form.part("image", part));
+        if let Some(size) = &params.resolution {
+            config["imageSize"] = json!(size);
+        }
+        let mut parts = vec![json!({"text":prompt})];
+        if let Some(file) = input {
+            parts.push(json!({"inlineData":{"mimeType":file.mime, "data":base64::engine::general_purpose::STANDARD.encode(&file.bytes)}}));
+        }
+        request = request.json(&json!({"contents":[{"role":"user","parts":parts}],
+            "generationConfig":{"responseModalities":["IMAGE"],"imageConfig":config}}));
     } else {
-        request = request.json(&fields);
+        request = request.bearer_auth(key);
+        if let Some(ratio) = &params.aspect_ratio {
+            fields["aspect_ratio"] = json!(ratio);
+        }
+        if let Some(resolution) = &params.resolution {
+            fields["resolution"] = json!(resolution);
+        }
+        if let Some(input) = input {
+            let mut form = reqwest::multipart::Form::new();
+            for (key, value) in fields.as_object().expect("object") {
+                form = form.text(
+                    key.clone(),
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                );
+            }
+            let part = reqwest::multipart::Part::bytes(input.bytes.clone())
+                .file_name(input.name.clone())
+                .mime_str(&input.mime)
+                .map_err(|_| Failure {
+                    receipt: None,
+                    detail: None,
+                    code: INVALID.into(),
+                    unbilled: true,
+                })?;
+            request = request.multipart(form.part("image", part));
+        } else {
+            request = request.json(&fields);
+        }
     }
     let mut response = request.send().await.map_err(|_| unknown())?;
     let status = response.status();
@@ -89,7 +137,7 @@ pub(super) async fn request(
     // Bound encoded JSON before allocating decoded images. Error bodies
     // have a separate small cap and are never returned verbatim.
     let cap = if status.is_success() {
-        params.count() * MAX_IMAGE_BYTES.div_ceil(3) * 4 + 1024 * 1024
+        params.count() * super::media::MAX_IMAGE_BYTES.div_ceil(3) * 4 + 1024 * 1024
     } else {
         64 * 1024
     };
@@ -103,8 +151,30 @@ pub(super) async fn request(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    drop(bytes);
     if status.is_success() {
+        if native && value.is_object() {
+            let data: Vec<_> = value
+                .get_mut("candidates")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .flat_map(|c| {
+                    c.pointer_mut("/content/parts")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                })
+                .filter(|p| p["thought"] != true && p["inlineData"]["data"].is_string())
+                .map(|p| json!({"b64_json":p["inlineData"]["data"].take()}))
+                .collect();
+            let usage = value["usageMetadata"].take();
+            value = json!({"data":data,"usage":usage});
+        }
+        if value.get("svg_usage").is_some_and(Value::is_object) && value["usage"].is_object() {
+            value["usage"]["svg_usage"] = value["svg_usage"].take();
+        }
         return value
             .is_object()
             .then_some(Response {
@@ -197,6 +267,130 @@ mod tests {
             );
             assert_eq!(receipt.http_status, status);
         }
+    }
+
+    #[tokio::test]
+    async fn standard_image_route_forwards_enumerated_geometry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/images/generations"))
+            .and(header("authorization", "Bearer synthetic"))
+            .and(body_json(json!({"prompt":"test","model":"test/image","resolution":"1K","aspect_ratio":"4:3"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server).await;
+        let params = ImageRequest {
+            resolution: Some("1K".into()),
+            aspect_ratio: Some("4:3".into()),
+            ..Default::default()
+        };
+        request(
+            &client(),
+            &server.uri(),
+            "synthetic",
+            "test/image",
+            "test",
+            &params,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_banana_generation_and_edit_preserve_selected_geometry() {
+        let server = MockServer::start().await;
+        let model = "google/gemini-nano-banana-3";
+        let response = json!({"candidates":[{"content":{"parts":[{"text":"caption"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}],
+            "usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1000}});
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/gemini/v1beta/models/{model}:generateContent"
+            )))
+            .and(header("x-goog-api-key", "synthetic"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let file = InputImage {
+            name: "input.png".into(),
+            mime: "image/png".into(),
+            bytes: vec![1, 2, 3],
+        };
+        let params = ImageRequest {
+            resolution: Some("4K".into()),
+            aspect_ratio: Some("16:9".into()),
+            ..Default::default()
+        };
+        for input in [None, Some(&file)] {
+            let result = request(
+                &client(),
+                &server.uri(),
+                "synthetic",
+                model,
+                "a cat",
+                &params,
+                input,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["usage"]["promptTokenCount"], 2);
+            assert_eq!(super::super::media::decode(&result, 1).unwrap()[0].0, "png");
+        }
+        let requests = server.received_requests().await.unwrap();
+        for (i, req) in requests.iter().enumerate() {
+            assert!(!req.headers.contains_key("Authorization"));
+            let payload: Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(
+                payload["generationConfig"],
+                json!({"responseModalities":["IMAGE"],"imageConfig":{"imageSize":"4K","aspectRatio":"16:9"}})
+            );
+            assert_eq!(
+                payload["contents"][0]["parts"].as_array().unwrap().len(),
+                i + 1
+            );
+            assert!(payload.get("size").is_none());
+            if i == 1 {
+                assert_eq!(
+                    payload["contents"][0]["parts"][1]["inlineData"]["data"],
+                    "AQID"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn svg_returns_static_bytes_and_both_usage_records() {
+        let server = MockServer::start().await;
+        let model = "openai/gpt-image-2.6-flare";
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>"#;
+        let response = json!({"data":[{"b64_json":base64::engine::general_purpose::STANDARD.encode(svg)}],
+            "usage":{"input_tokens":4,"output_tokens":800},"svg_usage":{"input_tokens":200,"output_tokens":700}});
+        Mock::given(method("POST")).and(path("/v1/images/generations"))
+            .and(body_json(json!({"model":model,"prompt":"logo","output_format":"svg","n":1,"svg":{"model":"gpt-6.1-sol"},"complexity":"low"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response)).expect(1).mount(&server).await;
+        let params = ImageRequest {
+            output_format: Some("svg".into()),
+            svg_model: Some("gpt-6.1-sol".into()),
+            complexity: Some("low".into()),
+            n: Some(1),
+            ..Default::default()
+        };
+        let result = request(
+            &client(),
+            &server.uri(),
+            "synthetic",
+            model,
+            "logo",
+            &params,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["usage"]["svg_usage"]["output_tokens"], 700);
+        assert_eq!(
+            super::super::media::decode(&result, 1).unwrap(),
+            vec![("svg".into(), svg.to_vec())]
+        );
     }
 
     #[tokio::test]

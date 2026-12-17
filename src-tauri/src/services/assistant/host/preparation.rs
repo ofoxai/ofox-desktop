@@ -70,6 +70,78 @@ impl Drop for PreparationGuard {
 }
 
 impl AssistantHost {
+    async fn preparation_guard(
+        self: &Arc<Self>,
+        identity: &Identity,
+        generation: u64,
+        request: &SendRequest,
+        documents: bool,
+    ) -> Result<Option<PreparationGuard>, String> {
+        let key = Key {
+            owner: identity.owner.clone(),
+            generation,
+            session: request.session_id.clone(),
+            run: request.run_id.clone(),
+            operation: request.operation_id.clone(),
+        };
+        blocking({
+            let host = self.clone();
+            let key = key.clone();
+            move || {
+                // Stop uses this same lock through its durable receipt. It
+                // either reaches this channel or is seen by the initial read.
+                let runs = host.runs.lock().map_err(|_| STATE)?;
+                host.admit(generation)?;
+                if documents && host.document_preparation.load(Ordering::SeqCst) != 1 {
+                    return Ok(None);
+                }
+                if runs.contains_key(&key.session) {
+                    return Err(SESSION_BUSY.into());
+                }
+                check_operation(&host, &key)?;
+                let mut pending = host.preparation_sends.0.lock().map_err(|_| STATE)?;
+                let std::collections::hash_map::Entry::Vacant(entry) = pending.entry(key.clone())
+                else {
+                    return Err(SESSION_BUSY.into());
+                };
+                let (sender, cancelled) = watch::channel(false);
+                entry.insert(sender);
+                drop(pending);
+                drop(runs);
+                Ok(Some(PreparationGuard {
+                    host,
+                    key,
+                    cancelled,
+                }))
+            }
+        })
+        .await
+    }
+
+    pub(in crate::services::assistant) async fn prepare_reference_send<T>(
+        self: &Arc<Self>,
+        identity: &Identity,
+        generation: u64,
+        request: &SendRequest,
+        work: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<(PreparationGuard, T), String> {
+        let mut authority = self.video_revocation.subscribe();
+        self.ensure_current(identity, generation).await?;
+        let mut waiter = self
+            .preparation_guard(identity, generation, request, false)
+            .await?
+            .ok_or(STATE)?;
+        let output = tokio::select! {
+            biased;
+            _ = authority.wait_for(|current| *current != generation) => return Err(IDENTITY_CHANGED.into()),
+            _ = waiter.cancelled.wait_for(|cancelled| *cancelled) => return Err(CANCELLED.into()),
+            output=work => output?,
+        };
+        self.ensure_current(identity, generation).await?;
+        waiter.check()?;
+        Ok((waiter, output))
+    }
+
     pub(in crate::services::assistant) async fn prepare_document_send(
         self: &Arc<Self>,
         identity: &Identity,
@@ -100,48 +172,13 @@ impl AssistantHost {
         if self.document_preparation.load(Ordering::SeqCst) != 1 {
             return Ok(None);
         }
-        let key = Key {
-            owner: identity.owner.clone(),
-            generation,
-            session: request.session_id.clone(),
-            run: request.run_id.clone(),
-            operation: request.operation_id.clone(),
-        };
-        let mut waiter = blocking({
-            let host = self.clone();
-            let key = key.clone();
-            move || {
-                // Stop uses this same lock through its durable receipt. It
-                // either reaches this channel or is seen by the initial read.
-                let runs = host.runs.lock().map_err(|_| STATE)?;
-                host.admit(generation)?;
-                if host.document_preparation.load(Ordering::SeqCst) != 1 {
-                    return Ok(None);
-                }
-                if runs.contains_key(&key.session) {
-                    return Err(SESSION_BUSY.into());
-                }
-                check_operation(&host, &key)?;
-                let mut pending = host.preparation_sends.0.lock().map_err(|_| STATE)?;
-                let std::collections::hash_map::Entry::Vacant(entry) = pending.entry(key.clone())
-                else {
-                    return Err(SESSION_BUSY.into());
-                };
-                let (sender, cancelled) = watch::channel(false);
-                entry.insert(sender);
-                drop(pending);
-                drop(runs);
-                Ok(Some(PreparationGuard {
-                    host,
-                    key,
-                    cancelled,
-                }))
-            }
-        })
-        .await?;
-        let Some(mut waiter) = waiter.take() else {
+        let Some(mut waiter) = self
+            .preparation_guard(identity, generation, request, true)
+            .await?
+        else {
             return Ok(None);
         };
+        let key = waiter.key.clone();
         let publish = |active| {
             if self.generation() == generation {
                 self.env.emit(Event {

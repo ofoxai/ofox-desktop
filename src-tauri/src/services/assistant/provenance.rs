@@ -69,6 +69,21 @@ fn bounded_usage(value: &Value) -> Option<Value> {
         .map(|_| value.clone())
 }
 
+pub(super) fn record_attempt(
+    media: &mut MediaRecord,
+    receipt: Option<&Receipt>,
+    usage: Option<&Value>,
+) {
+    if media.request_attempts.len() < 2 {
+        media
+            .request_attempts
+            .push(receipt.cloned().unwrap_or_default());
+    }
+    if let Some(usage) = usage.and_then(bounded_usage) {
+        media.response_usage = Some(usage);
+    }
+}
+
 pub(super) fn video_facts(media: &mut MediaRecord, usage: &Value, cost: Option<String>) {
     if let Some(usage) = bounded_usage(usage) {
         media.response_usage = Some(usage);
@@ -179,6 +194,31 @@ impl AssistantHost {
     }
 }
 
+/// The same submission ledger backs both standalone videos and those made
+/// inside a reply. Only the final attempt owns a job, usage or reported cost.
+pub(super) fn submission_receipts(media: &MediaRecord) -> impl Iterator<Item = Value> + '_ {
+    media.request_attempts.iter().enumerate().map(move |(index, attempt)| {
+        let last = index + 1 == media.request_attempts.len();
+        let rejected = (400..500).contains(&attempt.http_status);
+        let mut line = json!({
+            "kind":media.kind,"modelId":media.model,"apex":media.apex,
+            "status":if rejected {"rejected"} else {media.status.as_str()},
+            "httpStatus":(attempt.http_status != 0).then_some(attempt.http_status),
+            "requestId":attempt.request_id,"requestIdSource":attempt.request_id_source,
+            "usage":if last {media.response_usage.as_ref().and_then(bounded_usage)} else {None},
+            "priceSnapshot":media.price_snapshot,
+            "estimatedCostUsd":if last && media.kind=="image" {media.cost.as_ref()} else {None},
+            "reportedCostUsd":if last && !rejected && media.kind=="video" {media.cost.as_ref()} else {None},
+            "jobId":if last {media.job_id.as_ref()} else {None},
+            "billedCostUsd":null
+        });
+        if let Some(call) = &media.tool_call_id {
+            line["toolCallId"] = json!(call);
+        }
+        line
+    })
+}
+
 /// Project receipt facts without adding a second charge. Unknown/legacy
 /// histories remain readable, and missing correlation identifiers stay null.
 pub(super) fn with_media(mut usage: Value, record: &SessionRecord) -> Value {
@@ -199,19 +239,23 @@ pub(super) fn with_media(mut usage: Value, record: &SessionRecord) -> Value {
                     "usage":bounded_usage(&audio.usage),"priceSnapshot":audio.pricing,"estimatedCostUsd":media.cost.as_ref().or(audio.estimate.as_ref()),"billedCostUsd":null}));
             }
         } else {
-            for (index, attempt) in media.request_attempts.iter().enumerate() {
-                let last = index + 1 == media.request_attempts.len();
-                requests.push(json!({"kind":media.kind,"modelId":media.model,"apex":media.apex,
-                    "runId":op.run_id,"operationId":op.id,"status":if (400..500).contains(&attempt.http_status) {"rejected"} else {media.status.as_str()},
-                    "httpStatus":(attempt.http_status != 0).then_some(attempt.http_status),
-                    "requestId":attempt.request_id,"requestIdSource":attempt.request_id_source,
-                    "usage":if last {media.response_usage.as_ref().and_then(bounded_usage).unwrap_or(Value::Null)} else {Value::Null},
-                    "priceSnapshot":media.price_snapshot,"estimatedCostUsd":if last && media.kind == "image" {media.cost.clone()} else {None},
-                    "reportedCostUsd":if last && media.kind == "video" {media.cost.clone()} else {None},
-                    "jobId":media.job_id,"billedCostUsd":null}));
+            for mut line in submission_receipts(media) {
+                line["runId"] = json!(op.run_id);
+                line["operationId"] = json!(op.id);
+                requests.push(line);
             }
         }
     }
+    // Regenerations share the original reply but have their own tool call.
+    // Do not attribute their receipts to the reply's original operation.
+    requests.extend(
+        record
+            .messages
+            .iter()
+            .flat_map(|m| &m.generations)
+            .filter(|m| m.kind == "video")
+            .flat_map(submission_receipts),
+    );
     if !requests.is_empty() {
         super::projection::ensure_object(&mut usage);
         usage["requests"] = json!(requests);

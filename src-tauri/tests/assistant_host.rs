@@ -21,6 +21,32 @@ use std::time::{Duration, Instant};
 
 #[path = "assistant_host/parity.rs"]
 mod parity_eval;
+#[path = "assistant_host/video_acceptance.rs"]
+mod video_acceptance;
+#[path = "assistant_host/video_director.rs"]
+mod video_director;
+#[path = "assistant_host/video_frames.rs"]
+mod video_frames;
+#[path = "assistant_host/video_guide.rs"]
+mod video_guide;
+#[path = "assistant_host/video_intent.rs"]
+mod video_intent;
+#[path = "assistant_host/video_library.rs"]
+mod video_library;
+#[path = "assistant_host/video_narration.rs"]
+mod video_narration;
+#[path = "assistant_host/video_product.rs"]
+mod video_product;
+#[path = "assistant_host/video_production.rs"]
+mod video_production;
+#[path = "assistant_host/video_reference.rs"]
+mod video_reference;
+#[path = "assistant_host/video_retake.rs"]
+mod video_retake;
+#[path = "assistant_host/video_templates.rs"]
+mod video_templates;
+#[path = "assistant_host/video_trial.rs"]
+mod video_trial;
 
 const KEY: &str = "synthetic-assistant-key-Q7v2Lm9X";
 const NEW_KEY: &str = "synthetic-assistant-key-replacement-T4n8";
@@ -252,11 +278,18 @@ fn serve(stream: TcpStream, script: &Script) {
     } else {
         Vec::new()
     };
+    let image_edit = path == "/v1/images/edits"
+        && headers
+            .get("content-type")
+            .is_some_and(|s| s.starts_with("multipart/form-data;"));
     let request = Request {
         path: path.clone(),
         authorization: headers.get("authorization").cloned().unwrap_or_default(),
         headers,
-        body: if body.is_empty() {
+        body: if image_edit {
+            // Keep the request count, without logging the binary photo.
+            json!({"multipartBytes":body.len()})
+        } else if body.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&body).unwrap()
@@ -503,6 +536,7 @@ struct TestEnv {
     /// The rows `/anthropic/v1/models` gives.
     anthropic: Mutex<Vec<Model>>,
     video_price: Mutex<String>,
+    next_video_price: Mutex<Option<String>>,
 }
 
 struct EnvState {
@@ -549,6 +583,7 @@ impl TestEnv {
             catalog: Mutex::new(vec![test_model()]),
             anthropic: Mutex::default(),
             video_price: Mutex::new("0.03".into()),
+            next_video_price: Mutex::new(None),
         })
     }
 
@@ -717,9 +752,55 @@ impl Environment for TestEnv {
         _model: &'a str,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async {
+            let price = self
+                .next_video_price
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| self.video_price.lock().unwrap().clone());
             Ok(
-                json!({"provider_cards":[{"pricing":{"video_pricing":{"unit":"per_second","tiers":[{"resolution":"480p","input_type":"t2v","price":self.video_price.lock().unwrap().clone()}]}}}]}),
+                json!({"provider_cards":[{"pricing":{"video_pricing":{"unit":"per_second","tiers":[{"resolution":"480p","input_type":"t2v","price":price}]}}}]}),
             )
+        })
+    }
+
+    fn download_video<'a>(
+        &'a self,
+        _store: cc_switch_lib::assistant::store::AssistantStore,
+        _client: &'a reqwest::Client,
+        url: &'a str,
+        _proxy: Option<RunProxy>,
+        _secrets: &'a [String],
+    ) -> BoxFuture<'a, Result<cc_switch_lib::assistant::host::VideoFile, String>> {
+        use cc_switch_lib::assistant::host::VideoFile;
+        struct Clip(tempfile::NamedTempFile);
+        impl AsMut<std::fs::File> for Clip {
+            fn as_mut(&mut self) -> &mut std::fs::File {
+                self.0.as_file_mut()
+            }
+        }
+        Box::pin(async move {
+            // Only the unsigned CDN transport is substituted. Never contact
+            // a real origin or relax the application's public-HTTPS policy.
+            let gateway = self.gateway_base(&self.identity().await?.apex)?;
+            if url != VIDEO_FIXTURE_URL || !self.allows_local_gateway(&gateway) {
+                return Err("assistant_media_download_failed".into());
+            }
+            let bytes = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+                .get(format!("{gateway}/clip.mp4"))
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let mut file = tempfile::NamedTempFile::new_in(&self.config).unwrap();
+            file.write_all(&bytes).unwrap();
+            Ok(Box::new(Clip(file)) as VideoFile)
         })
     }
     fn config_dir(&self) -> PathBuf {
@@ -5691,6 +5772,30 @@ fn media_save_checks_file_and_owner_before_dialog_and_rechecks_after_it() {
     });
 }
 
+// Successful planning replies use the current tool contract. Old stored
+// projects are tested separately without rewriting their snapshots.
+fn with_creative_brief(mut plan: Value) -> Value {
+    plan["creativeBrief"] = json!({
+        "audience":"New viewers", "change":"Recognize the outline",
+        "claim":"The contour is distinctive", "mechanism":"Reveal",
+        "support":[{"kind":"assumption","text":"Start with a fragment and reveal the whole"}]
+    });
+    with_timed_script(plan)
+}
+
+fn with_timed_script(mut plan: Value) -> Value {
+    let mut end_ms = 0;
+    for shot in plan["shots"].as_array_mut().unwrap() {
+        shot["purpose"] = json!("Identify the outline");
+        end_ms += shot["duration"].as_u64().unwrap() * 1000;
+    }
+    plan["script"] = json!({
+        "beats":[{"startMs":0,"endMs":end_ms,"purpose":"Reveal","change":"Recognize the outline"}],
+        "rows":[{"startMs":0,"endMs":end_ms,"visual":"Show the contour","silence":true}]
+    });
+    plan
+}
+
 fn video_model() -> Model {
     let mut model = serde_json::to_value(test_model()).unwrap();
     model["id"] = json!("test/video");
@@ -5847,39 +5952,48 @@ fn video_submit_persists_before_post_and_releases_chat_only_after_job_is_saved()
 #[test]
 fn video_ambiguous_submission_is_never_replayed_after_restart() {
     let Some(bundle) = runtime_dir() else { return };
-    runtime().block_on(async {
-        let config = tempfile::tempdir().unwrap();
-        let gateway = Gateway::start();
-        let env = TestEnv::new(config.path(), &bundle, &[("ofox.ai", &gateway)]);
-        env.catalog.lock().unwrap().push(video_model());
-        let host = AssistantHost::new(env.clone());
-        let sid = host
-            .create_session(serde_json::from_value(json!({"modelId":"test/video"})).unwrap())
-            .await
-            .unwrap()
-            .id;
-        let quote = video_quote_for(&host, &sid).await;
-        gateway.reply(Reply::Drop);
-        let req = request(
-            &sid,
-            "Moving square",
-            json!({"video":{"duration":4,"resolution":"480p"},"quoteId":quote}),
-        );
-        let repeat = req.clone();
-        let (_, end) = turn(&host, &env, req).await;
-        assert_eq!(end.data["status"], "error");
-        assert_eq!(
-            saved(config.path(), &sid)["messages"][1]["media"]["status"],
-            "unknown"
-        );
-        host.shutdown().await;
-        let fresh = AssistantHost::new(env.clone());
-        fresh.recover_all().await;
-        assert!(fresh.send(repeat).await.is_err());
-        assert_eq!(gateway.requests().len(), 1);
-        fresh.shutdown().await;
-        assert_no_secret_on_disk(config.path(), &[KEY, NEW_KEY]);
-    });
+    for reply in [
+        Reply::Drop,
+        Reply::Json(400, json!({"error":{"code":"invalid_request"}})),
+        Reply::Json(
+            401,
+            json!({"error":{"code":"invalid_api_key"},"usage":{"video_cost":"0.03"}}),
+        ),
+    ] {
+        runtime().block_on(async {
+            let config = tempfile::tempdir().unwrap();
+            let gateway = Gateway::start();
+            let env = TestEnv::new(config.path(), &bundle, &[("ofox.ai", &gateway)]);
+            env.catalog.lock().unwrap().push(video_model());
+            let host = AssistantHost::new(env.clone());
+            let sid = host
+                .create_session(serde_json::from_value(json!({"modelId":"test/video"})).unwrap())
+                .await
+                .unwrap()
+                .id;
+            let quote = video_quote_for(&host, &sid).await;
+            gateway.reply(reply);
+            let req = request(
+                &sid,
+                "Moving square",
+                json!({"video":{"duration":4,"resolution":"480p"},"quoteId":quote}),
+            );
+            let repeat = req.clone();
+            let (_, end) = turn(&host, &env, req).await;
+            assert_eq!(end.data["status"], "error");
+            assert_eq!(
+                saved(config.path(), &sid)["messages"][1]["media"]["status"],
+                "unknown"
+            );
+            host.shutdown().await;
+            let fresh = AssistantHost::new(env.clone());
+            fresh.recover_all().await;
+            assert!(fresh.send(repeat).await.is_err());
+            assert_eq!(gateway.requests().len(), 1);
+            fresh.shutdown().await;
+            assert_no_secret_on_disk(config.path(), &[KEY, NEW_KEY]);
+        });
+    }
 }
 
 #[test]
@@ -6421,13 +6535,96 @@ fn vision_model() -> Model {
 }
 
 #[test]
+fn product_video_planning_uses_the_photo_and_survives_reopening_without_media_requests() {
+    let bundle =
+        runtime_dir().expect("prepare the assistant runtime before testing video projects");
+    runtime().block_on(async {
+        for apex in ["ofox.ai", "ofox.io"] {
+            let config = tempfile::tempdir().unwrap();
+            let gateway = Gateway::start();
+            let env = TestEnv::new(config.path(), &bundle, &[(apex, &gateway)]);
+            *env.catalog.lock().unwrap() = vec![vision_model(), image_model(), video_model()];
+            let host = AssistantHost::new(env.clone());
+            let sid = create(&host).await;
+            host.update_session(serde_json::from_value(json!({
+                "sessionId":sid, "media":{"hints":["video"]}
+            })).unwrap()).await.unwrap();
+            let image = host.pick_attachments(&sid, {
+                let path = picked(config.path(), "perfume.png", &png_bytes());
+                move || Ok(vec![path])
+            }).await.unwrap().remove(0);
+            let shot = json!({
+                "duration":10, "sellingPoint":"瓶身轮廓", "composition":"正面近景", "camera":"缓慢推进"
+            });
+            gateway.reply(Reply::ToolCalls(vec![("plan_product_video",
+                with_creative_brief(json!({"title":"清晨", "shots":[shot, shot, shot]}))
+            )]));
+            gateway.reply(Reply::Stream("请查看分镜。".into()));
+            let (_, end) = turn(&host, &env, request(&sid, "帮我制作一条 30 秒的高端香水广告",
+                json!({"attachmentIds":[image.id]}))).await;
+            let calls = gateway.requests();
+            let tools = tool_names(&calls[0]);
+            assert!(tools.iter().any(|t| t == "plan_product_video"), "{tools:?}");
+            assert!(!tools.iter().any(|t| t.starts_with("generate_")));
+            assert!(calls[0].text().contains("data:image/png"));
+            assert_eq!(end.data["status"], "completed", "{:?}", end.data);
+            let data = serde_json::to_value(host.get_session(&sid).await.unwrap().messages).unwrap();
+            let plan = &data.as_array().unwrap().last().unwrap()["videoProject"];
+            assert_eq!(plan["title"], "清晨");
+            assert_eq!(plan["shots"].as_array().unwrap().len(), 3);
+            assert_eq!(plan["shots"][0]["sellingPoint"], "瓶身轮廓");
+            assert!(plan["shots"][0]["id"].is_string());
+            assert_ne!(plan["shots"][0]["id"], plan["shots"][1]["id"]);
+            host.shutdown().await;
+            let reopened = AssistantHost::new(env.clone());
+            let saved = serde_json::to_value(reopened.get_session(&sid).await.unwrap().messages).unwrap();
+            assert_eq!(&saved.as_array().unwrap().last().unwrap()["videoProject"], plan);
+            gateway.reply(Reply::ToolCalls(vec![("generate_video", json!({"prompt":"rotate"}))]));
+            gateway.reply(Reply::Stream("No.".into()));
+            let (_, end) = turn(&reopened, &env, request(&sid,"制作广告",json!({}))).await;
+            assert_eq!(end.data["status"], "error");
+            assert!(gateway.requests().iter().all(|r|r.path == "/v1/chat/completions"));
+            assert_no_secret_on_disk(config.path(), &[KEY, NEW_KEY]);
+            reopened.shutdown().await;
+        }
+    });
+}
+
+const VIDEO_FIXTURE_URL: &str = "https://cdn.example.com/fixture.mp4";
+const VIDEO_FIXTURE: &[u8] = include_bytes!("fixtures/assistant-download/square.mp4");
+
+#[test]
 fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
-    let Some(bundle) = runtime_dir() else { return };
+    let bundle = runtime_dir().expect("prepare the assistant before replaying a video shot");
+    for apex in ["ofox.ai", "ofox.io"] {
+        replay_video_shot(&bundle, apex);
+    }
+}
+
+async fn wait_for_video_file(env: &TestEnv, run: &str, call_id: &Value) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(done) = env.events(run).into_iter().find(|e| {
+            e.r#type == "media_progress"
+                && e.data["status"] == "completed"
+                && e.data["toolCallId"] == *call_id
+        }) {
+            return done;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the approved shot never reached publication"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn replay_video_shot(bundle: &Path, apex: &str) {
     runtime().block_on(async {
         use cc_switch_lib::assistant::host::local::ApprovalRequest;
         let config = tempfile::tempdir().unwrap();
         let gateway = Gateway::start();
-        let env = TestEnv::new(config.path(), &bundle, &[("ofox.ai", &gateway)]);
+        let env = TestEnv::new(config.path(), bundle, &[(apex, &gateway)]);
         {
             let mut catalog = env.catalog.lock().unwrap();
             catalog.clear();
@@ -6448,9 +6645,18 @@ fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
             let host = host.clone();
             let env = env.clone();
             let sid = sid.clone();
+            let input_id = image.id.clone();
             async move {
                 let run = host
-                    .send(request(&sid, "Animate this", json!({"attachmentIds":[]})))
+                    .send(request(
+                        &sid,
+                        if apex == "ofox.ai" {
+                            "让耳机转动一下"
+                        } else {
+                            "Animate this"
+                        },
+                        json!({"attachmentIds":[input_id]}),
+                    ))
                     .await
                     .unwrap();
                 let approval = wait_for(&env, &run.run_id, "approval").await;
@@ -6483,8 +6689,14 @@ fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
 
         gateway.reply(Reply::ToolCalls(vec![("generate_video", call)]));
         let job = types::id();
-        gateway.reply(Reply::Json(202, json!({"id":job,"status":"pending"})));
+        gateway.reply(Reply::Json(
+            202,
+            json!({"id":job,"status":"pending",
+                "usage": {"untrusted": "x".repeat(65536)}
+            }),
+        ));
         gateway.reply(Reply::Stream("Your video is on its way.".into()));
+        gateway.reply(Reply::Json(200, json!({"id":job,"status":"in_progress"})));
         let end = answer("once").await;
         assert_eq!(
             end.data["status"],
@@ -6524,7 +6736,28 @@ fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
             .unwrap();
         let video = &reply.generations[0];
         assert_eq!(video.kind, "video");
+        assert!(
+            video.response_usage.is_none(),
+            "oversized usage must not reach a saved generation"
+        );
         assert_eq!(video.job_id.as_deref(), Some(job.as_str()));
+        let receipts = detail.usage["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|request| request["kind"] == "video")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            receipts.len(),
+            1,
+            "one approved submission, no receipt for the refusal"
+        );
+        assert_eq!(receipts[0]["jobId"], job);
+        assert_eq!(receipts[0]["toolCallId"], json!(video.tool_call_id));
+        assert_eq!(receipts[0]["apex"], apex);
+        assert_eq!(receipts[0]["httpStatus"], 202);
+        assert_eq!(receipts[0]["priceSnapshot"]["quotedTotalUsd"], "0.15");
+        assert!(receipts[0]["billedCostUsd"].is_null());
         assert!(
             matches!(video.status.as_str(), "queued" | "in_progress"),
             "{}",
@@ -6537,17 +6770,17 @@ fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
         );
         // A video made again from its card answers with the estimate first,
         // and is never submitted without it.
-        let regenerate =
-            |confirmed: Value| -> cc_switch_lib::assistant::media_tools::RegenerateRequest {
-                serde_json::from_value(json!({
+        let regenerate = |host: &AssistantHost, confirmed: Value| {
+            serde_json::from_value(json!({
                 "sessionId": sid, "expectedOwner": owner(), "expectedGeneration": host.generation(),
                 "operationId": types::id(), "messageId": reply.id, "toolCallId": video.tool_call_id,
                 "prompt": "the square spins faster", "model": "test/video",
                 "params": {"duration": 4}, "confirmedCostUsd": confirmed,
-            })).unwrap()
-            };
+            }))
+            .unwrap()
+        };
         let quoted = host
-            .regenerate_media(regenerate(Value::Null))
+            .regenerate_media(regenerate(&host, Value::Null))
             .await
             .unwrap();
         assert_eq!(quoted["needsConfirmation"], true);
@@ -6561,7 +6794,152 @@ fn a_video_asks_first_and_a_declined_one_is_never_submitted() {
             1,
             "nothing submitted before the estimate is confirmed"
         );
+        let progress = wait_for(&env, &end.run_id, "media_progress").await;
+        assert_eq!(progress.data["status"], "in_progress");
         host.shutdown().await;
+
+        // Resume the approved job with a changed catalog. The original
+        // estimate and the distinct platform-reported cost must both survive.
+        *env.video_price.lock().unwrap() = "0.20".into();
+        gateway.reply(Reply::Json(
+            200,
+            json!({
+                "id":job,"status":"completed","usage":{"video_cost":"0.123"},
+                "mirror_urls":[VIDEO_FIXTURE_URL]
+            }),
+        ));
+        gateway.reply(Reply::Bytes("video/mp4", VIDEO_FIXTURE.to_vec()));
+        let fresh = AssistantHost::new(env.clone());
+        fresh.recover_all().await;
+        let done = wait_for_video_file(&env, &end.run_id, &json!(video.tool_call_id)).await;
+        assert_eq!(done.data["messageId"], reply.id);
+        let current = fresh.get_session(&sid).await.unwrap();
+        let message = current.messages.iter().find(|m| m.id == reply.id).unwrap();
+        assert_eq!(message.generations.len(), 1);
+        assert_eq!(message.generations[0].outputs.len(), 1);
+        assert_eq!(message.generations[0].job_id, video.job_id);
+        for usage in [
+            &current.usage,
+            message.usage.as_ref().unwrap(),
+            &done.data["usage"],
+        ] {
+            let lines = usage["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["kind"] == "video")
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 1, "polling must not add submission receipts");
+            assert_eq!(lines[0]["jobId"], job);
+            assert_eq!(lines[0]["status"], "completed");
+            assert_eq!(lines[0]["priceSnapshot"]["quotedTotalUsd"], "0.15");
+            assert_eq!(lines[0]["reportedCostUsd"], "0.123");
+            assert!(lines[0]["billedCostUsd"].is_null());
+            assert_eq!(usage["mediaCostUsd"], "0.123");
+        }
+        let output = tempfile::tempdir().unwrap();
+        let target = output.path().join("shot.mp4");
+        let path = target.clone();
+        fresh
+            .save_media(
+                serde_json::from_value(json!({
+                    "sessionId":sid,"expectedOwner":owner(),"expectedGeneration":fresh.generation(),
+                    "attachmentId":message.generations[0].outputs[0]
+                }))
+                .unwrap(),
+                move |_| Ok(Some(path)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), VIDEO_FIXTURE);
+        let calls = gateway.requests();
+        assert_eq!(calls.iter().filter(|r| r.path == "/v1/videos").count(), 1);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|r| r.path == format!("/v1/videos/{job}"))
+                .count(),
+            2
+        );
+        let downloads: Vec<_> = calls.iter().filter(|r| r.path == "/clip.mp4").collect();
+        assert_eq!(downloads.len(), 1);
+        assert!(downloads[0].authorization.is_empty());
+
+        // An explicit remake is a new shot on the same reply. A stale price
+        // cannot authorize it, and a refused key is a receipt, not a second job.
+        let stale = fresh
+            .regenerate_media(regenerate(&fresh, json!("0.12")))
+            .await
+            .unwrap();
+        assert_eq!(stale["needsConfirmation"], true);
+        assert_eq!(stale["estimatedCostUsd"], "0.8");
+        assert_eq!(gateway.requests().len(), calls.len());
+        let remake_job = types::id();
+        gateway.reply(Reply::Error(401, invalid_key()));
+        gateway.reply(Reply::Json(
+            202,
+            json!({"id":remake_job,"status":"pending"}),
+        ));
+        gateway.reply(Reply::Json(
+            200,
+            json!({"id":remake_job,"status":"completed",
+                  "usage":{"video_cost":"0.4"}, "unsigned_urls":[VIDEO_FIXTURE_URL]}),
+        ));
+        gateway.reply(Reply::Bytes("video/mp4", VIDEO_FIXTURE.to_vec()));
+        // Only the confirmed quote may be used. A second pricing lookup
+        // from the asynchronous submission would return an unapproved rate.
+        *env.next_video_price.lock().unwrap() = Some("0.20".into());
+        *env.video_price.lock().unwrap() = "9.99".into();
+        let remake = fresh
+            .regenerate_media(regenerate(&fresh, json!("0.8")))
+            .await
+            .unwrap();
+        assert_eq!(remake["status"], "started");
+        let remade = wait_for_video_file(&env, &end.run_id, &remake["toolCallId"]).await;
+        assert_eq!(
+            remade.data["message"]["generations"][0]["outputs"][0],
+            message.generations[0].outputs[0]
+        );
+        for usage in [&remade.data["usage"], &remade.data["message"]["usage"]] {
+            let lines = usage["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["kind"] == "video")
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(lines[0]["jobId"], job);
+            assert_eq!(lines[1]["status"], "rejected");
+            assert_eq!(lines[1]["httpStatus"], 401);
+            assert!(lines[1]["reportedCostUsd"].is_null());
+            assert!(lines[1]["jobId"].is_null());
+            assert_eq!(lines[2]["jobId"], remake_job);
+            assert_eq!(lines[2]["priceSnapshot"]["quotedTotalUsd"], "0.8");
+            assert_eq!(lines[2]["reportedCostUsd"], "0.4");
+            assert_eq!(usage["mediaCostUsd"], "0.523");
+        }
+        assert_eq!(
+            gateway
+                .requests()
+                .iter()
+                .filter(|r| r.path == "/v1/videos")
+                .count(),
+            3
+        );
+        assert_eq!(
+            env.events(&end.run_id)
+                .into_iter()
+                .filter(|event| {
+                    event.r#type == "generation"
+                        && event.data["generation"]["toolCallId"] == json!(video.tool_call_id)
+                        && event.data["generation"]["status"] == "queued"
+                })
+                .count(),
+            1,
+            "publish each queued card once"
+        );
+        fresh.shutdown().await;
+        assert_no_secret_on_disk(config.path(), &[KEY, NEW_KEY, VIDEO_FIXTURE_URL]);
     });
 }
 
@@ -10507,14 +10885,18 @@ fn ofox_key_slot_mcp_scrub_credentials_never_authenticate_video_or_speech_on_bot
                     json!({"speech": {"model": "elevenlabs/eleven_v4", "voice": "21m00Tcm4TlvDq8ikWAM", "format": "wav"}})
                 };
                 host.update_session(serde_json::from_value(json!({"sessionId": sid, "media": defaults})).unwrap()).await.unwrap();
+                let video_job = types::id();
                 if kind == "video" {
                     gateway.reply(Reply::ToolCalls(vec![("generate_video", json!({"prompt": "a synthetic blue square spins", "duration": 4}))]));
-                    gateway.reply(Reply::Json(202, json!({"id": types::id(), "status": "pending"})));
+                    gateway.reply(Reply::Json(202, json!({"id": video_job, "status": "pending"})));
                 } else {
                     gateway.reply(Reply::ToolCalls(vec![("generate_speech", json!({"text": "Synthetic welcome"}))]));
                     gateway.reply(Reply::Bytes("audio/wav", wav(1)));
                 }
                 gateway.reply(Reply::Stream("Synthetic media finished.".into()));
+                if kind == "video" {
+                    gateway.reply(Reply::Json(200, json!({"id":video_job,"status":"queued"})));
+                }
                 let prompt = if kind == "speech" { "Synthesize speech: Synthetic welcome" } else { "Make synthetic media" };
                 let run = host.send(request(&sid, prompt, json!({}))).await.unwrap();
                 if kind == "video" {
@@ -10536,4 +10918,76 @@ fn ofox_key_slot_mcp_scrub_credentials_never_authenticate_video_or_speech_on_bot
             });
         }
     }
+}
+
+#[test]
+fn video_budget_prices_only_compatible_shots_and_binds_saves_to_the_current_revision() {
+    let bundle = runtime_dir().unwrap();
+    runtime().block_on(async {
+        for apex in ["ofox.ai", "ofox.io"] {
+            let config = tempfile::tempdir().unwrap();
+            let gateway = Gateway::start();
+            let env = TestEnv::new(config.path(), &bundle, &[(apex, &gateway)]);
+            let mut restricted = video_model();
+            restricted.id = "test/short".into();
+            restricted.video.as_mut().unwrap().max_duration = Some(6);
+            *env.catalog.lock().unwrap() = vec![vision_model(), image_model(), restricted, video_model()];
+            let host = AssistantHost::new(env.clone());
+            let sid = create(&host).await;
+            let image = host.pick_attachments(&sid, {
+                let path = picked(config.path(), "product.png", &png_bytes());
+                move || Ok(vec![path])
+            }).await.unwrap().remove(0);
+            let shot = json!({"duration":5,"sellingPoint":"Light","composition":"front","camera":"Pan","model":"test/short"});
+            let mut long = shot.clone();
+            long["duration"] = json!(10);
+            gateway.reply(Reply::ToolCalls(vec![("plan_product_video",with_creative_brief(json!({"title":"Perfume","shots":[shot,long]})))]));
+            gateway.reply(Reply::Stream("See your storyboard.".into()));
+            let (_, end) = turn(&host, &env, request(&sid, "Make a 15-second cinematic perfume commercial with test/short", json!({"attachmentIds":[image.id]}))).await;
+            assert_eq!(end.data["status"], "completed", "{:?}",end.data);
+            let saved=host.get_session(&sid).await.unwrap();
+            let mid=&saved.messages.last().unwrap().id;
+            let mut req=json!({"expectedOwner":owner(),"expectedGeneration":host.generation(),"sessionId":sid,"messageId":mid,"action":"quote"});
+            let price=|v: Value| async { serde_json::to_value(host.video_budget(serde_json::from_value(v).unwrap()).await.unwrap()).unwrap() };
+            let initial=price(req.clone()).await;
+            assert_eq!(price(req.clone()).await,initial,"reopening a quote is read-only");
+            assert_eq!(initial["rows"][0]["selected"]["model"],"test/short");
+            assert!(initial["rows"][1]["selected"].is_null());
+            assert_eq!(initial["rows"][1]["issue"],"duration");
+            assert_eq!(initial["complete"],false);
+            assert_eq!(initial["inputIds"][0],image.id);
+            req["action"]=json!("switch");
+            req["version"]=initial["version"].clone();
+            req["shotId"]=initial["rows"][1]["shotId"].clone();
+            req["model"]=json!("test/video");
+            let switched=price(req.clone()).await;
+            assert_eq!(switched["rows"][0]["selected"]["model"],"test/short");
+            assert_eq!(switched["rows"][1]["selected"]["costUsd"],"0.3");
+            assert_eq!(switched["videoUsd"],"0.45");
+            assert_eq!(switched["complete"],true);
+            assert!(host.video_budget(serde_json::from_value(req.clone()).unwrap()).await.is_err());
+            let mut cap=json!({"expectedOwner":owner(),"expectedGeneration":host.generation(),"sessionId":sid,"messageId":mid,"action":"limit","version":switched["version"],"limitUsd":"0.30"});
+            let saved=price(cap.clone()).await;
+            assert_eq!(saved["limitUsd"],"0.3");
+            assert_eq!(saved["belowEstimate"], true);
+            cap["version"]=saved["version"].clone();
+            cap["expectedOwner"]=json!("ab".repeat(32)+"wrong");
+            assert!(host.video_budget(serde_json::from_value(cap).unwrap()).await.is_err());
+            // A project-wide model change must be atomic, reversible before
+            // production and leave the user's cap and chat preferences alone.
+            let mut all = json!({"expectedOwner":owner(),"expectedGeneration":host.generation(),"sessionId":sid,"messageId":mid,"action":"switchAll","version":saved["version"],"model":"test/short"});
+            assert!(host.video_budget(serde_json::from_value(all.clone()).unwrap()).await.is_err());
+            all["model"] = json!("test/video");
+            let repriced = price(all.clone()).await;
+            assert!(repriced["rows"].as_array().unwrap().iter().all(|row| row["selected"]["model"] == "test/video"));
+            assert_eq!(repriced["limitUsd"], "0.3");
+            assert_eq!(repriced["videoUsd"], "0.45");
+            assert!(host.video_budget(serde_json::from_value(all).unwrap()).await.is_err());
+            let restored=host.get_session(&sid).await.unwrap();
+            assert_eq!(serde_json::to_value(restored.messages.last().unwrap()).unwrap()["videoProject"]["production"]["version"],repriced["version"]);
+            assert!(restored.session.media.video.is_none());
+            assert!(gateway.requests().iter().all(|r|r.path=="/v1/chat/completions"));
+            host.shutdown().await;
+        }
+    });
 }

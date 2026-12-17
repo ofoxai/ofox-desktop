@@ -1,5 +1,62 @@
 # Known limitations and prior review dispositions
 
+## Product video projects (#2358)
+
+The conversation toolbar opens the latest visible storyboard. Standalone
+clips have no storyboard. Use the title menu or the budget link below the
+original reply for a specific project. [Legacy template files](assistant-video-templates.md)
+remain on disk. The assistant no longer offers template creation, selection
+or deletion. Saved video projects still open from the library.
+
+Storyboard chat is advisory. The [project quote](assistant-video-budget.md)
+uses the selected models and provider tiers. The chat view folds recognized
+budget headings, lines and tables in completed project replies. Unusual
+wording and streaming text can still show unverified figures. The saved
+reply is unchanged. The whole-project comparison considers one compatible
+model at a time and keeps each shot’s settings. It cannot compare output
+quality or predict the final bill.
+
+[Original photo motion](assistant-video-cut.md) animates the framing of one
+supplied still across multiple shots. It cannot reveal hidden surfaces or
+animate the subject. Tight crops can lose detail. Explicit closing holds
+freeze the base picture only. The timing parser can miss unfamiliar wording.
+Brand instructions guide remote models but cannot guarantee faithful lettering
+or geometry. Compare the original and the delivered frames by eye.
+
+Local edge light changes brightness near the margins without segmenting
+the subject. Use a still for artwork that reaches those margins. Shared
+photo transitions smooth a cut over up to six frames. They cannot repair
+an altered logo inside the generated shot. Edge extension is limited to
+small aspect differences (up to 3%) and may repeat details at the border.
+An explicit end frame, a trimmed cloud clip or an unrelated photo prevents
+automatic matching. Older exports keep their existing framing.
+
+The desktop host estimates keyframes with fixed per-image catalog rates.
+An interrupted preview can require manual reconciliation with the provider.
+Reopening the project does not replay a submission with an uncertain outcome.
+The free preview uses the assigned product photo. Without a per-shot
+assignment it reuses the first image. A paused project can still incur charges
+for a job already accepted by its provider. Cancellation remains unconfirmed
+until the remote service acknowledges it or the job reaches a terminal state.
+When the provider returns no final cost, the host cannot infer the balance
+from the estimate alone. A lost submission receipt requires manual review.
+The [six-shot trial](assistant-video-trial.md) used original perfume imagery.
+Its observations apply to those inputs, models and settings only.
+Local assembly currently requires FFmpeg and FFprobe. The macOS checks and
+mock gateway results do not certify Windows, installed releases or live billing.
+[Single-shot retakes](assistant-video-retake.md) require a completed project,
+a priced shot and resolved earlier costs. A cut changed during generation
+must be reconciled locally. The retake never overwrites a newer cut.
+[Local video checks](assistant-video-quality.md) flag visible changes and
+provide timestamps. Small lettering, detailed product claims and motion
+intent require a person to verify them. The six-shot replay used the same
+clips for tuning and reporting and missed a floating droplet.
+[Budgeted automatic repair](assistant-video-repair.md) requires a completed
+priced project and local evidence. It excludes video-guided shots and grants
+at most two automatic attempts per shot. Restart revokes any unused approval.
+A lower visual penalty still requires human review. Live provider results and
+charges have not been tested for this feature.
+
 ## Desktop assistant capability acceptance (#1701)
 
 Verification snapshots remain memory-only; incomplete or legacy scopes stay
@@ -607,7 +664,11 @@ The locally rebuilt macOS app (1.3.7) was signed, installed and verified as the 
 
 ### Assistant media acceptance and downloads
 
-Assistant video downloads use unsigned HTTPS URLs returned by the selected Ofox gateway, without gateway credentials, cookies or redirects. Download hosts and every DNS answer must be public; direct sockets, HTTP/HTTPS CONNECT and SOCKS5/5h tunnels use checked literal addresses while TLS/SNI and Host retain the original name. An explicit proxy failure never falls back to direct. All-fake-IP answers in 198.18.0.0/15 use the same fixed Alibaba public DNS-over-HTTPS infrastructure as web reading; other private/mixed answers are refused. A failed resolver/proxy/certificate check keeps the known job available for download retry without generation replay. See [download transport](assistant-media-downloads.md). Image generation returns bounded base64 data and does not download arbitrary output URLs.
+Assistant video downloads use unsigned HTTPS URLs returned by the selected Ofox gateway, without gateway credentials, cookies or redirects. Download hosts and every DNS answer must be public; direct sockets, HTTP/HTTPS CONNECT and SOCKS5/5h tunnels use checked literal addresses while TLS/SNI and Host retain the original name. An explicit proxy failure never falls back to direct. All-fake-IP answers in 198.18.0.0/15 use the same fixed Alibaba public DNS-over-HTTPS infrastructure as web reading; other private/mixed answers are refused. A failed resolver/proxy/certificate check keeps the known job available for download retry without generation replay. See [download transport](assistant-media-downloads.md). Image generation accepts bounded base64 data. The two Qwen Image 3.0 models also return temporary HTTPS links, downloaded through the same unsigned, address-checked transport. These links are not saved for retry. A failed image fetch leaves the billed outcome unknown.
+
+[The December 2026 media audit](assistant-media-catalog.md) covers 19 image and 15 video models. The gateway may add or change values before the catalog lists them. Nano Banana 3 chooses JPEG or PNG automatically. The desktop advertises the gateway's 1K, 2K and 4K presets. It does not claim 8K acceptance. MAI Image, Qwen and Seedream Pro format labels follow provider examples. The actual bytes determine the file extension. Image editing uses a single input on supported edit routes. Model-specific reference inputs on the generation endpoint are not exposed.
+
+GPT Image 2.6 SVG generation needs a second, separately billed OpenAI text model. Both charges can be estimated only when both usages and rates are available. SVG preview and save require static UTF-8 vectors up to 8 MiB. Scripts, stylesheets, external references and unsupported elements are rejected, including on restore. GIF offers automatic frame size or a 512×512 preset from three frames onward. The gateway can still reject a large frame or batch combination. For planned slide assets, the legacy token table cannot bound 2.5, 2.6 or non-GPT models. A monetary ceiling requires a known quote. Count-only plans remain available. Local tests use mock generation responses. Paid live generation and native Windows behavior have not been verified for these changes.
 
 New download partials use private owner-scoped staging, are excluded from backups and are removed on cancellation/normal exit or the next owner recovery/download. Windows may retain a busy path until its open handle closes. Anonymous temporary files left by older app versions cannot be identified safely and are not retroactively deleted. Transport and cleanup have local fixture coverage; native Windows execution and this iteration's final macOS/live acceptance remain pending.
 
@@ -620,6 +681,134 @@ Linux GTK3/Tauri still resolves `glib` 0.18.5. [GHSA-wrw7-89jp-8q8g](https://git
 ## ZIP import metadata bounds
 
 ZIP imports require single-disk archives with zero archive offset and an unambiguous end record. Archives with another end-record signature in the final 128 KiB, over 32 MiB of central metadata (lower limits apply to smaller imports), or over 1 MiB of ZIP64 extensible metadata are rejected before metadata allocation. This intentionally excludes ambiguous/polyglot or unusually metadata-heavy archives; ordinary stored, deflated, Unicode-name and legacy ZIP64 archives have compatibility fixtures.
+
+## Assistant product video planning
+
+[Project estimates](assistant-video-budget.md) use catalog and provider
+prices from the current region. Reference video pricing can depend on the
+billable input duration. These shots stay unpriced until it is known. A
+unit price or a provider estimate cannot establish the final bill.
+
+[Product review](assistant-video-product.md) relies on user-verified facts,
+photo assignments and text cues for unsupported angles. A single still cannot
+verify a full rotation. The local comparison covers one synthetic bottle and
+a known motion path. It cannot predict generative model accuracy.
+
+[Frame editing](assistant-video-frames.md) supports JPEG, PNG and WebP
+project images. The same attachment cannot be both ends of one shot. Two
+separate imports can contain identical pixels. The editor cannot establish
+whether a provider will accept an end frame. After filming begins the frame
+controls are unavailable. A generation with uncertain charges pauses review.
+
+[Storyboard planning](agent-wiring.md#assistant-product-video-planning) covers
+explicit ad, brand and short video briefs including tutorials in Chinese,
+English and Japanese with a tool-capable chat model. Photo input also requires
+vision support. Task and scene selection use language patterns. Indirect
+requests, nested quotations and conflicting goals can be misclassified.
+An explicit director opt-out applies to the current turn. Older signed
+guidance without scene sections has no writing-only excerpts. A directly selected video model
+still generates a single clip. The storyboard is a saved text plan. It does
+not authorize paid media or render a movie. Chat model usage can still incur
+costs. The [director](assistant-video-director.md) follows up only on the
+immediately preceding visible reply. It preserves settings recorded by the
+planning tools. A model can omit free-form instructions or suggest concepts
+that differ in wording but have similar meaning. Local gateway replays cover
+context size and tool behavior. The [social scene trials](assistant-video-director.md#社交短片的五组对照)
+covered one text model with independent Chinese prompts. Two of twelve
+responses reached the output cap and yielded no usable draft. Installed
+desktop behavior, native Windows, blind ratings and rendered quality remain
+unverified for these changes.
+
+During creative planning, the built-in search tools require a current
+search request and an enabled search setting. This check does not govern
+external tools or verify event dates or popularity. Negation across clauses
+and indirect requests for silence or research can still be misread. Check
+the selected concept after a paraphrase. Matching a label or locked phrase
+cannot prove intent. Withdrawing a claim in an instruction still requires
+reviewing every affected shot and line, including older drafts.
+
+The [creative brief and timed script](assistant-video-director.md) preserve
+wording and source references. Source checks establish that a quotation or
+numbered input exists. Editors still need to check its meaning, the accuracy
+of the claim and whether a suggested audience reflects their intent. Draft
+conversion can carry over the last completed script's original request and
+ready images within one region and branch. An older draft without that
+metadata relies on conversation context. New timed scripts without product
+facts or selling points keep their shot-level source and angle checks when
+materials are attached. Each shot uses one original still if provided. An
+omitted choice defaults to the first still. Mixing shots that opt out of all
+stills with shots that use one is unsupported. Older reviews keep their
+product fields. The angle check uses the shot's purpose, selling point,
+composition and camera instructions. An angle mentioned only in a timed
+script row will not trigger a warning or direct the camera. Compare the
+script with its linked shots before approving them. The script describes
+planned sound, subtitles and timing. Reading speed, audibility, subtitle legibility
+and the quality of the resulting film require separate verification.
+
+## Local video rough cuts
+
+[Local assembly](assistant-video-cut.md) needs a local FFmpeg build with
+libx264 and AAC plus ffprobe. The first export fits all sources into a
+720 × 1280 portrait frame. Landscape and square reframing use a general 10%
+guide. Review platform-specific overlays and product visibility manually.
+Non-square pixel sources may stretch. Each MP4 can occupy up
+to 200 MiB within the 500 MiB conversation quota. Frame edits use each
+shot’s planned duration. The preview updates on export. Restoring a cut
+replaces the unexported draft and preserves earlier exports. Branding supports
+one line of ad copy and up to 24 single-line subtitles per export. Spelling
+checks compare the exact text entered by the user. Missing glyphs, product
+occlusion and text embedded in source frames need visual review. Branding
+changes persist when the version is exported. Native Windows rendering and
+installed-app save dialogs remain unverified.
+
+[Blender previews](assistant-video-blender.md) require a user-installed
+Blender 4.5+ and FFmpeg. Installation opens the official download page.
+The preview samples at most 36 poses per shot. Product imports accept
+geometry-only OBJ files up to 8 MiB with triangle or quad faces. External
+materials and textures are ignored. Check the shape and movement manually.
+Lighting, surface and bounce settings are illustrative. The macOS build checks Blender Foundation signatures and
+uses a network and write sandbox. Windows relies on the standard Program
+Files location and job isolation without a signature check. Native Windows
+execution and the full installer workflow remain unverified.
+
+[Blender motion guidance](assistant-video-blender.md#use-a-preview-to-guide-one-shot)
+uses a private video reference of at most 25 MiB with unknown pricing and
+one explicit approval per request. Front-only shots, narration and retakes
+are excluded. A local two-region gateway replay covers the submission flow.
+One authorized live attempt in the ofox.ai region returned HTTP 400. The
+failed task reported a minimum of 407,696 reference pixels per frame.
+The submitted 324 × 576 MP4 fell below that threshold. Its charge remains
+unknown. The host now enlarges undersized 3∶4 and 9∶16 Blender references
+for Seedance 2.x before submission. A separately authorized ofox.ai API
+trial succeeded with a 486 × 864 inline MP4. The guided shot still enlarged
+the cap by about 24.8% against a 12% goal. One sample cannot establish
+general motion accuracy or product fidelity. The other live region and
+the installed desktop workflow remain unverified.
+
+[Local audio mixing](assistant-video-mix.md) accepts up to eight independent
+WAV or MP3 tracks, at most five minutes and 25 MiB per local import. The original
+soundtrack has one volume control. Adjusting a separate music track requires
+the original audio stem. Explicit standalone gain and mute commands use the
+open storyboard and create a newly encoded local MP4.
+
+[Project narration](assistant-video-narration.md) reserves one of those tracks
+and requires a character-priced voice with WAV output up to 50 MiB. An unknown,
+failed or overlong take pauses production. Beat alignment uses the supplied
+tempo and first beat. Review lip sync, script timing and embedded voices by
+ear. The local gateway tests cover synthetic audio only.
+
+[Finished video checks and source packages](assistant-video-delivery.md)
+compare stream timing and the saved SRT against the edited timeline. Inspect
+visible text, lip sync and intentional cuts manually. Exports include untrimmed
+originals and muted independent tracks with their original metadata. An
+embedded soundtrack stays mixed. Aligned WAV stems precede gain, mute and
+fade processing. Existing files with different contents are left untouched.
+The native directory picker and Windows behavior remain unverified.
+
+The [30-second perfume acceptance replay](assistant-video-acceptance.md)
+uses previously generated clips with local test responses. Its fourth shot
+contains an altered bottle. The replay cannot establish live retake quality,
+an installed desktop restart or native Windows acceptance.
 
 ## Assistant conversation request retries
 
@@ -2457,3 +2646,47 @@ Assistant request receipts include the observed request-write stage and a bounde
 - Regional fallback was exercised with country fixtures for both apexes. The
   HTTPS endpoint's availability on a native mainland-China network has not
   been verified.
+
+## Reference video analysis (#2358)
+
+[Reference analysis](assistant-video-reference.md) requires local FFmpeg and FFprobe. It approximates transitions and motion from 12 Hz probes and two stills per interval. Audio evidence is limited to level and peak timing. It does not identify instruments, tracks or words. Synthetic clips and a local gateway cover the request path. Paid visual-model quality and installed Windows behavior remain unverified.
+
+## Video styles and recurring characters
+
+[Visual direction](assistant-video-director.md#组合场景画风与导演能力) uses text cues in Chinese, English and Japanese. Indirect references, conflicting directions, multiple speakers and complex exceptions can be missed. Check the cast list and each shot before approval. Up to four characters can have distinct appearance notes per chapter. Literal filtering cannot detect all aliases or paraphrases. A style instruction does not redraw local stills. Repeating descriptors across cloud requests cannot lock a face, verify identity, reproduce a logo exactly or synchronize lips to an audio file. The offline fixtures verify routing, stored appearances and outgoing prompts. They do not measure visual consistency of generated footage.
+
+## Official video director releases (#2358)
+
+[Independent director updates](assistant-director-updates.md) require both an official build-time publishing URL and a signing public key. Unconfigured builds use the bundled skill. A damaged high-water mark requires restoration of a trusted cache before new releases can be accepted. If a pinned version can no longer be verified, the host omits its guidance and retains the project. Tests use offline signed fixtures. Production distribution and installed Windows behavior remain unverified.
+
+## Chaptered product videos (#2358)
+
+The next-chapter command advances the latest visible chapter in the current conversation branch. Each chapter has a separate quote, approval, timeline, and export. The app does not combine chapters into a single master file or enforce a shared spending cap across chapters. Whole seconds in one duration expression are supported. Chapter boundaries alone cannot guarantee a model offers compatible shot lengths. Check each quote before approval.
+
+## Independent video evaluation (#2358)
+
+The [offline review kit](assistant-video-blind-review.md) masks filenames and strips source metadata. Reviewers may still infer the method from the images. The authorized three-method trial on 2026-12-16 used the video API directly. All 20 outputs decoded, yielding 12 films across four products. The gateway reported USD 3.17849. The six earlier perfume shots are excluded. Independent scoring is deferred. There is no evidence yet for comparative quality, rejection rates or cost per accepted second. No retakes were run to measure repair effectiveness.
+
+The [30-second local replay](assistant-video-acceptance.md) verifies saved edits and submission counts using recorded outputs. Neither this replay nor the API trial verifies a complete production run in an installed macOS or Windows desktop build.
+
+## Video review and local editing
+
+The [frame editor](assistant-video-frames.md) uses the current imported opening for an image edit when the original request has no photo. After replacing that opening with a generated frame, restore the imported image before requesting another edit based on it. An interrupted preview keeps its billing status even after a local cut is saved.
+
+[Script captions](assistant-video-cut.md#品牌与字幕) require an intact chapter in storyboard order and an empty caption list. Recheck the draft after editing the timeline. Offline scene replays exercise routing, permissions and local encoding. Visual accuracy with new cloud generations and native Windows behavior remain unverified.
+
+## Video development and revisions (#2394)
+
+The [script review](assistant-video-director.md) estimates speaking and reading time from text. Its phrasing checks can miss paraphrases, implicit promises and visual information absent from the script. Reviewing a draft does not verify factual claims, audio timing or finished footage. Always check the actual cut.
+
+[Evidence withdrawal](assistant-video-revision.md) matches literal text and clauses. Review translations, paraphrases, product images and existing recordings manually. Historical files and independently edited [channel drafts](assistant-video-platforms.md) are retained. New versions need another review. A channel draft does not automatically translate the script, crop the footage or generate a separate export.
+
+Revision prices describe possible additional work. Recording prices require a matching narration quote. Neighboring cuts are flagged for inspection. An estimate cannot trigger a reshoot. A new production has its own ceiling, and previously incurred charges are shown separately. Read-only retrieval of an existing project or receipt does not renew the prior approval.
+
+The [macOS QA run](assistant-video-revision.md#macos-原生验收) used a separately installed build and a loopback model gateway. It did not exercise the signed release, online billing or Windows. The separate [five-film comparison](assistant-creative-film-plan.md#第-3435-项执行记录) used frozen prompts and an isolated API client. The bottle turns despite the fixed-front instruction. In B0 the vertical rings change into a horizontal double C at about 2.1–5 seconds, compromising brand recall comparisons. The offline review package requires supervised first viewing. There are no independent viewer responses or conclusions about creative effectiveness yet.
+
+## Mixed local and generated shots
+
+[Shot selection](assistant-video-director.md#逐镜选择本地运镜或云端生成) requires an eligible still and local FFmpeg and FFprobe. A local shot crops a single image and cannot recover unseen angles or animate its subject. It has no original video audio. Local motion preserves the pixels of the chosen reference through cropping, scaling and video encoding, so inspect small lettering and marks in the export. Errors in a generated opening image can survive a local move.
+
+Adjacent push and pull shots share a crop only with the same source, focus and zoom. Review lighting, scale and motion at other cuts, including any changed by a single-shot repair. A script revision that discards the budget also clears local selections. Check the new estimate before approving. Cloud quality, installed macOS behavior and Windows behavior of this workflow require separate acceptance.

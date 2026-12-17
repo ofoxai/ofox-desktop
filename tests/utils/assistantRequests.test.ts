@@ -17,6 +17,82 @@ describe("request records", () => {
     expect(assistantRequests(null)).toEqual([]);
     expect(assistantRequests(detail({}))).toEqual([]);
   });
+  it("shows each video submission once across tool retries, regeneration and a stale snapshot", () => {
+    const video = {
+      kind: "video" as const,
+      model: "test/video",
+      params: { duration: 5, resolution: "720p" },
+      apex: "ofox.ai",
+      inputIds: ["bottle"],
+      outputs: [],
+      priceSnapshot: { quotedTotalUsd: "0.10" },
+    };
+    const attempt = {
+      httpStatus: 202,
+      requestId: "accepted",
+      requestIdSource: "x-request-id",
+    };
+    const row = detail({
+      usage: {
+        requests: [{ kind: "video", toolCallId: "shot", status: "queued" }],
+      },
+      messages: [
+        {
+          id: "reply",
+          role: "assistant",
+          content: "",
+          createdAt: 1,
+          generations: [
+            {
+              ...video,
+              toolCallId: "shot",
+              status: "completed",
+              jobId: "job",
+              cost: "0.08",
+              requestAttempts: [
+                { ...attempt, httpStatus: 401, requestId: "rejected" },
+                attempt,
+              ],
+            },
+            {
+              ...video,
+              toolCallId: "retake",
+              status: "queued",
+              jobId: "new-job",
+              cost: null,
+              requestAttempts: [{ ...attempt, requestId: "second" }],
+            },
+          ],
+        },
+      ],
+    });
+    const requests = assistantRequests(row);
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).toMatchObject({
+      requestId: "rejected",
+      toolCallId: "shot",
+      status: "rejected",
+      jobId: null,
+      reportedCostUsd: null,
+    });
+    expect(requests[1]).toMatchObject({
+      requestId: "accepted",
+      toolCallId: "shot",
+      status: "completed",
+      jobId: "job",
+      reportedCostUsd: "0.08",
+      billedCostUsd: null,
+      priceSnapshot: video.priceSnapshot,
+    });
+    expect(requests[2]).toMatchObject({
+      requestId: "second",
+      toolCallId: "retake",
+      status: "queued",
+      jobId: "new-job",
+      reportedCostUsd: null,
+      billedCostUsd: null,
+    });
+  });
   it("uses live media receipts once, preserving refused attempts and frozen evidence", () => {
     const row = detail({
       usage: {
