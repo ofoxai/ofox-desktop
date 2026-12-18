@@ -9,14 +9,14 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語**
 
-[![Version: v1.5.0](https://img.shields.io/badge/version-v1.5.0-f97316?style=flat-square)](#compatibility)
+[![Version: v1.5.7](https://img.shields.io/badge/version-v1.5.7-f97316?style=flat-square)](https://github.com/ofoxai/ofox-desktop/releases/tag/1.5.7_20261218_0704)
 [![Tools: 10](https://img.shields.io/badge/tools-10-18181b?style=flat-square)](#compatibility)
 [![Platform: macOS | Windows](https://img.shields.io/badge/macOS_%7C_Windows-18181b?style=flat-square)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-18181b?style=flat-square)](LICENSE)
 
 <h3><a href="https://ofox.ai/ja">公式サイト</a> · <a href="https://ofox.ai/ja/desktop">ダウンロード</a> · <a href="https://github.com/ofoxai/ofox-desktop/releases/latest">GitHub Releases</a></h3>
 
-[ワンクリック接続](#quick-start) · [ワークスペースのデモ](#tour) · [機能](#features) · [対応ツール](#compatibility) · [FAQ](#faq)
+[ワンクリック接続](#quick-start) · [ワークスペースのデモ](#tour) · [機能](#features) · [動画の絵コンテ](#video) · [対応ツール](#compatibility) · [FAQ](#faq)
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg">
@@ -81,23 +81,18 @@ _スクリーンショットとデモは架空のデータと実際のアプリ�
 
 利用可能なモデルとの対話、ファイル添付、ウェブ検索を行い、会話履歴をローカルに保存できます。会話の分岐、エクスポート、音声入力、読み上げにも対応します。
 
-- **画像生成**：文章からビジュアル素材を作り、同じ会話で制作を続けられます。
-- **動画生成**：ワークスペースを離れずに動画制作を始められます。
-- **音声生成**：文章を音声に変換し、ナレーションや解説に使えます。
+- **画像生成** — モデルに応じて出力形式やサイズを選べます。幅と高さを指定できるモデルもあります。
+- **動画制作** — 1 本のクリップには「動画を生成」を選びます。複数のカットで構成する場合は、チャットで動画のイメージを伝えます。
+- **音声生成** — 文章を音声に変換し、ナレーションや解説に使えます。
 
 画像・動画・音声の生成には、選択したモデルとアカウントの対応が必要です。形式、権限、料金、利用可否は操作ごとに異なります。
-
-<picture>
-<source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-media-light.svg">
-<img src="assets/readme/assistant-media.svg" alt="Ofox アシスタントの画像・動画・音声生成ワークフロー">
-</picture>
 
 <details>
 <summary>画像・動画・音声生成の画面を見る</summary>
 
 モデルとパラメーターを選ぶデモ画面です。生成リクエストは送信していません。
 
-**画像生成** — モデル、サイズ、品質、画像数を選びます。
+**画像生成** — 設定項目はモデルによって異なります。GPT Image 2.6 ではテキストから SVG を 1 枚生成できます。SVG の生成には別料金のテキストモデルを使います。OpenAI での会話中はそのモデルを、他社のモデルでの会話中は GPT-6.1 Sol を使います。
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-image-light.webp">
@@ -119,6 +114,25 @@ _スクリーンショットとデモは架空のデータと実際のアプリ�
 </picture>
 
 </details>
+
+<a id="video"></a>
+
+#### 企画から絵コンテ、動画の書き出しまで
+
+> 香水ブランドの縦型広告を、日本アニメ風に 15 秒で作りたい。全 3 カットに同じ主人公を登場させて。まず絵コンテと費用の見積もりを見せてください。
+
+ツール呼び出しに対応したチャットモデルを選びます。アシスタントは 8 種類の制作目的と 6 種類の映像スタイルから依頼に合うものを選び、脚本、登場人物、カメラワークを組み立てます。絵コンテの「ビジュアル演出」で人物名の下のカット番号を押すと、登場場面に移動できます。
+
+1. **絵コンテを確認する。** カットごとに構図、参考画像、概算費用を確認します。企画の相談にはチャット料金がかかる場合があります。有料の画像・動画生成には別途承認が必要です。
+2. **カットごとに制作方法を選ぶ。** 瓶のラベルを鮮明に見せるには、元の写真にローカルでゆっくりズームします。人物が動くカットには、見積もりを確認してからクラウドでの動画生成を承認できます。
+3. **映像を確認して書き出す。** 人物の外見、ラベル、カットのつながりを確認し、気になるカットだけを差し替えます。「ローカル仮編集」で字幕を付けて MP4 に書き出せます。ローカルでの合成には FFmpeg と FFprobe が必要です。
+
+<picture>
+<source media="(prefers-color-scheme: light)" srcset="assets/readme/director-ja-light.webp">
+<img src="assets/readme/director-ja.webp" alt="香水広告の絵コンテ例。アニメ版では全 3 カットに主人公が登場し、実写版では 2 カット目に香水瓶だけを映します。" width="900">
+</picture>
+
+_同じ広告の絵コンテを 2 通り用意した例です。アニメ版は全カットに主人公が登場し、実写版は 2 カット目で香水瓶だけを大きく映します。_
 
 **プレゼン資料を作る。** 作りたい資料を一文で伝えるだけです。アシスタントが 25 種類のスタイルから選ぶか、指定したスタイルを使い、ページごとに構成し、グラフ・数式・図を PowerPoint で編集できるオブジェクトとして作成します。許可すれば生成画像も加え、PPTX を受け取る前に全ページをプレビューできます。
 
@@ -208,7 +222,7 @@ _表示しているスライドはすべて、架空の内容を使った一文�
 | DeepSeek Harness (dsh)  | ✓                | ✓                      | セッション一覧           | ✓            | ✓             |
 | Pi                      | ✓                | ✓                      | 閲覧・エクスポート・再開 | ✓            | ✓             |
 
-**✓ は 1.5.0 で対応済み。** セッション欄には利用できる操作を示しています。
+**✓ は 1.5.7 で対応済み。** セッション欄には利用できる操作を示しています。
 
 - **インストールと更新：** 自動インストールは Apple Silicon Mac と Windows に対応。CLI の更新は検出したインストール方法に従い、判別できない場合は手動の手順を表示します。ChatGPT は macOS ではアプリ内更新、Windows では winget／Microsoft Store を使用。WorkBuddy は公式配布とアプリ内更新を使用します。
 - **ChatGPT と dsh：** ChatGPT の Codex モードは Codex と設定およびローカルのセッション・使用量を共有します。通常の ChatGPT クラウド会話はこの連携の対象外です。dsh は 0.2 以降が必要で、最初に `dsh web` を一度実行して設定を初期化します。セッション一覧はメタデータを表示し、本文閲覧・エクスポート・再開には対応しません。
