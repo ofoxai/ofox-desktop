@@ -9,14 +9,14 @@
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md)
 
-[![Version: v1.5.0](https://img.shields.io/badge/version-v1.5.0-f97316?style=flat-square)](#compatibility)
+[![Version: v1.5.7](https://img.shields.io/badge/version-v1.5.7-f97316?style=flat-square)](https://github.com/ofoxai/ofox-desktop/releases/tag/1.5.7_20261218_0704)
 [![Tools: 10](https://img.shields.io/badge/tools-10-18181b?style=flat-square)](#compatibility)
 [![Platform: macOS | Windows](https://img.shields.io/badge/macOS_%7C_Windows-18181b?style=flat-square)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-18181b?style=flat-square)](LICENSE)
 
 <h3><a href="https://ofox.ai/zh">官网</a> · <a href="https://ofox.ai/zh/desktop">官网下载</a> · <a href="https://github.com/ofoxai/ofox-desktop/releases/latest">GitHub Releases</a></h3>
 
-[一键接入](#quick-start) · [工作台演示](#tour) · [核心功能](#features) · [工具支持](#compatibility) · [常见问题](#faq)
+[一键接入](#quick-start) · [工作台演示](#tour) · [核心功能](#features) · [视频分镜](#video) · [工具支持](#compatibility) · [常见问题](#faq)
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg">
@@ -81,23 +81,18 @@ _截图与动图使用虚构演示数据和真实应用组件。助手内容仅�
 
 与可用模型对话、添加文件、使用联网搜索，并保留本地对话历史。支持会话分叉、导出、语音输入和朗读。
 
-- **图片生成**：把文字描述变成视觉素材，在同一段对话中继续创作。
-- **视频生成**：直接在工作台发起视频创作，减少来回切换。
-- **语音生成**：将文字变成语音，用于旁白、解说和朗读内容。
+- **图片生成** — 选择常用尺寸，支持自定义的模型还可以输入宽高。只有支持多种输出格式的模型才会显示格式选项。
+- **视频制作** — 做单个片段可以选「生成视频」。想做多镜头成片，直接在对话里向视频导演描述需求。
+- **语音生成** — 将文字变成语音，用于旁白、解说和朗读内容。
 
 图片、视频和语音生成需要所选模型及账号支持；格式、权限、价格和可用性按具体操作分别判断。
-
-<picture>
-<source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-media-light.svg">
-<img src="assets/readme/assistant-media.svg" alt="Ofox 助手的图片生成、视频生成与语音生成工作流">
-</picture>
 
 <details>
 <summary>查看图片、视频和语音生成界面</summary>
 
 以下界面展示模型和参数选择，未发送生成请求。
 
-**图片生成** — 选择模型、尺寸、质量和图片数量。
+**图片生成** — 可选参数随模型变化。GPT Image 2.6 支持用文字生成单张 SVG。生成 SVG 会额外调用一个单独计费的文本模型，优先沿用当前 OpenAI 对话模型，使用其他厂商的对话模型时固定用 GPT-6.1 Sol。
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-image-light.webp">
@@ -119,6 +114,25 @@ _截图与动图使用虚构演示数据和真实应用组件。助手内容仅�
 </picture>
 
 </details>
+
+<a id="video"></a>
+
+#### 从一句需求到多镜头成片
+
+> 做一条 15 秒的竖屏香水品牌宣传片，日系动漫风格，同一位女主角贯穿三个镜头。先给我分镜和费用估算。
+
+选择支持工具调用的对话模型。助手会根据需求，从八类创作场景和六种视觉风格中选取适用的指导，规划脚本、角色和运镜。展开分镜里的「视觉指导」，点击角色下方的镜号，就能跳到对应镜头。
+
+1. **审阅分镜。** 逐镜核对构图、参考图和预估费用。策划对话可能产生文本费用，付费生成图片或视频需要另行确认。
+2. **逐镜选择制作方式。** 想让瓶标保持清晰，可以用原图在本地缓慢推近。需要人物动作的镜头，可以核对估价后确认使用云端视频模型。
+3. **检查并导出。** 核对人物外观、瓶标和镜头衔接，单独替换不满意的镜头。在「本地初剪」里添加字幕并导出 MP4。本地合成需要安装 FFmpeg 和 FFprobe。
+
+<picture>
+<source media="(prefers-color-scheme: light)" srcset="assets/readme/director-zh-light.webp">
+<img src="assets/readme/director-zh.webp" alt="两份香水广告分镜示例。日系动画版女主角贯穿三镜，真人版只在第一、三镜出场，第二镜只拍香水瓶。" width="900">
+</picture>
+
+_同一条广告的两份分镜示例。日系动画版让女主角贯穿三镜，真人版把第二镜留给香水瓶特写。_
 
 **制作 PPT。** 用一句话描述你要的演示稿。助手会从 25 种风格中挑选，或使用你指定的风格；逐页规划，把图表、公式和示意图做成能在 PowerPoint 里编辑的对象；在你允许时加入生成的配图；交付前可以逐页预览。
 
@@ -208,7 +222,7 @@ _图中每一页都来自助手按一句话需求实际生成的演示稿，内�
 | DeepSeek Harness (dsh) | ✓        | ✓                    | 会话列表         | ✓             | ✓             |
 | Pi                     | ✓        | ✓                    | 阅读／导出／续聊 | ✓             | ✓             |
 
-**✓ 表示 1.5.0 已支持。** 会话列直接列出可用操作。
+**✓ 表示 1.5.7 已支持。** 会话列直接列出可用操作。
 
 - **安装与更新：** 自动安装支持 macOS Apple Silicon 和 Windows。CLI 升级沿用检测到的安装方式，无法识别的来源提供手动说明。ChatGPT 在 macOS 使用应用内更新，在 Windows 使用 winget／Microsoft Store；WorkBuddy 使用官网安装和应用内更新。
 - **ChatGPT 与 dsh：** ChatGPT 的 Codex 模式与 Codex 共用配置及本地会话、用量，普通 ChatGPT 云端聊天不在此接入范围。dsh 需要 0.2+，并先运行一次 `dsh web` 初始化配置；其会话列表展示元数据，不提供正文阅读、导出和续聊。

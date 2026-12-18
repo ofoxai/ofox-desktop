@@ -9,14 +9,14 @@ One desktop app for your AI tools, sessions, resources, assistant, and usage.
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-[![Version: v1.5.0](https://img.shields.io/badge/version-v1.5.0-f97316?style=flat-square)](#compatibility)
+[![Version: v1.5.7](https://img.shields.io/badge/version-v1.5.7-f97316?style=flat-square)](https://github.com/ofoxai/ofox-desktop/releases/tag/1.5.7_20261218_0704)
 [![Tools: 10](https://img.shields.io/badge/tools-10-18181b?style=flat-square)](#compatibility)
 [![Platform: macOS | Windows](https://img.shields.io/badge/macOS_%7C_Windows-18181b?style=flat-square)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-18181b?style=flat-square)](LICENSE)
 
 <h3><a href="https://ofox.ai/">Website</a> · <a href="https://ofox.ai/desktop">Download</a> · <a href="https://github.com/ofoxai/ofox-desktop/releases/latest">GitHub Releases</a></h3>
 
-[One-click setup](#quick-start) · [Workspace tour](#tour) · [Features](#features) · [Compatibility](#compatibility) · [FAQ](#faq)
+[One-click setup](#quick-start) · [Workspace tour](#tour) · [Features](#features) · [Video storyboards](#video) · [Compatibility](#compatibility) · [FAQ](#faq)
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg">
@@ -81,23 +81,18 @@ Discover installed tools, install supported clients, manage Ofox access, and kee
 
 Talk to available models, attach files, use web search, and keep local conversation history. Branch or export conversations, and use voice input or read-aloud.
 
-- **Generate images** — turn a prompt into visual assets in the same conversation.
-- **Generate videos** — create clips without leaving your workspace.
+- **Generate images** — choose a preset size or enter dimensions on supported models. The model determines which output formats you can select.
+- **Make videos** — choose **Generate video** for one clip, or describe a multi-shot project in chat to plan it with the video director.
 - **Generate speech** — turn text into spoken audio for narration and voiceovers.
 
 Image, video, and speech generation require a supporting model and account. Formats, permissions, pricing, and availability vary by operation.
-
-<picture>
-<source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-media-light.svg">
-<img src="assets/readme/assistant-media.svg" alt="Ofox assistant workflows for generating images, videos, and speech">
-</picture>
 
 <details>
 <summary>See image, video, and speech generation controls</summary>
 
 These sample screens show model and parameter selection; no generation request was sent.
 
-**Image generation** — Choose a model, size, quality, and image count.
+**Image generation** — Settings vary by model. GPT Image 2.6 can generate a single SVG from text. SVG uses a separately billed text model, either the current OpenAI chat model or GPT-6.1 Sol when chatting with another provider.
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="assets/readme/assistant-image-light.webp">
@@ -119,6 +114,25 @@ These sample screens show model and parameter selection; no generation request w
 </picture>
 
 </details>
+
+<a id="video"></a>
+
+#### From a brief to a finished video
+
+> Plan a 15-second vertical perfume ad in Japanese anime style. Keep the same heroine in all three shots. Show me the storyboard and cost estimate first.
+
+Use a chat model that supports tools. The assistant draws on eight types of video briefs and six visual styles to plan the script, cast and camera moves. Open **Visual direction** and select a shot number under a character to see where they appear.
+
+1. **Review the plan.** Check the framing, source images and estimated cost for each shot. Chat usage may be billed. Planning alone never authorizes paid media generation.
+2. **Choose how to make each shot.** Keep a bottle label readable with a slow push-in on the original photo. Use a cloud video model for the actor’s movement after reviewing the estimate and approving the request.
+3. **Review the cut.** Check faces, labels and transitions. Replace just the shot that needs work, add captions and export an MP4 from **Local rough cut**. Local rendering requires FFmpeg and FFprobe.
+
+<picture>
+<source media="(prefers-color-scheme: light)" srcset="assets/readme/director-en-light.webp">
+<img src="assets/readme/director-en.webp" alt="Two sample storyboards. The anime lead appears in all three shots. The live-action lead appears in shots 1 and 3, with only the bottle in shot 2." width="900">
+</picture>
+
+_Two sample plans for the same ad. The anime version keeps the lead in every shot. The live-action version gives the bottle a close-up of its own._
 
 **Make presentations.** Describe the deck in a sentence. The assistant picks one of 25 styles or uses the one you choose, plans every page, builds charts, formulas and diagrams as objects you can edit in PowerPoint, adds generated pictures when you allow them, and lets you preview every page before you keep the PPTX.
 
@@ -208,7 +222,7 @@ Ten supported tools, one setup flow. The matrix below lists the actions availabl
 | DeepSeek Harness (dsh) | ✓                | ✓                                 | Session list           | ✓         | ✓            |
 | Pi                     | ✓                | ✓                                 | Read · export · resume | ✓         | ✓            |
 
-**✓ Supported in 1.5.0.** Session cells list the available actions directly.
+**✓ Supported in 1.5.7.** Session cells list the available actions directly.
 
 - **Install and update:** automatic installation supports Apple Silicon Macs and Windows. CLI updates follow the detected installation method; unrecognized sources show manual guidance. ChatGPT updates through its app on macOS and winget / Microsoft Store on Windows; WorkBuddy uses its official download and in-app updater.
 - **ChatGPT and dsh:** ChatGPT's Codex mode shares Codex configuration and local sessions/usage; ordinary ChatGPT cloud chats are outside this integration. dsh requires 0.2+ and a profile initialized by running `dsh web` once; its session list shows metadata, without transcript reading, export, or resume.
