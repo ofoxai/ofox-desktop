@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { announceKeyReconcile } from "@/lib/accountKeys";
+import { isWindows } from "@/lib/platform";
 import { ofoxReconcileToolKeys } from "@/lib/api/ofoxAuth";
 import { ofoxBindApi, type ToolBindingStatus } from "@/lib/api/ofoxBind";
 import {
@@ -22,8 +23,8 @@ export type BoundTool = BoundToolRowData;
 /** 切回窗口时最多每 30 秒重新检测一次工具。 */
 const FOCUS_REFRESH_INTERVAL_MS = 30_000;
 
-/** "quiet"：后台刷新，列表照常显示和操作，不叠「刷新中…」遮罩。 */
-type LoadMode = "shown" | "quiet";
+/** Background refreshes keep the list interactive. Only focus may reuse a scan. */
+type LoadMode = "shown" | "quiet" | "focus";
 
 interface ApiKeyMeta {
   tool: string;
@@ -61,6 +62,7 @@ export interface BoundTools {
  * The bound tools as detected on this machine: installation, binding status
  * and API key labels. Re-detects on bind/unbind (`ofox-prefs-updated`), after
  * tool updates and when the window regains focus (at most every 30s).
+ * Windows focus refreshes bindings but reuses the last installation scan.
  *
  * After each scan it loads the OFox user through `account`, moves bound tools
  * onto the current account's keys, and retries an empty user.
@@ -79,6 +81,7 @@ export function useBoundTools(
   const [listRefreshing, setListRefreshing] = useState(false);
   /** 上一次开始检测的时间：切回窗口时据此节流，见 FOCUS_REFRESH_INTERVAL_MS。 */
   const lastLoadStartedAt = useRef(0);
+  const lastDetection = useRef<Promise<ToolInstallationInfo[]> | null>(null);
 
   // tool.id → 该工具绑定时 ofox 签发的 API key id。来源 `ofox_list_api_keys`
   // 命令（读 settings.json 的 ofoxApiKeys，`ApiKeyMeta.tool` 是小写工具名、
@@ -111,7 +114,7 @@ export function useBoundTools(
       const generation = ++loadGeneration.current;
       lastLoadStartedAt.current = Date.now();
       // 首次加载和手动「刷新」显示遮罩；切回窗口等后台刷新检测完再替换。
-      if (mode !== "quiet") setLoading(true);
+      if (mode !== "quiet" && mode !== "focus") setLoading(true);
 
       // Two-stage load — the bound-tools list is the user's primary focus and
       // must not wait on the OFox profile/balance round-trip (which can be
@@ -122,17 +125,20 @@ export function useBoundTools(
       // intact and the header in its placeholder state — never spins forever.
 
       // ===== Stage 1: local-only, blocks list render =====
+      // Windows CLI shims can launch console descendants even when the parent
+      // is hidden. Reuse the promise so focus also joins an in-flight scan.
+      if (mode !== "focus" || !isWindows() || !lastDetection.current) {
+        lastDetection.current = invoke<ToolInstallationInfo[]>(
+          "get_tool_versions",
+          {
+            tools: boundTools,
+            wslShellByTool: null,
+            includeLatest: false,
+          },
+        ).catch(() => [] as ToolInstallationInfo[]);
+      }
       const [toolResults, bindingEntries, apiKeyMetas] = await Promise.all([
-        // includeLatest=false: skip the npm/GitHub fetch — we only need the
-        // local "is it installed?" check here. That fetch was the main reason
-        // this list took ~5s to render.
-        // 只检测已绑定的工具：每个工具都要起一次 `--version`，Windows 上经
-        // cmd 和 Node 启动的 CLI 一个就要一两秒。
-        invoke<ToolInstallationInfo[]>("get_tool_versions", {
-          tools: boundTools,
-          wslShellByTool: null,
-          includeLatest: false,
-        }).catch(() => [] as ToolInstallationInfo[]),
+        lastDetection.current,
         Promise.all(
           boundTools.map(async (id) => {
             const status = await ofoxBindApi
@@ -300,7 +306,7 @@ export function useBoundTools(
     const refreshOnFocus = () => {
       if (Date.now() - lastLoadStartedAt.current < FOCUS_REFRESH_INTERVAL_MS)
         return;
-      refreshQuietly();
+      void loadDataRef.current("focus");
     };
     window.addEventListener("tool-updates-complete", refreshQuietly);
     window.addEventListener("focus", refreshOnFocus);
