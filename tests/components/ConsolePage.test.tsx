@@ -30,6 +30,7 @@ const render = (ui: ReactNode, options?: RenderOptions) =>
 
 const mocks = vi.hoisted(() => ({
   mac: true,
+  windows: false,
   apex: "ofox.ai",
   apexLoading: false,
   toast: Object.assign(() => undefined, {
@@ -55,6 +56,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
   isMac: () => mocks.mac,
+  isWindows: () => mocks.windows,
 }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@/lib/api/toolUpdates", async (importOriginal) => ({
@@ -289,6 +291,7 @@ beforeEach(async () => {
   queryClient.clear();
   localTools = [];
   mocks.mac = true;
+  mocks.windows = false;
   mocks.apex = "ofox.ai";
   mocks.apexLoading = false;
   vi.spyOn(sessionsApi, "list").mockResolvedValue([]);
@@ -1494,6 +1497,71 @@ describe("Bound tool lifecycle", () => {
     const row = await screen.findByRole("group", { name: "Gemini" });
     expect(within(row).getByText("环境变量冲突")).toBeVisible();
     expect(screen.getByText("1 个需处理")).toBeVisible();
+  });
+
+  it("refreshes bindings without starting Windows version probes on focus", async () => {
+    mocks.mac = false;
+    mocks.windows = true;
+    localTools = [
+      localTool("claude", "2.1.293"),
+      localTool("codex", "0.160.0"),
+    ];
+    render(<ConsolePage boundTools={["claude", "codex"]} />);
+    expect(await screen.findByText("v2.1.293")).toBeVisible();
+    mocks.invoke.mockClear();
+    vi.mocked(toolUpdatesApi.check).mockClear();
+    localTools = [
+      localTool("claude", "2.1.294"),
+      localTool("codex", "0.160.0"),
+    ];
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    try {
+      fireEvent.focus(window);
+      fireEvent.focus(window);
+      await act(async () => undefined);
+      const calls = mocks.invoke.mock.calls.map(([command]) => command);
+      expect(calls).toContain("get_tool_binding_status");
+      expect(calls).toContain("ofox_list_api_keys");
+      expect.soft(calls).not.toContain("get_tool_versions");
+      expect.soft(toolUpdatesApi.check).not.toHaveBeenCalled();
+      expect.soft(screen.queryByText("v2.1.293")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+      expect(await screen.findByText("v2.1.294")).toBeVisible();
+      expect(toolUpdatesApi.check).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("joins a slow Windows scan on focus and detects completed updates", async () => {
+    mocks.mac = false;
+    mocks.windows = true;
+    const original = mocks.invoke.getMockImplementation()!;
+    let finish!: (rows: LocalTool[]) => void;
+    const pending = new Promise<LocalTool[]>((resolve) => (finish = resolve));
+    const detect = vi
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue([localTool("claude", "2.1.294")]);
+    mocks.invoke.mockImplementation((command: string, ...args: unknown[]) =>
+      command === "get_tool_versions" ? detect() : original(command, ...args),
+    );
+    render(<ConsolePage boundTools={["claude"]} />);
+    await waitFor(() => expect(detect).toHaveBeenCalledOnce());
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 40_000);
+    try {
+      fireEvent.focus(window);
+      await act(async () => finish([localTool("claude", "2.1.293")]));
+      expect(await screen.findByText("v2.1.293")).toBeVisible();
+      expect(detect).toHaveBeenCalledOnce();
+      fireEvent(window, new Event("tool-updates-complete"));
+      expect(await screen.findByText("v2.1.294")).toBeVisible();
+      expect(detect).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("moves a manually reinstalled app back on window focus", async () => {
