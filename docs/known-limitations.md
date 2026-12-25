@@ -2694,9 +2694,10 @@ Adjacent push and pull shots share a crop only with the same source, focus and z
 ## Windows 1.5.7 assistant stack overflow investigation
 
 Issue #124 reports a main-thread stack overflow after sending an assistant
-message. The supplied 1.5.7 dump stops in a stack probe while a second
-approximately 388 KiB frame is allocated; the release executable has no
-symbols available to identify that frame conclusively. Boxing the host send
-future reduces the command future on macOS from 64,896 to 840 bytes in the
-debug test build. This is a candidate fix, not proof of the crash's root cause.
-Windows 10 installed-app reproduction and verification are still required.
+message. In the supplied 1.5.7 dump, a stack probe fails while allocating a
+second approximately 388 KiB frame. Tracing the corresponding official
+Windows release binary back to its invoke dispatch identifies `assistant_send`;
+its approximately 194 KiB command future is copied into larger wrapper frames.
+Boxing the host send future reduces the command future on macOS from 64,896 to
+840 bytes in the debug test build. Windows 10 installed-app reproduction and
+verification of this candidate fix are still required.
