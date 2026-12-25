@@ -80,7 +80,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $font = Join-Path $env:RUNNER_TEMP "OfoxTestCJK.otf"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" -OutFile $font
+          $fontUrl = "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $fontUrl -OutFile $font
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
           if ((Get-FileHash -LiteralPath $font -Algorithm SHA256).Hash.ToLowerInvariant() -ne "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b") {
             throw "CJK test font differs from the pinned upstream bytes"
           }
@@ -140,6 +149,11 @@ jobs:
 
       - name: Build Windows probes
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin verify_chatgpt_install --bin verify_tool_lifecycle --bin verify_document_engine
+
+      # The original overflow occurs while release-mode Tauri dispatches IPC
+      # on a 1 MiB Windows stack, before the assistant host is consulted.
+      - name: Verify assistant send IPC on a Windows-sized stack
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --release --lib commands::assistant::tests::assistant_send_ipc_dispatch_fits_a_windows_sized_stack -- --exact --nocapture
 
       - name: Upload probe artifact
         uses: actions/upload-artifact@v7

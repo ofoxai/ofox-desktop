@@ -2690,3 +2690,14 @@ The [macOS QA run](assistant-video-revision.md#macos-原生验收) used a separa
 [Shot selection](assistant-video-director.md#逐镜选择本地运镜或云端生成) requires an eligible still and local FFmpeg and FFprobe. A local shot crops a single image and cannot recover unseen angles or animate its subject. It has no original video audio. Local motion preserves the pixels of the chosen reference through cropping, scaling and video encoding, so inspect small lettering and marks in the export. Errors in a generated opening image can survive a local move.
 
 Adjacent push and pull shots share a crop only with the same source, focus and zoom. Review lighting, scale and motion at other cuts, including any changed by a single-shot repair. A script revision that discards the budget also clears local selections. Check the new estimate before approving. Cloud quality, installed macOS behavior and Windows behavior of this workflow require separate acceptance.
+
+## Windows 1.5.7 assistant stack overflow investigation
+
+Issue #124 reports a main-thread stack overflow after sending an assistant
+message. In the supplied 1.5.7 dump, a stack probe fails while allocating a
+second approximately 388 KiB frame. Tracing the corresponding official
+Windows release binary back to its invoke dispatch identifies `assistant_send`;
+its approximately 194 KiB command future is copied into larger wrapper frames.
+Boxing the host send future reduces the command future on macOS from 64,896 to
+840 bytes in the debug test build. Windows 10 installed-app reproduction and
+verification of this candidate fix are still required.

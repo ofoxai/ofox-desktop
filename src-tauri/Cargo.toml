@@ -1,7 +1,7 @@
 [package]
 name = "ofox-desktop"
 default-run = "ofox-desktop"
-version = "1.5.7"
+version = "1.5.8"
 description = "All-in-One AI Tool Manager - Ofox Desktop"
 authors = ["Jason Young"]
 license = "MIT"
@@ -144,6 +144,7 @@ opt-level = 3
 [dev-dependencies]
 serial_test = "3"
 tempfile = "3"
+tauri = { version = "2.8.2", features = ["test"] }
 # Paused clocks (`start_paused`) for tests of timeouts.
 tokio = { version = "1", features = ["test-util"] }
 # `/openapi/api-keys` 端点的客户端契约测试用——拦截 reqwest 请求、注入
