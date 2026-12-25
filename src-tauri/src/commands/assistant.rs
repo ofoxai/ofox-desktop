@@ -223,7 +223,10 @@ pub async fn assistant_export_markdown(
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn assistant_send(host: Host<'_>, request: SendRequest) -> Result<RunRef, String> {
-    host.send(request).await
+    // Tauri moves the command future through several stack frames before it
+    // reaches the executor. Keep the large host future out of that wrapper;
+    // the Windows main thread has a much smaller stack than runtime workers.
+    Box::pin(host.send(request)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -775,6 +778,17 @@ impl Environment for AssistantEnvironment {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn assistant_send_command_future_fits_windows_main_thread() {
+        fn size<'a, F: std::future::Future>(
+            _: fn(super::Host<'a>, super::SendRequest) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+
+        let bytes = size(super::assistant_send);
+        assert!(bytes <= 32 * 1024, "assistant send future is {bytes} bytes");
+    }
     use super::*;
     use crate::ofox_auth::OfoxUserInfo;
     use tauri::http::{HeaderName, HeaderValue};
