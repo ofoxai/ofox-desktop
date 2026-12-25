@@ -779,6 +779,53 @@ impl Environment for AssistantEnvironment {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn assistant_send_ipc_dispatch_fits_a_windows_sized_stack() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let app = tauri::test::mock_builder()
+                    .invoke_handler(tauri::generate_handler![super::assistant_send])
+                    .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                    .unwrap();
+                let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                    .build()
+                    .unwrap();
+                let response = tauri::test::get_ipc_response(
+                    &webview,
+                    tauri::webview::InvokeRequest {
+                        cmd: "assistant_send".into(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: if cfg!(windows) {
+                            "http://tauri.localhost"
+                        } else {
+                            "tauri://localhost"
+                        }
+                        .parse()
+                        .unwrap(),
+                        body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                            "request": {
+                                "sessionId": "synthetic",
+                                "runId": "synthetic",
+                                "operationId": "synthetic",
+                                "text": "hello"
+                            }
+                        })),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                    },
+                );
+                // No host is registered: dispatch must return an error rather
+                // than consuming the stack or reaching the network.
+                let error = response.expect_err("the mock has no assistant host");
+                assert!(error.to_string().contains("state not managed"), "{error}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn assistant_send_command_future_fits_windows_main_thread() {
         fn size<'a, F: std::future::Future>(
             _: fn(super::Host<'a>, super::SendRequest) -> F,
