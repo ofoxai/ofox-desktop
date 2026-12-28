@@ -75,6 +75,11 @@ fn candidates() -> Vec<Command> {
 }
 
 fn run(mut command: Command, home: &std::path::Path) -> Outcome {
+    // A model refresh can reach this probe on focus after the cache expires.
+    // A GUI process has no console for cmd.exe to inherit.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+
     let spawned = command
         .args(["app-server", "--strict-config"])
         .env("CODEX_HOME", home)
@@ -183,6 +188,45 @@ mod tests {
 
     fn rejected(text: &str) -> Outcome {
         Outcome::Rejected(text.to_string())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn configuration_probe_has_no_console() {
+        // Run the same test as a witness under the cmd shim, so both the
+        // console handle and the actual app-server arguments are checked.
+        const WITNESS: &str = "OFOX_TEST_PROBE_WITNESS";
+        if let Some(marker) = std::env::var_os(WITNESS) {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetConsoleWindow() -> isize;
+            }
+            // SAFETY: GetConsoleWindow has no parameters or preconditions.
+            assert_eq!(unsafe { GetConsoleWindow() }, 0);
+            std::fs::File::create_new(marker).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("observed");
+        std::fs::write(
+            dir.path().join("probe.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "if not \"%~1\"==\"app-server\" exit /b 2\r\n",
+                "if not \"%~2\"==\"--strict-config\" exit /b 3\r\n",
+                "\"%OFOX_TEST_PROBE_EXE%\" --exact services::ofox_bind::codex_probe::tests::configuration_probe_has_no_console\r\n",
+                "exit /b %errorlevel%\r\n",
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/D", "/C", "probe.cmd"])
+            .current_dir(dir.path())
+            .env("OFOX_TEST_PROBE_EXE", std::env::current_exe().unwrap())
+            .env(WITNESS, &marker);
+        assert!(matches!(run(cmd, dir.path()), Outcome::Accepted));
+        assert!(marker.is_file());
     }
 
     #[test]

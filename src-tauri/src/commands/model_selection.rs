@@ -21,6 +21,11 @@ async fn codex_can_write() -> bool {
             return writable;
         }
     }
+    // A focus refresh reads model state. Presence is enough here, and an
+    // npm shim must not be executed just to distinguish CLI from desktop.
+    #[cfg(windows)]
+    let writable = super::misc::windows_cli_present("codex").await;
+    #[cfg(not(windows))]
     let writable =
         match crate::commands::get_tool_versions(Some(vec!["codex".into()]), None, Some(false))
             .await

@@ -1329,19 +1329,33 @@ fn default_flag_for_shell(shell: &str) -> &'static str {
 }
 
 #[cfg(target_os = "windows")]
-async fn try_get_version_wsl(
+pub(super) async fn windows_cli_present(tool: &str) -> bool {
+    // A WSL binding must use its own shell. A Windows installation of the
+    // same tool does not imply that the distro can run it.
+    if let Some(distro) = wsl_distro_for_tool(tool) {
+        return resolve_wsl_cli(tool, &distro, None, None).await.is_ok();
+    }
+    locate_cli(tool)
+}
+
+#[cfg(target_os = "windows")]
+async fn resolve_wsl_cli(
     tool: &str,
     distro: &str,
     force_shell: Option<&str>,
     force_shell_flag: Option<&str>,
-) -> LocalDetection {
+) -> Result<(String, String), LocalDetection> {
     if !is_valid_wsl_distro_name(distro) {
-        return LocalDetection::failed(format!("[WSL:{distro}] invalid distro name"));
+        return Err(LocalDetection::failed(format!(
+            "[WSL:{distro}] invalid distro name"
+        )));
     }
     if force_shell.is_some_and(|shell| !is_valid_shell(shell))
         || force_shell_flag.is_some_and(|flag| !is_valid_shell_flag(flag))
     {
-        return LocalDetection::failed(format!("[WSL:{distro}] invalid shell preference"));
+        return Err(LocalDetection::failed(format!(
+            "[WSL:{distro}] invalid shell preference"
+        )));
     }
     let lookup = format!("printf '\\n__OFOX_BIN__%s\\n' \"$(command -v {tool})\"; printf '__OFOX_PATH__%s\\n' \"$PATH\"");
     let (shell, flag, script) = if let Some(shell) = force_shell {
@@ -1368,8 +1382,18 @@ async fn try_get_version_wsl(
     command
         .args(["-d", distro, "--", &shell, &flag, &script])
         .creation_flags(CREATE_NO_WINDOW);
+    wsl_lookup_result(distro, super::tool_update::bounded_output(command).await)
+}
+
+#[cfg(target_os = "windows")]
+async fn try_get_version_wsl(
+    tool: &str,
+    distro: &str,
+    force_shell: Option<&str>,
+    force_shell_flag: Option<&str>,
+) -> LocalDetection {
     let (path, search_path) =
-        match wsl_lookup_result(distro, super::tool_update::bounded_output(command).await) {
+        match resolve_wsl_cli(tool, distro, force_shell, force_shell_flag).await {
             Ok(resolution) => resolution,
             Err(detection) => return detection,
         };
@@ -2749,6 +2773,23 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 mod tests {
     use super::*;
     use crate::commands::tool_update::probe_fixture_output;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn windows_write_check_finds_an_npm_shim_without_running_it() {
+        let sandbox = crate::test_sandbox::sandbox();
+        let bin = sandbox.home().join("AppData/Roaming/npm");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("ofox-capability-fixture.cmd");
+        let marker = bin.join("executed");
+        std::fs::write(&shim, "@echo invoked > \"%~dp0executed\"\r\n").unwrap();
+
+        assert!(windows_cli_present("ofox-capability-fixture").await);
+        assert!(!marker.exists());
+        std::fs::remove_file(shim).unwrap();
+        assert!(!windows_cli_present("ofox-capability-fixture").await);
+    }
 
     #[test]
     #[cfg(unix)]
