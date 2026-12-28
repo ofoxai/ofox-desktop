@@ -234,7 +234,7 @@ export function useBoundTools(
           if (keyReport.switched.length > 0 || keyReport.failed.length > 0)
             void invalidateModelState();
           // 新 key 的标签和统计链接要重新读。
-          if (keyReport.switched.length > 0) void loadDataRef.current();
+          if (keyReport.switched.length > 0) void loadDataRef.current(mode);
         }
 
         // Silently retry a placeholder user a few times with backoff before

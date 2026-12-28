@@ -1535,6 +1535,31 @@ describe("Bound tool lifecycle", () => {
     }
   });
 
+  it("rereads key labels without scanning Windows CLIs after a focus rekey", async () => {
+    mocks.mac = false;
+    mocks.windows = true;
+    localTools = [localTool("claude", "2.1.293")];
+    render(<ConsolePage boundTools={["claude"]} />);
+    expect(await screen.findByText("v2.1.293")).toBeVisible();
+    await waitFor(() => expect(mocks.reconcileKeys).toHaveBeenCalled());
+    mocks.invoke.mockClear();
+    mocks.reconcileKeys.mockResolvedValueOnce({
+      switched: ["claude"],
+      failed: [],
+    });
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 40_000);
+    try {
+      fireEvent.focus(window);
+      await act(async () => undefined);
+      const calls = mocks.invoke.mock.calls.map(([command]) => command);
+      expect(calls.filter((c) => c === "ofox_list_api_keys")).toHaveLength(2);
+      expect(calls).not.toContain("get_tool_versions");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("joins a slow Windows scan on focus and detects completed updates", async () => {
     mocks.mac = false;
     mocks.windows = true;

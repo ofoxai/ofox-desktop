@@ -1730,7 +1730,7 @@ pub(crate) fn locate_cli(tool: &str) -> bool {
     paths
         .iter()
         .flat_map(|dir| tool_executable_candidates(tool, dir))
-        .any(|path| super::tool_update::candidate_exists(&path).unwrap_or(false))
+        .any(|path| path.is_file())
 }
 async fn scan_cli_version(tool: &str) -> LocalDetection {
     let (search_paths, current_path, first_error) = cli_search_paths(tool);
@@ -2788,6 +2788,7 @@ mod tests {
         assert!(windows_cli_present("ofox-capability-fixture").await);
         assert!(!marker.exists());
         std::fs::remove_file(shim).unwrap();
+        std::fs::create_dir(bin.join("ofox-capability-fixture")).unwrap();
         assert!(!windows_cli_present("ofox-capability-fixture").await);
     }
 
@@ -2810,6 +2811,9 @@ mod tests {
         assert!(locate_cli("ofox-fixture-agent"));
         assert!(!marker.exists());
         assert!(!sandbox.home().join(".ofox-fixture-agent").exists());
+        std::fs::remove_file(&tool).unwrap();
+        std::fs::create_dir(tool).unwrap();
+        assert!(!locate_cli("ofox-fixture-agent"));
     }
 
     #[test]
