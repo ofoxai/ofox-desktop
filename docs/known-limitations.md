@@ -1,5 +1,14 @@
 # Known limitations and prior review dispositions
 
+## Windows tool detection on focus
+
+Returning to the window refreshes bindings using the last local installation
+scan. On Windows, use Refresh in Tools after installing, updating or removing
+a CLI outside Desktop. Manual scans and installation checks may still launch
+third-party processes. Renderer tests cover the focus triggers. Checking for
+visible console windows requires a native Windows session with the affected
+tools installed.
+
 ## Product video projects (#2358)
 
 The conversation toolbar opens the latest visible storyboard. Standalone

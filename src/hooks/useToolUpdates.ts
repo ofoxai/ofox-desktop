@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { isWindows } from "@/lib/platform";
 import {
   toolUpdatesApi,
   type ToolUpdateInfo,
@@ -167,6 +168,9 @@ export function useToolUpdates(enabled = true) {
     if (!enabled) return;
     if (Date.now() - checkedAt > 5 * 60_000 && !state.batch)
       void checkToolUpdates();
+    // A full scan runs external CLIs. On Windows keep it off the focus path,
+    // just like useBoundTools. Mount, manual refresh and updates still scan.
+    if (isWindows()) return;
     // Tools can be upgraded in another terminal or desktop app while this
     // window is in the background. The mount cache cannot detect that change.
     const refresh = () => {
