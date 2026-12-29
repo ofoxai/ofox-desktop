@@ -16,6 +16,7 @@
   },
   "toolInstall": {
     "commandLineToolsTimeout": "The Command Line Tools installation did not finish. Complete it in the macOS installer, then try again.",
+    "integrityCheckFailed": "Ofox stopped the installation because the installer failed verification. Check for an Ofox Desktop update.",
     "versionCheckFailed": "The installer finished, but Ofox could not verify the CLI version. Check the installer output and try again.",
     "exitCode": "Installation did not finish (exit code {{code}}); please retry",
     "nodeUpgrade": {

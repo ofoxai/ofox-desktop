@@ -14,6 +14,16 @@ import subprocess
 import shutil
 
 from app.shell import login_shell_argv, login_shell_env, login_shell_path
+from app.verified_installer import (
+    GROK_URL,
+    HERMES_MIRROR_URL,
+    HERMES_OFFICIAL_URL,
+    MCODE_URL,
+    NVM_MIRROR_URL,
+    NVM_URL,
+    OMP_URL,
+    installer_command,
+)
 from typing import Callable, Optional
 
 # nvm 命令前缀：加载 nvm 环境
@@ -117,15 +127,11 @@ class NvmStep(Step):
     def terminal_command(self) -> str:
         if REGION == "CN":
             install_cmd = (
-                'NVM_SOURCE=https://gitee.com/mirrors/nvm.git '
-                'bash -c "$(curl -fsSL https://gitee.com/mirrors/nvm/raw/master/install.sh)"'
+                "NVM_SOURCE=https://gitee.com/mirrors/nvm.git "
+                + installer_command(NVM_MIRROR_URL)
             )
-            mirror_line = 'export NVM_NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node'
         else:
-            install_cmd = (
-                'bash -c "$(curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh)"'
-            )
-            mirror_line = ""
+            install_cmd = installer_command(NVM_URL)
 
         zshrc_block = """
 # 确保 .zshrc 配置 nvm
@@ -136,10 +142,9 @@ if ! grep -q NVM_DIR ~/.zshrc 2>/dev/null; then
 # nvm (installed by OpenClaw)
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \\. "$NVM_DIR/nvm.sh"
+NVMEOF
+fi
 """.strip()
-        if mirror_line:
-            zshrc_block += f"\n{mirror_line}"
-        zshrc_block += "\nNVMEOF\nfi"
 
         return f"""
 echo "安装 nvm..."
@@ -257,82 +262,11 @@ echo "Node.js 版本: $(node --version)"
         return f"Node.js 没能升级到 {self.minimum_text} 或更新。可以手动运行: {self.manual}"
 
 
-# ── Step 3: 国内镜像配置 ─────────────────────────────────────────────────────
-
-class MirrorsStep(Step):
-    name = "国内镜像配置"
-    description = "配置 npm/pip 国内镜像"
-    needs_terminal = False
-    timeout = 0
-
-    def should_skip(self) -> bool:
-        return REGION != "CN"
-
-    def check(self) -> bool:
-        # 检查 npm 镜像
-        npm_ok = _shell_check(
-            'npm config get registry 2>/dev/null | grep -q npmmirror.com'
-        )
-        # 检查 pip 镜像
-        pip_config = os.path.expanduser("~/.pip/config")
-        pip_ok = False
-        if os.path.isfile(pip_config):
-            try:
-                with open(pip_config) as f:
-                    pip_ok = "tuna.tsinghua.edu.cn" in f.read()
-            except OSError:
-                pass
-        return npm_ok and pip_ok
-
-    def run_inline(self, log_fn: Callable[[str], None]) -> bool:
-        from .executor import run_shell_command
-
-        ok = True
-
-        # npm 淘宝镜像
-        log_fn("配置 npm 镜像: registry.npmmirror.com")
-        if not run_shell_command(
-            'npm config set registry https://registry.npmmirror.com',
-            log_fn=log_fn,
-        ):
-            ok = False
-
-        # pip 清华镜像
-        log_fn("配置 pip 镜像: tuna.tsinghua.edu.cn")
-        pip_dir = os.path.expanduser("~/.pip")
-        pip_config = os.path.join(pip_dir, "config")
-        try:
-            os.makedirs(pip_dir, exist_ok=True)
-            need_write = True
-            if os.path.isfile(pip_config):
-                with open(pip_config) as f:
-                    if "tuna.tsinghua.edu.cn" in f.read():
-                        need_write = False
-                        log_fn("pip 镜像已配置，跳过")
-
-            if need_write:
-                with open(pip_config, "w") as f:
-                    f.write(
-                        "[global]\n"
-                        "index-url = https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple\n"
-                        "trusted-host = mirrors.tuna.tsinghua.edu.cn\n"
-                    )
-                log_fn("pip 镜像配置完成")
-        except OSError as e:
-            log_fn(f"pip 配置失败: {e}")
-            ok = False
-
-        return ok
-
-    def failure_hint(self) -> str:
-        return "镜像配置失败。可手动运行: npm config set registry https://registry.npmmirror.com"
-
-
 # ── AI 工具 Step 基类 ────────────────────────────────────────────────────────
 #
 # 两种安装模式，分别抽象成基类，让具体工具只需要 3-5 行配置：
 #   - NpmGlobalStep     → npm install -g <pkg>          (claude/codex/gemini/openclaw/opencode)
-#   - CurlInstallerStep → curl -fsSL <url> | bash       (hermes)
+#   - CurlInstallerStep → 先校验 SHA-256，再执行安装脚本
 
 
 class NpmGlobalStep(Step):
@@ -341,6 +275,7 @@ class NpmGlobalStep(Step):
     needs_terminal = True
     timeout = 300
     poll_interval = 3.0
+    use_npm_mirror = True
     npm_pkg: str = ""       # e.g. "@anthropic-ai/claude-code"
     bin_name: str = ""      # e.g. "claude"
 
@@ -361,6 +296,10 @@ class NpmGlobalStep(Step):
         return self.installed_path() is not None
 
     def terminal_command(self) -> str:
+        # Scope the regional registry to this command. Never change npm or pip settings.
+        registry = ""
+        if REGION == "CN" and self.use_npm_mirror:
+            registry = " --registry=https://registry.npmmirror.com"
         return f"""
 echo "安装 {self.npm_pkg}..."
 echo ""
@@ -368,7 +307,7 @@ echo ""
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
 
-npm install -g {self.npm_pkg}@latest
+npm install -g {self.npm_pkg}@latest{registry}
 
 echo ""
 echo "{self.bin_name} 版本: $({self.bin_name} --version 2>/dev/null || echo '?')"
@@ -383,7 +322,7 @@ echo "{self.bin_name} 版本: $({self.bin_name} --version 2>/dev/null || echo '?
 
 
 class CurlInstallerStep(Step):
-    """通过 `curl -fsSL <url> | bash` 安装的工具（目前只有 hermes）。
+    """执行校验过的厂商安装脚本。
 
     安装脚本退出 0 不等于工具能用：hermes 的镜像脚本就装出过一个起不来的
     环境。所以 `check()` / `verify()` 不只看二进制在不在，还会按 `probe_args`
@@ -394,7 +333,6 @@ class CurlInstallerStep(Step):
     timeout = 300
     poll_interval = 3.0
     installer_url: str = ""
-    installer_shell = "bash"
     installer_env = ""
     bin_name: str = ""
     # 额外的 binary 搜索路径——某些工具装到用户目录而非 PATH 里。
@@ -462,8 +400,7 @@ class CurlInstallerStep(Step):
 echo "安装 {self.bin_name}..."
 echo ""
 
-set -o pipefail
-{self.installer_env}curl -fsSL {self.installer_url} | {self.installer_shell}
+{self.installer_env}{installer_command(self.installer_url)}
 
 echo ""
 echo "{self.bin_name} 安装完成"
@@ -477,10 +414,7 @@ echo "{self.bin_name} 安装完成"
                 f"{self.name} 已安装但无法启动: {cause}。"
                 f"请在终端运行 {self.bin_name} --version 查看详情。"
             )
-        return (
-            f"{self.name} 安装失败。请手动运行: "
-            f"curl -fsSL {self.installer_url} | {self.installer_shell}"
-        )
+        return f"{self.name} 安装失败，请查看终端窗口中的提示。"
 
 
 # ── 6 个 AI 工具 ─────────────────────────────────────────────────────────────
@@ -540,23 +474,13 @@ class PiStep(NpmGlobalStep):
     bin_name = "pi"
 
 
-HERMES_MIRROR_URL = "https://res1.hermesagent.org.cn/install.sh"
-HERMES_OFFICIAL_URL = "https://hermes-agent.nousresearch.com/install.sh"
-
-
-def parse_upstream_commit(script_text: str) -> Optional[str]:
-    """镜像安装脚本头部声明的、与它配套的上游 commit。"""
-    match = re.search(r'^UPSTREAM_COMMIT="([0-9a-f]{7,40})"', script_text, re.M)
-    return match.group(1) if match else None
-
-
 class HermesStep(CurlInstallerStep):
     """Hermes Agent CLI。
 
     国内走镜像脚本，并把代码锁到脚本自己声明的 `UPSTREAM_COMMIT`：镜像脚本写死
     Python 3.11，却默认 clone 镜像仓库的最新代码（已要求 3.14），装出来的环境
     一个运行时依赖都没有。锁到配套的 commit 后脚本和代码一致、全部下载走镜像；
-    commit 在运行时从脚本里解析，镜像更新脚本后自动跟上。装到的不是最新版，
+    commit 从已校验的脚本里解析。装到的不是最新版，
     之后由「升级」（hermes update）前进；更新器把代码拉到新版后 3.11 环境会
     再次坏掉，那时 `check()` 会判成未安装，再点「安装」即重装修复。
 
@@ -577,64 +501,16 @@ class HermesStep(CurlInstallerStep):
     # 依赖缺失正是在这一步暴露的。
     probe_args = [["--version"], ["--help"]]
 
-    def _fetch_mirror_script(self) -> Optional[str]:
-        # 用 curl 取，和终端里真正执行安装的是同一条网络路径。urllib 会跟随 macOS
-        # 的系统代理设置，代理失效时这里会误判成「镜像不可用」。
-        try:
-            result = subprocess.run(
-                ["curl", "-fsSL", "--max-time", "20", HERMES_MIRROR_URL],
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if result.returncode != 0 or not result.stdout:
-            return None
-        return result.stdout.decode("utf-8", "replace")
-
-    def _official_command(self) -> str:
-        self.installer_url = HERMES_OFFICIAL_URL
-        return (
-            f"curl -fsSL {HERMES_OFFICIAL_URL} | "
-            "bash -s -- --non-interactive --skip-setup --skip-browser"
-        )
-
-    def _install_command(self) -> str:
-        if REGION != "CN":
-            return self._official_command()
-        script = self._fetch_mirror_script()
-        if script is None:
-            return (
-                'echo "镜像不可用，改用官方安装脚本"\n'
-                + self._official_command()
-            )
-        self.installer_url = HERMES_MIRROR_URL
-        commit = parse_upstream_commit(script)
-        if commit is None:
-            return f"curl -fsSL {HERMES_MIRROR_URL} | bash -s -- --skip-setup"
-        return (
-            f'echo "锁定上游提交 {commit}（与镜像安装脚本配套）"\n'
-            f"curl -fsSL {HERMES_MIRROR_URL} | bash -s -- --commit {commit} --skip-setup"
-        )
-
     def terminal_command(self) -> str:
-        return f"""
-echo "安装 {self.bin_name}..."
-echo ""
-
-{self._install_command()}
-
-echo ""
-echo "{self.bin_name} 安装完成"
-""".strip()
+        self.installer_url = HERMES_MIRROR_URL if REGION == "CN" else HERMES_OFFICIAL_URL
+        return super().terminal_command()
 
 
 # ── 最终验证 ─────────────────────────────────────────────────────────────────
 
 class GrokBuildStep(CurlInstallerStep):
     name = "Grok Build"
-    installer_url = "https://x.ai/cli/install.sh"
+    installer_url = GROK_URL
     bin_name = "grok"
     probe_args = [["--version"]]
     # Upstream otherwise symlinks both grok and agent over existing PATH entries.
@@ -644,7 +520,7 @@ class GrokBuildStep(CurlInstallerStep):
 
 class MiniMaxCodeStep(CurlInstallerStep):
     name = "MiniMax Code"
-    installer_url = "https://filecdn.minimax.chat/public/install.sh"
+    installer_url = MCODE_URL
     bin_name = "mcode"
     probe_args = [["--version"]]
     timeout = 600
@@ -659,8 +535,7 @@ fi
 
 class OhMyPiStep(CurlInstallerStep):
     name = "Oh My Pi"
-    installer_url = "https://omp.sh/install"
-    installer_shell = "sh"
+    installer_url = OMP_URL
     bin_name = "omp"
     probe_args = [["--version"]]
 
@@ -691,12 +566,14 @@ class VerifiedNpmStep(NpmGlobalStep):
 
 
 class KimiCodeStep(VerifiedNpmStep):
+    use_npm_mirror = False
     name = "Kimi Code"
     npm_pkg = "@moonshot-ai/kimi-code"
     bin_name = "kimi"
 
 
 class CopilotCliStep(VerifiedNpmStep):
+    use_npm_mirror = False
     name = "GitHub Copilot CLI"
     npm_pkg = "@github/copilot"
     bin_name = "copilot"
@@ -749,25 +626,6 @@ class VerifyStep(Step):
             # 工具未装不计入 all_ok ── VerifyStep 只确保**公共环境**就绪。
             # 单个工具是否装好由各 Step 自己负责报。
 
-        if REGION == "CN":
-            log_fn("")
-            npm_reg = subprocess.run(
-                login_shell_argv('npm config get registry'),
-                capture_output=True, text=True,
-            )
-            log_fn(f"  npm 镜像: {npm_reg.stdout.strip()}")
-
-            pip_config = os.path.expanduser("~/.pip/config")
-            if os.path.isfile(pip_config):
-                try:
-                    with open(pip_config) as f:
-                        for line in f:
-                            if "index-url" in line:
-                                log_fn(f"  pip 镜像: {line.strip()}")
-                                break
-                except OSError:
-                    pass
-
         log_fn("")
         return all_ok
 
@@ -792,13 +650,9 @@ class VerifyStep(Step):
 # 一次；后者按 --tool 单独触发或全装模式一次跑完。
 
 
-def get_env_steps(*, include_mirrors: bool = True) -> list[Step]:
-    """公共环境层——所有 npm 工具都依赖的 nvm / Node / 镜像。Xcode CLT 由 init.sh
-    在 Python 执行前就处理掉了，这里不出现。"""
-    steps: list[Step] = [NvmStep(), NodejsStep()]
-    if include_mirrors:
-        steps.append(MirrorsStep())
-    return steps
+def get_env_steps() -> list[Step]:
+    """Xcode CLT 由 init.sh 安装。镜像只用于各工具自己的安装命令。"""
+    return [NvmStep(), NodejsStep()]
 
 
 # tool_id → Step class 映射。**TOOL_STEPS 是单一真源**——新增工具或调整可

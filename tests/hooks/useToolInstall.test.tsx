@@ -181,6 +181,36 @@ describe("useToolInstall 的失败反馈", () => {
     });
   });
 
+  it("macOS 安装进程先退出时，仍能提示校验失败", async () => {
+    const { result } = renderHook(() => useToolInstall(vi.fn()));
+    await waitFor(() => expect(typeof result.current.progress).toBe("object"));
+    act(() => {
+      emitLog("hermes", "✕ Hermes 失败");
+      emitTauriEvent("install-tool-done", { tool: "hermes", code: 65 });
+    });
+    expect(result.current.error?.message).toBe(
+      "安装脚本校验失败，已停止安装。请检查 Ofox Desktop 是否有更新。",
+    );
+  });
+
+  it.each(["错误", "提示"])(
+    "把安装脚本校验失败的%s译成用户语言",
+    async (label) => {
+      const { result } = renderHook(() => useToolInstall(vi.fn()));
+      await waitFor(() =>
+        expect(typeof result.current.progress).toBe("object"),
+      );
+
+      act(() => {
+        emitLog("hermes", `${label}: INSTALLER_INTEGRITY_CHECK_FAILED`);
+        emitTauriEvent("install-tool-done", { tool: "hermes", code: 1 });
+      });
+      expect(result.current.error?.message).toBe(
+        "安装脚本校验失败，已停止安装。请检查 Ofox Desktop 是否有更新。",
+      );
+    },
+  );
+
   it("步骤失败时优先给出安装器的提示", async () => {
     const { result } = renderHook(() => useToolInstall(vi.fn()));
     await waitFor(() => expect(typeof result.current.progress).toBe("object"));

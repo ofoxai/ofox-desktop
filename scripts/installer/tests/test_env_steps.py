@@ -1,5 +1,5 @@
 """
-公共环境层（nvm / Node / 镜像）该不该跑。
+公共环境层（nvm / Node）该不该跑。
 
 fizzy #874：已经有可用 node 的用户（fnm / volta / Homebrew 装的），点任意工具的
 「安装」，第一步都是装 nvm —— 一个他们不需要的版本管理器。
@@ -68,6 +68,48 @@ class NodejsStepTest(unittest.TestCase):
         with mock.patch.object(steps_mod, "_shell_check", return_value=True) as check:
             self.assertTrue(NodejsStep().check())
             check.assert_called_once_with("node --version", refresh_path=True)
+
+
+class InstallerRegistryTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(steps_mod.set_region, steps_mod.REGION)
+        steps_mod.set_region("CN")
+
+    def test_environment_setup_does_not_change_user_registries(self):
+        self.assertEqual([type(step) for step in steps_mod.get_env_steps()], [NvmStep, NodejsStep])
+        self.assertNotIn("NVM_NODEJS_ORG_MIRROR", NvmStep().terminal_command())
+        self.assertIn("NVM_NODEJS_ORG_MIRROR", NodejsStep().terminal_command())
+        steps_mod.set_region("INTL")
+        self.assertNotIn("NVM_NODEJS_ORG_MIRROR", NodejsStep().terminal_command())
+
+    def test_npm_mirror_is_scoped_to_supported_mainland_installs(self):
+        for region in ("CN", "INTL"):
+            steps_mod.set_region(region)
+            for name in ("claude", "codex", "gemini", "opencode", "openclaw", "dsh", "pi",
+                         "kimi", "copilot"):
+                with self.subTest(region=region, tool=name):
+                    step = steps_mod.get_tool_step(name)
+                    cmd = step.terminal_command()
+                    want_mirror = region == "CN" and name not in {"kimi", "copilot"}
+                    suffix = " --registry=https://registry.npmmirror.com" if want_mirror else ""
+                    self.assertIn(f"npm install -g {step.npm_pkg}@latest{suffix}\n", cmd)
+                    self.assertNotIn("npm config", cmd)
+                    self.assertEqual(cmd.count("npmmirror.com"), int(want_mirror))
+
+    def test_verification_does_not_inspect_or_log_user_registries(self):
+        with (
+            mock.patch.object(steps_mod, "TOOL_STEPS", {}),
+            mock.patch.object(steps_mod.subprocess, "run") as run,
+            mock.patch("builtins.open", mock.mock_open(read_data="index-url = private-url")) as read,
+            mock.patch.object(os.path, "isfile", return_value=True),
+        ):
+            run.return_value.returncode = 0
+            run.return_value.stdout = "1.0"
+            lines = []
+            self.assertTrue(VerifyStep().run_inline(lines.append))
+        self.assertNotIn("registry", str(run.call_args_list))
+        read.assert_not_called()
+        self.assertNotIn("private-url", "".join(lines))
 
 
 class VerifyStepTest(unittest.TestCase):

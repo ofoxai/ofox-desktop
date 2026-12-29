@@ -11,7 +11,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import init as installer  # noqa: E402
-from app.steps import Step  # noqa: E402
+from app.verified_installer import INTEGRITY_FAILURE
+from app.steps import NvmStep, Step  # noqa: E402
 
 
 class FakeStep(Step):
@@ -83,6 +84,31 @@ class FreshInstallFlowTest(unittest.TestCase):
 
     def test_does_not_start_opencode_after_failed_node_install(self):
         self.assertEqual(self.run_flow(1), ["Node.js LTS"])
+
+    def test_failed_bootstrap_verification_stops_before_dependent_steps(self):
+        step = NvmStep()
+        output = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["init.py", "--tool", "opencode", "--no-onboard"]),
+            mock.patch.object(installer, "preflight_check", return_value=True),
+            mock.patch.object(installer, "get_env_steps", return_value=[step]),
+            mock.patch.object(step, "check", return_value=False),
+            mock.patch.object(step, "should_skip", return_value=False),
+            mock.patch.object(installer, "get_tool_step", return_value=FakeStep("OpenCode")),
+            mock.patch.object(installer, "load_state", return_value={}),
+            mock.patch.object(installer, "save_state"),
+            mock.patch.object(installer, "open_terminal_with_command",
+                              return_value=FakeHandle(step, INTEGRITY_FAILURE)) as opened,
+            mock.patch.object(installer, "ask_continue", return_value=True) as prompt,
+            mock.patch.object(sys, "stdin", io.StringIO()),
+            redirect_stdout(output),
+        ):
+            with self.assertRaises(SystemExit) as ended:
+                installer.main()
+        self.assertEqual(ended.exception.code, INTEGRITY_FAILURE)
+        self.assertIn("提示: INSTALLER_INTEGRITY_CHECK_FAILED", output.getvalue())
+        prompt.assert_not_called()
+        opened.assert_called_once()
 
     def test_fails_when_the_installed_tool_cannot_start(self):
         """安装脚本退出 0 但工具起不来：整步失败，并把原因打成一行「提示:」。"""

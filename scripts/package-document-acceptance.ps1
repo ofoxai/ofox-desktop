@@ -6,7 +6,7 @@ if ($Commit -notmatch '^[a-f0-9]{40}$' -or (git rev-parse HEAD).Trim() -ne $Comm
 if (git status --porcelain --untracked-files=no) { throw "Tracked checkout is dirty" }
 if (Test-Path -LiteralPath $OutDirectory) { throw "Never overwrite an acceptance package" }
 New-Item -ItemType Directory -Path $OutDirectory | Out-Null
-Copy-Item -LiteralPath 'src-tauri/target/release/verify_document_engine.exe' -Destination $OutDirectory
+Copy-Item -LiteralPath 'src-tauri/target/release/examples/verify_document_engine.exe' -Destination $OutDirectory
 Copy-Item -LiteralPath 'assistant-runtime/resources' -Destination (Join-Path $OutDirectory 'runtime') -Recurse
 Copy-Item -LiteralPath 'scripts/test-document-engine.ps1' -Destination $OutDirectory
 Copy-Item -LiteralPath 'docs/document-engine-client-acceptance.md' -Destination $OutDirectory

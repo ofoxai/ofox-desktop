@@ -66,7 +66,7 @@ echo "▶ 发布版本: v$VERSION"
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "▶ 打包 (pnpm tauri build，含签名+公证 .app) ..."
   if [[ "$DRY_RUN" -eq 0 ]]; then
-    pnpm tauri build
+    pnpm tauri build -- --locked
   else
     echo "  [dry-run] 跳过实际 build"
   fi

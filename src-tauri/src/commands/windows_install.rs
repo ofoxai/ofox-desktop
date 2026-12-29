@@ -42,22 +42,44 @@ pub(crate) fn install_script_with(
     upgrade: Option<&super::node_requirement::NodeUpgrade>,
 ) -> Result<String, String> {
     let body = match tool {
-        "claude" if !host.mainland => "irm https://claude.ai/install.ps1 | iex\n".to_string(),
-        "codex" if !host.mainland => concat!(
-            "$env:CODEX_NON_INTERACTIVE = '1'\n",
-            "irm https://chatgpt.com/codex/install.ps1 | iex\n",
-        )
-        .to_string(),
-        "grok" => "irm https://x.ai/cli/install.ps1 | iex\n".to_string(),
-        "mcode" => "irm https://filecdn.minimax.chat/public/install.ps1 | iex\n".to_string(),
-        "omp" => {
-            "& ([scriptblock]::Create((irm https://omp.sh/install.ps1))) -Binary\n".to_string()
+        "claude" if !host.mainland => verified_installer(
+            "https://downloads.claude.ai/claude-code-releases/bootstrap.ps1",
+            "cd17c6b555f761d60373659824bf805e1510538226e4c7028e19d7494937a333",
+            "",
+        ),
+        "codex" if !host.mainland => {
+            let script = verified_installer(
+                "https://releases.openai.com/codex/install.ps1",
+                "1a0fedbf69ff4dc63d8e34d688afc8b7de67c3003ed9ea9783495fc8c08835bd",
+                "",
+            );
+            format!("$env:CODEX_NON_INTERACTIVE = '1'\n{script}")
         }
-        "hermes" => concat!(
-            "& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1)))",
-            " -NonInteractive -SkipBrowser\n",
-        )
-        .to_string(),
+        "grok" => verified_installer(
+            "https://x.ai/cli/install.ps1",
+            "a0d2b28e1d7b2156177a78f913485728d56234585f620cf0f8c72c4dc39190a4",
+            "",
+        ),
+        "mcode" => verified_installer(
+            "https://filecdn.minimax.chat/public/install.ps1",
+            "96508631f5874b0ab1519c8a6a463ebc0a80833698346a549c2e03f538680236",
+            "",
+        ),
+        "omp" => verified_installer(
+            "https://raw.githubusercontent.com/can1357/oh-my-pi/5ce928e04655d6f912bb479c0a612fe44bcd773a/scripts/install.ps1",
+            "281b867223c71e2a572c3be40965f3d7f73a4f880bb5ea1ea33897bb70d89bd6",
+            " -Binary",
+        ),
+        "hermes" => {
+            let script = verified_installer(
+                "https://hermes-agent.nousresearch.com/install.ps1",
+                "37f27f41828ace2a52e586257adaa33975772bb5c89020ed700980e304327331",
+                " -NonInteractive -SkipBrowser",
+            );
+            // In script-block mode Hermes reports failure via the global exit
+            // code rather than exiting the caller's PowerShell process.
+            format!("$global:LASTEXITCODE = 0\n{script}if ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\n")
+        }
         other => {
             let package = npm_package(other).ok_or_else(|| format!("不支持的工具: {other}"))?;
             npm_install(package, host)?
@@ -74,6 +96,35 @@ pub(crate) fn install_script_with(
         upgrade = upgrade.map(node_upgrade_prelude).unwrap_or_default(),
         body = body
     ))
+}
+
+// The URLs are final HTTPS destinations. Disable redirects on .NET Framework
+// and verify the raw response before any decoding or PowerShell evaluation.
+fn verified_installer(url: &str, digest: &str, flags: &str) -> String {
+    format!(
+        r#"Add-Type -AssemblyName System.Net.Http
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$client = [Net.Http.HttpClient]::new($handler)
+try {{
+    $client.MaxResponseContentBufferSize = 2097152
+    $bytes = $client.GetByteArrayAsync('{url}').GetAwaiter().GetResult()
+}} finally {{
+    $client.Dispose()
+}}
+$sha = [Security.Cryptography.SHA256]::Create()
+try {{
+    $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')
+}} finally {{
+    $sha.Dispose()
+}}
+if ($actual -ne '{digest}') {{
+    throw 'INSTALLER_INTEGRITY_CHECK_FAILED'
+}}
+$source = [Text.UTF8Encoding]::new($false, $true).GetString($bytes).TrimStart([char]0xfeff)
+& ([scriptblock]::Create($source)){flags}
+"#
+    )
 }
 
 /// 升级 Node.js，再确认版本真的够了；不够就带着原因停下，不去装注定失败的工具。
@@ -139,6 +190,7 @@ pub(crate) fn guarded_script(script: &str, error_file: &str) -> String {
             "try {{\n{script}}} catch {{\n",
             "  $message = $_.Exception.Message\n",
             "  Set-Content -LiteralPath {error_file} -Value $message -Encoding UTF8\n",
+            "  if ($message -eq 'INSTALLER_INTEGRITY_CHECK_FAILED') {{ $message = '安装脚本校验失败，已停止安装。请检查 Ofox Desktop 是否有更新。' }}\n",
             "  Write-Host \"错误: $message\" -ForegroundColor Red\n",
             "  exit 1\n",
             "}}\n",
@@ -331,26 +383,28 @@ mod runner {
         };
 
         emit_progress(app, tool, 2, "检查安装结果", None);
-        // magpie's rule: the install worked when the CLI is there now,
-        // whatever the installer's exit code says.
+        // A CLI left over from an earlier installation cannot prove that the
+        // current bootstrap passed its integrity check or even finished.
+        if finished.as_deref() != Some("0") {
+            return Err(read_text(&error_file).unwrap_or_else(|| match finished {
+                Some(code) => format!("安装器已结束（退出码 {code}）"),
+                None => "安装窗口已关闭，安装没有完成".into(),
+            }));
+        }
         let additional =
             crate::commands::install_tool::ADDITIONAL_CLI_INSTALL_TOOLS.contains(&tool);
         let ready = if additional {
-            finished.as_deref() == Some("0")
-                && crate::commands::install_tool::installed_cli_ready(tool).await
+            crate::commands::install_tool::installed_cli_ready(tool).await
         } else {
             find_tool(tool).is_some()
         };
         if ready {
             return Ok(());
         }
-        Err(match (read_text(&error_file), finished.as_deref()) {
-            (None, Some("0")) if additional => {
-                crate::commands::install_tool::CLI_VERSION_CHECK_FAILED.into()
-            }
-            (Some(reason), _) => reason,
-            (None, Some(code)) => format!("安装器已结束（退出码 {code}），但没有找到 {label}"),
-            (None, None) => "安装窗口已关闭，安装没有完成".into(),
+        Err(if additional {
+            crate::commands::install_tool::CLI_VERSION_CHECK_FAILED.into()
+        } else {
+            format!("安装器已结束，但没有找到 {label}")
         })
     }
 }
@@ -369,10 +423,70 @@ mod tests {
     };
 
     #[test]
+    fn all_vendor_installers_require_their_pinned_bytes_before_execution() {
+        for tool in ["claude", "codex", "hermes", "grok", "mcode", "omp"] {
+            let script = install_script(tool, ABROAD).unwrap();
+            assert!(
+                !script.contains("irm ") && !script.contains("iex"),
+                "{tool}"
+            );
+            assert!(script.contains("AllowAutoRedirect = $false"), "{tool}");
+            assert!(script.contains("GetByteArrayAsync('https://"), "{tool}");
+            let hash = script.find("ComputeHash($bytes)").unwrap();
+            let guard = script.find("if ($actual -ne '").unwrap();
+            let expected = &script[guard + "if ($actual -ne '".len()..];
+            assert_eq!(expected.find('\''), Some(64), "{tool}");
+            assert!(expected[..64].bytes().all(|b| b.is_ascii_hexdigit()));
+            let decode = script
+                .find("::new($false, $true).GetString($bytes)")
+                .unwrap();
+            let execute = script.find("[scriptblock]::Create($source)").unwrap();
+            assert!(hash < guard && guard < decode && decode < execute, "{tool}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn powershell_accepts_only_verified_bytes_offline() {
+        use sha2::{Digest, Sha256};
+        // Exercise the actual verification block with synthetic bytes. No
+        // downloads, new files, vendor scripts or changes to tool settings.
+        let source = "Write-Output validated-fixture";
+        for valid in [true, false] {
+            let expected = if valid { source } else { "other" };
+            let digest = format!("{:x}", Sha256::digest(expected.as_bytes()));
+            let script = verified_installer("https://example.invalid", &digest, "");
+            let (_, check) = script.split_once("$sha = ").unwrap();
+            let command = format!(
+                "$ErrorActionPreference = 'Stop'\n$bytes = [Text.Encoding]::UTF8.GetBytes('{source}')\n$sha = {check}"
+            );
+            let output = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &command,
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), valid);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).contains("validated-fixture"),
+                valid
+            );
+            if !valid {
+                assert!(String::from_utf8_lossy(&output.stderr)
+                    .contains("INSTALLER_INTEGRITY_CHECK_FAILED"));
+            }
+        }
+    }
+
+    #[test]
     fn claude_and_codex_use_their_official_installers_abroad() {
         let claude = install_script("claude", ABROAD).unwrap();
         assert!(
-            claude.contains("irm https://claude.ai/install.ps1 | iex"),
+            claude.contains("https://downloads.claude.ai/claude-code-releases/bootstrap.ps1"),
             "{claude}"
         );
         assert!(!claude.contains("npm"), "{claude}");
@@ -381,7 +495,7 @@ mod tests {
             codex.contains("$env:CODEX_NON_INTERACTIVE = '1'"),
             "{codex}"
         );
-        assert!(codex.contains("irm https://chatgpt.com/codex/install.ps1 | iex"));
+        assert!(codex.contains("https://releases.openai.com/codex/install.ps1"));
     }
 
     #[test]
@@ -397,7 +511,7 @@ mod tests {
             ),
             "{claude}"
         );
-        assert!(!claude.contains("claude.ai/install.ps1"));
+        assert!(!claude.contains("bootstrap.ps1"));
         let codex = install_script("codex", host).unwrap();
         assert!(codex.contains("npm.cmd install -g @openai/codex@latest --registry="));
     }
@@ -405,8 +519,9 @@ mod tests {
     #[test]
     fn hermes_runs_its_installer_without_prompts() {
         let hermes = install_script("hermes", ABROAD).unwrap();
+        assert!(hermes.contains("if ($global:LASTEXITCODE -ne 0)"));
         assert!(
-            hermes.contains("& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1))) -NonInteractive -SkipBrowser"),
+            hermes.contains("& ([scriptblock]::Create($source)) -NonInteractive -SkipBrowser"),
             "{hermes}"
         );
     }
@@ -446,13 +561,16 @@ mod tests {
         for (tool, route) in [
             ("grok", "https://x.ai/cli/install.ps1"),
             ("mcode", "https://filecdn.minimax.chat/public/install.ps1"),
-            ("omp", "https://omp.sh/install.ps1"),
+            ("omp", "https://raw.githubusercontent.com/can1357/oh-my-pi/"),
             ("kimi", "npm.cmd install -g @moonshot-ai/kimi-code@latest"),
             ("copilot", "npm.cmd install -g @github/copilot@latest"),
         ] {
             for mainland in [false, true] {
                 let script = install_script(tool, InstallHost { mainland, ..ABROAD }).unwrap();
                 assert!(script.contains(route), "{tool}: {script}");
+                if tool == "omp" {
+                    assert!(script.contains("::Create($source)) -Binary"));
+                }
             }
         }
     }

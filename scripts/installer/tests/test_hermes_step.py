@@ -1,6 +1,7 @@
 """Hermes 安装：装完必须真正能启动；国内走镜像并锁定配套 commit，海外走官方脚本。"""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -9,12 +10,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from app import verified_installer as runner
 from app import steps as steps_mod  # noqa: E402
 from app.steps import (  # noqa: E402
     HERMES_MIRROR_URL,
     HERMES_OFFICIAL_URL,
     HermesStep,
-    parse_upstream_commit,
     set_region,
 )
 
@@ -35,71 +36,66 @@ def _only_local_bin_exists(path: str) -> bool:
     return path == HERMES_PATH
 
 
-class ParseUpstreamCommitTest(unittest.TestCase):
-    def test_reads_the_declared_commit(self):
-        self.assertEqual(
-            parse_upstream_commit(MIRROR_SCRIPT),
-            "3b2ef789dfcf92f5b7b18c08c59d25948e50857f",
-        )
-
-    def test_missing_or_invalid_commit_is_none(self):
-        self.assertIsNone(parse_upstream_commit('MIRROR_VERSION="2026.07.11-59c36de"\n'))
-        self.assertIsNone(parse_upstream_commit('UPSTREAM_COMMIT="not-a-sha"\n'))
-        self.assertIsNone(parse_upstream_commit('# UPSTREAM_COMMIT="3b2ef789dfcf"\n'))
-
-
 class HermesInstallCommandTest(unittest.TestCase):
     def tearDown(self):
         set_region("CN")
 
-    def test_intl_uses_the_official_installer_non_interactively(self):
+    def test_region_selects_the_expected_bootstrap(self):
         set_region("INTL")
         step = HermesStep()
-        with mock.patch.object(step, "_fetch_mirror_script") as fetch:
-            command = step.terminal_command()
-        fetch.assert_not_called()
-        self.assertIn(f"curl -fsSL {HERMES_OFFICIAL_URL} | bash -s -- --non-interactive --skip-setup --skip-browser", command)
-        self.assertNotIn(HERMES_MIRROR_URL, command)
-        self.assertIn(HERMES_OFFICIAL_URL, step.failure_hint())
-
-    def test_cn_pins_the_mirror_script_to_its_upstream_commit(self):
+        self.assertIn(HERMES_OFFICIAL_URL, step.terminal_command())
         set_region("CN")
-        step = HermesStep()
-        with mock.patch.object(step, "_fetch_mirror_script", return_value=MIRROR_SCRIPT):
-            command = step.terminal_command()
-        self.assertIn(
-            f"curl -fsSL {HERMES_MIRROR_URL} | bash -s -- --commit 3b2ef789dfcf92f5b7b18c08c59d25948e50857f --skip-setup",
-            command,
+        self.assertIn(HERMES_MIRROR_URL, step.terminal_command())
+
+    def test_cn_reads_the_upstream_commit_from_the_verified_bytes_once(self):
+        script = MIRROR_SCRIPT.encode()
+        with (
+            mock.patch.dict(runner.PINS, {HERMES_MIRROR_URL: hashlib.sha256(script).hexdigest()}),
+            mock.patch.object(runner, "_download", return_value=script) as fetch,
+            mock.patch.object(subprocess, "run", return_value=_completed(0)) as run,
+        ):
+            self.assertEqual(runner.install(HERMES_MIRROR_URL), 0)
+        fetch.assert_called_once_with(HERMES_MIRROR_URL)
+        run.assert_called_once_with(
+            ["/bin/bash", "-s", "--", "--commit",
+             "3b2ef789dfcf92f5b7b18c08c59d25948e50857f", "--skip-setup"],
+            input=script,
         )
-        self.assertIn("锁定上游提交 3b2ef789dfcf92f5b7b18c08c59d25948e50857f", command)
-        self.assertNotIn(HERMES_OFFICIAL_URL, command)
 
-    def test_cn_without_a_declared_commit_runs_the_mirror_unpinned(self):
-        set_region("CN")
-        step = HermesStep()
-        with mock.patch.object(step, "_fetch_mirror_script", return_value="#!/bin/bash\n"):
-            command = step.terminal_command()
-        self.assertIn(f"curl -fsSL {HERMES_MIRROR_URL} | bash -s -- --skip-setup", command)
-        self.assertNotIn("--commit", command)
+    def test_cn_rejects_missing_commit_or_changed_mirror_without_retry(self):
+        for script, expected in (
+            (b"#!/bin/bash", b"#!/bin/bash"),
+            (b'UPSTREAM_COMMIT="invalid"', b'UPSTREAM_COMMIT="invalid"'),
+            (MIRROR_SCRIPT.encode(), b"changed"),
+        ):
+            with (
+                mock.patch.dict(runner.PINS, {HERMES_MIRROR_URL: hashlib.sha256(expected).hexdigest()}),
+                mock.patch.object(runner, "_download", return_value=script) as fetch,
+                mock.patch.object(subprocess, "run") as run,
+            ):
+                self.assertNotEqual(runner.install(HERMES_MIRROR_URL), 0)
+            fetch.assert_called_once_with(HERMES_MIRROR_URL)
+            run.assert_not_called()
 
-    def test_cn_falls_back_to_the_official_installer_when_the_mirror_is_down(self):
-        set_region("CN")
-        step = HermesStep()
-        with mock.patch.object(step, "_fetch_mirror_script", return_value=None):
-            command = step.terminal_command()
-        self.assertIn("镜像不可用", command)
-        self.assertIn(HERMES_OFFICIAL_URL, command)
-
-    def test_mirror_script_is_fetched_with_curl(self):
-        """和终端里执行安装的是同一条路径；失效的系统代理不能把镜像误判成不可用。"""
-        step = HermesStep()
-        with mock.patch.object(
-            steps_mod.subprocess, "run", return_value=_completed(0, stdout=MIRROR_SCRIPT.encode())
-        ) as run:
-            self.assertEqual(step._fetch_mirror_script(), MIRROR_SCRIPT)
-        self.assertEqual(run.call_args.args[0][:3], ["curl", "-fsSL", "--max-time"])
-        with mock.patch.object(steps_mod.subprocess, "run", return_value=_completed(22, stdout=b"")):
-            self.assertIsNone(step._fetch_mirror_script())
+    def test_mirror_network_failure_uses_the_official_pin_and_options(self):
+        official = b"exit 0"
+        for data, expected in ((official, 0), (b"different", runner.INTEGRITY_FAILURE)):
+            with (
+                mock.patch.dict(runner.PINS, {HERMES_OFFICIAL_URL: hashlib.sha256(official).hexdigest()}),
+                mock.patch.object(runner, "_download", side_effect=[None, data]) as fetch,
+                mock.patch.object(subprocess, "run", return_value=_completed(0)) as run,
+            ):
+                self.assertEqual(runner.install(HERMES_MIRROR_URL), expected)
+            self.assertEqual(fetch.call_args_list, [
+                mock.call(HERMES_MIRROR_URL), mock.call(HERMES_OFFICIAL_URL),
+            ])
+            if expected == 0:
+                run.assert_called_once_with(
+                    ["/bin/bash", "-s", "--", "--non-interactive", "--skip-setup", "--skip-browser"],
+                    input=official,
+                )
+            else:
+                run.assert_not_called()
 
 
 class HermesVerifyTest(unittest.TestCase):
@@ -123,7 +119,7 @@ class HermesVerifyTest(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], [HERMES_PATH, "--version"])
         self.assertEqual(run.call_args_list[1].args[0], [HERMES_PATH, "--help"])
         self.assertEqual(run.call_args_list[0].kwargs["timeout"], 60)
-        self.assertEqual(step.failure_hint(), "Hermes 安装失败。请手动运行: curl -fsSL https://res1.hermesagent.org.cn/install.sh | bash")
+        self.assertNotIn("curl", step.failure_hint())
 
     def test_failure_hint_carries_the_last_stderr_line_on_one_line(self):
         step = HermesStep()

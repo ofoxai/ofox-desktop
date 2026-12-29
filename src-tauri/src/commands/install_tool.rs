@@ -259,7 +259,8 @@ async fn run_installer(
     // 用 /bin/bash 显式启动——init.sh 头部虽然有 shebang，但走 bash 命令更
     // 稳：保证不会因为 macOS 默认 shell 切换（Catalina 之后是 zsh）导致歧义。
     let mut cmd = Command::new("/bin/bash");
-    cmd.arg(&script_path)
+    cmd.env("OFOX_INSTALL_APEX", crate::ofox_apex::current_apex())
+        .arg(&script_path)
         .arg("--tool")
         .arg(&tool_id)
         // cc-switch 不用 onboard-server（那是 openclaw-launcher 自己的配置后端）
@@ -337,10 +338,8 @@ where
 ///   - 打包后 (.app)：脚本在 `<bundle>/Contents/Resources/_up_/scripts/installer/`
 ///   - dev 模式：脚本在 `<CARGO_MANIFEST_DIR>/../scripts/installer/`
 ///
-/// **`_up_` 前缀是必须的**：tauri.conf.json 里资源映射为
-/// `"../scripts/installer/": "_up_/scripts/installer/"`，沿用 Tauri 列表写法
-/// 把路径里的 `..` 转义成字面目录名 `_up_` 的布局（`tauri_utils::resources` 的
-/// `resource_relpath` 规则），所以 bundle 里的真实布局是 `Resources/_up_/scripts/...` 而**不是**
+/// tauri.conf.json 单独映射 init.sh、init.py 和 app 下的 Python 模块，
+/// 以免把测试一起打包。保留 `_up_` 前缀，实际路径是 `Resources/_up_/scripts/...`，不在
 /// `Resources/scripts/...`。历史上这里只查了不带 `_up_` 的路径，导致正式版
 /// 点"安装"必定 Err("找不到 init.sh")，而前端 catch 只打 console —— 表现为
 /// 按钮点了完全没反应。不带 `_up_` 的候选仍保留，兼容将来资源声明改成不带

@@ -16,6 +16,7 @@
   },
   "toolInstall": {
     "commandLineToolsTimeout": "命令行工具安装未完成。请在 macOS 安装窗口中完成后重试。",
+    "integrityCheckFailed": "安装脚本校验失败，已停止安装。请检查 Ofox Desktop 是否有更新。",
     "versionCheckFailed": "安装器已退出，但 Ofox 无法确认 CLI 版本。请检查安装日志后重试。",
     "exitCode": "安装未完成（退出码 {{code}}），请重试",
     "nodeUpgrade": {

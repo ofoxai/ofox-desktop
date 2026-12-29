@@ -124,7 +124,7 @@ pub(crate) async fn install_chatgpt_desktop_app(app: &AppHandle) -> Result<i32, 
     install_chatgpt_desktop_app_with(&emit).await
 }
 
-/// 通用 install 入口——bin/verify_chatgpt_install 用这条走 println 触发实际
+/// 通用 install 入口——examples/verify_chatgpt_install 用这条走 println 触发实际
 /// 下载/校验/安装，绕开 Tauri AppHandle。返回 exit code；0 = 成功，其它 = 失败。
 #[cfg(target_os = "macos")]
 pub async fn install_chatgpt_desktop_app_with<E>(emit: &E) -> Result<i32, String>

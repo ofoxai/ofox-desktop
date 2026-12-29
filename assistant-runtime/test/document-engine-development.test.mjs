@@ -873,11 +873,11 @@ test("only dispatch or the exact development workflow bootstrap can trigger this
   assert.match(workflow, /\$null -ne \$report\.diagnostic/);
   assert.match(
     workflow,
-    /cargo build --locked --release .*--bin verify_document_engine/,
+    /cargo build --locked --release .*--example verify_document_engine/,
   );
   assert.match(
     workflow,
-    /Copy-Item src-tauri\/target\/release\/verify_document_engine\.exe/,
+    /Copy-Item src-tauri\/target\/release\/examples\/verify_document_engine\.exe/,
   );
   const sha = "a".repeat(40);
   assert.equal(

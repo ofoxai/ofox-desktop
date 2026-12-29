@@ -23,7 +23,9 @@
   },
   "bundle": {
     "resources": {
-      "../scripts/installer/": null,
+      "../scripts/installer/init.sh": null,
+      "../scripts/installer/init.py": null,
+      "../scripts/installer/app/*.py": null,
       "../assistant-runtime/resources/": "assistant-runtime/",
       "../assistant-runtime/PI_LICENSE": "assistant-runtime/PI_LICENSE",
       "../src/assets/agent-logos/LICENSE-*.txt": "_up_/src/assets/agent-logos/",

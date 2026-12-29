@@ -8,13 +8,14 @@ Ofox Desktop / cc-switch macOS 工具安装器 — 纯终端版
 
 调用契约（供 Rust 端 install_tool command 用）：
   --tool TOOL_ID      只装单个工具：claude/codex/gemini/opencode/openclaw/hermes
-  --skip-env          跳过 nvm/Node/镜像，假设公共环境已就绪
+  --skip-env          跳过 nvm/Node，假设公共环境已就绪
   --no-onboard        不启 onboard-server（cc-switch 不需要这个后端）
 
 退出码：
   0    成功
   1    安装失败或用户中断
   2    参数错误（未知 tool）
+  65   安装脚本校验失败
   130  SIGINT（KeyboardInterrupt）
 
 Xcode CLT 安装由 init.sh (bash) 处理，本文件处理剩余步骤。
@@ -28,7 +29,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import urllib.request
 
 # 确保能导入 app 包
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,7 +54,10 @@ from app.display import (
 from app.terminal import open_terminal_with_command, close_terminal_window, TerminalHandle
 from app.monitor import wait_for_condition
 from app.progress import emit_progress, make_poll_callback
+from app.verified_installer import INTEGRITY_FAILURE
 from app.steps import (
+    CurlInstallerStep,
+    NvmStep,
     NodeUpgradeStep,
     Step,
     TOOL_STEPS,
@@ -102,29 +105,11 @@ def preflight_check(min_free_gb: float = MIN_FREE_GB_FULL_INSTALL) -> bool:
     return True
 
 
-# ── 地理位置检测 ─────────────────────────────────────────────────────────────
+# ── 安装源区域 ─────────────────────────────────────────────────────────────
 
 def detect_region() -> str:
-    """
-    通过 ip-api.com 检测地理位置。
-    CN → 国内镜像, INTL → 官方源, 超时 → 默认 CN
-    """
-    try:
-        req = urllib.request.Request(
-            "http://ip-api.com/json",
-            headers={"User-Agent": "openclaw-init/1.0"},
-        )
-        resp = urllib.request.urlopen(req, timeout=5)
-        data = json.loads(resp.read().decode("utf-8"))
-        country_code = data.get("countryCode", "")
-        if country_code == "CN":
-            return "CN"
-        elif country_code:
-            return "INTL"
-    except Exception:
-        pass
-
-    return "CN"  # 默认国内
+    """复用 Desktop 选择的区域。独立运行时沿用原来的国内默认值。"""
+    return "INTL" if os.environ.get("OFOX_INSTALL_APEX") == "ofox.ai" else "CN"
 
 
 # ── 进度持久化 ───────────────────────────────────────────────────────────────
@@ -195,7 +180,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--skip-env",
         action="store_true",
-        help="跳过公共环境（nvm/Node/镜像），假设已就绪",
+        help="跳过公共环境（nvm/Node），假设已就绪",
     )
     p.add_argument(
         "--no-onboard",
@@ -222,21 +207,19 @@ def main() -> None:
     if not preflight_check(min_free_gb):
         sys.exit(1)
 
-    # 2. 地理位置检测
-    print_info("正在检测网络区域...")
+    # 2. 安装源区域
     region = detect_region()
     set_region(region)
     print_region(region)
 
     # 3. 按 args 动态拼步骤序列：
-    #    - 不 --skip-env  →  公共环境层（nvm/Node/镜像）
+    #    - 不 --skip-env  →  公共环境层（nvm/Node）
     #    - --tool TOOL_ID →  只加这一个工具
     #    - 否则全装       →  DEFAULT_INSTALL_TOOLS + VerifyStep
     steps: list[Step] = []
     if not args.skip_env:
         if args.tool not in {"grok", "mcode", "omp"}:
-            # These new npm routes use the user's existing registry settings.
-            steps.extend(get_env_steps(include_mirrors=args.tool not in {"kimi", "copilot"}))
+            steps.extend(get_env_steps())
     if args.node_upgrade_cmd and args.node_min:
         steps.append(
             NodeUpgradeStep(
@@ -279,8 +262,7 @@ def main() -> None:
         # 检查是否应该跳过
         if step.should_skip():
             print_step_start(i + 1, total, step.name, step.description)
-            reason = "海外用户无需配置" if step.name == "国内镜像配置" else ""
-            print_skipped(reason)
+            print_skipped()
             emit_progress(step=i + 1, total=total, name=step.name, phase="skipped")
             state[step_key] = "SKIPPED"
             save_state(state)
@@ -319,6 +301,7 @@ def main() -> None:
 
         # 执行安装
         success = False
+        exit_code = None
         if step.needs_terminal:
             # 在新终端窗口中执行
             cmd = step.terminal_command()
@@ -346,7 +329,8 @@ def main() -> None:
                     ),
                 )
                 print_poll_done()
-                success = done and handle.exit_code() == 0 and step.verify()
+                exit_code = handle.exit_code() if done else None
+                success = exit_code == 0 and step.verify()
                 if not done:
                     print_failure_hint("安装命令超时；终端仍保持打开，请检查其中的日志。")
                 elif success:
@@ -372,6 +356,10 @@ def main() -> None:
             state[step_key] = "SUCCESS"
         else:
             state[step_key] = "FAILED"
+            if exit_code == INTEGRITY_FAILURE and isinstance(step, (NvmStep, CurlInstallerStep)):
+                print_failure_hint("INSTALLER_INTEGRITY_CHECK_FAILED")
+                save_state(state)
+                sys.exit(INTEGRITY_FAILURE)
             print_failure_hint(step.failure_hint())
 
             if not ask_continue():

@@ -18,7 +18,7 @@ class ExtraToolInstallersTest(unittest.TestCase):
             "grok": "https://x.ai/cli/install.sh",
             "mcode": "https://filecdn.minimax.chat/public/install.sh",
             "kimi": "@moonshot-ai/kimi-code",
-            "omp": "https://omp.sh/install",
+            "omp": "https://raw.githubusercontent.com/can1357/oh-my-pi/",
             "copilot": "@github/copilot",
         }.items():
             with self.subTest(tool=name):
@@ -58,18 +58,12 @@ source "$0" "$@"
 
     def test_grok_keeps_the_vendor_from_replacing_existing_path_aliases(self):
         with tempfile.TemporaryDirectory() as home:
-            fake_bin = Path(home) / "bin"
-            fake_bin.mkdir()
-            curl = fake_bin / "curl"
-            curl.write_text(
-                "#!/bin/sh\n"
-                "printf '%s\\n' 'case \":$PATH:\" in *\":$HOME/.grok/bin:\"*) exit 0;; *) exit 1;; esac'\n",
-                encoding="utf-8",
-            )
-            curl.chmod(0o700)
+            probe = 'case ":$PATH:" in *":$HOME/.grok/bin:"*) exit 0;; *) exit 1;; esac'
+            with mock.patch.object(steps, "installer_command", return_value=probe):
+                command = steps.get_tool_step("grok").terminal_command()
             result = subprocess.run(
-                ["/bin/bash", "-c", steps.get_tool_step("grok").terminal_command()],
-                env={"HOME": home, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                ["/bin/bash", "-c", command],
+                env={"HOME": home, "PATH": "/usr/bin:/bin"},
                 capture_output=True,
                 timeout=5,
             )
@@ -86,9 +80,10 @@ xcrun() {
     test "$*" = "--sdk macosx --show-sdk-path" && test -n "$FIXTURE_SDK" || return 1
     printf '%s\n' "$FIXTURE_SDK"
 }
-curl() { printf '%s\n' 'printf "vendor SDKROOT=<%s>\\n" "${SDKROOT:-}"'; }
 """
-            command = fixture + steps.get_tool_step("mcode").terminal_command()
+            probe = 'printf "vendor SDKROOT=<%s>\\n" "${SDKROOT:-}"'
+            with mock.patch.object(steps, "installer_command", return_value=probe):
+                command = fixture + steps.get_tool_step("mcode").terminal_command()
             for existing, selected, expected in (
                 (None, str(active_sdk), str(active_sdk)),
                 (str(override_sdk), str(active_sdk), str(override_sdk)),

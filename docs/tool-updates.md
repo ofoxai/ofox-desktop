@@ -44,7 +44,7 @@ ChatGPT desktop:
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml --lib manual_live_chatgpt_feeds_parse -- --ignored --nocapture
-cargo run --manifest-path src-tauri/Cargo.toml --bin verify_chatgpt_install -- --check-latest
+cargo run --manifest-path src-tauri/Cargo.toml --example verify_chatgpt_install -- --check-latest
 ```
 
 The first parses the live feeds to catch format changes. `verify_chatgpt_install` also accepts `--running` and, on Windows, `--upgrade` (closes, upgrades and reopens ChatGPT); the Windows Probe workflow publishes it as an artifact.
