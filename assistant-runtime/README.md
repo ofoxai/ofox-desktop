@@ -1,7 +1,7 @@
 # Bundled Ofox assistant runtime
 
 This is a private JSONL sidecar, not a standalone Pi installation. Ofox ships an
-isolated production dependency tree with Pi SDK **1.4.0** and a SHA-256-verified
+isolated production dependency tree with Pi SDK **1.5.0** and a SHA-256-verified
 Node **22.23.4** (LTS). It does not require or discover the user's Node, Pi, CLI
 tools, `~/.pi`, extensions, skills, prompt templates or MCP servers. Its system
 prompt replaces Pi's coding-assistant role with a general chat assistant.
@@ -649,8 +649,11 @@ only here and in `tool_end`, never in `usage` events or entries.
 
 ## Production SDK dependencies
 
-The runtime keeps Pi SDK 1.4.0 and overrides its external `minimatch` dependency
-to 11.0.1. Production pruning removes Pi's standalone CLI/RPC bundles and
+The runtime keeps Pi SDK 1.5.0 and overrides `minimatch` to 11.0.10 and the
+coding agent's `semver` to 7.8.6. Packaging tests check which versions the SDK
+resolves in both the development and production trees.
+
+Production pruning removes Pi's standalone CLI/RPC bundles and
 launchers, which embed their own dependency copies, while preserving the
 unbundled SDK and its license files. The desktop uses in-process SDK sessions;
 standalone CLI/RPC entry points are outside this packaged runtime. Production
@@ -666,7 +669,7 @@ both again before executing. Ordinary turns expose no local configuration tools.
 Selecting a library skill can expose reference reads under its verified root.
 
 The bundled `skills/local-config/SKILL.md` is copied into the production runtime.
-The loader uses `noSkills: true` **with** `additionalSkillPaths`: Pi 1.4.0 still
+The loader uses `noSkills: true` **with** `additionalSkillPaths`: Pi 1.5.0 still
 loads those explicit files, while disabling its global/project discovery. A
 private `cwd` and `agentDir` alone do not prevent discovery of user Skills.
 
