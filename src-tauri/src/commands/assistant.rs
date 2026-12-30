@@ -223,7 +223,10 @@ pub async fn assistant_export_markdown(
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn assistant_send(host: Host<'_>, request: SendRequest) -> Result<RunRef, String> {
-    host.send(request).await
+    // Tauri moves the command future through several stack frames before it
+    // reaches the executor. Keep the large host future out of that wrapper;
+    // the Windows main thread has a much smaller stack than runtime workers.
+    Box::pin(host.send(request)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -775,6 +778,64 @@ impl Environment for AssistantEnvironment {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn assistant_send_ipc_dispatch_fits_a_windows_sized_stack() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let app = tauri::test::mock_builder()
+                    .invoke_handler(tauri::generate_handler![super::assistant_send])
+                    .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                    .unwrap();
+                let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                    .build()
+                    .unwrap();
+                let response = tauri::test::get_ipc_response(
+                    &webview,
+                    tauri::webview::InvokeRequest {
+                        cmd: "assistant_send".into(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: if cfg!(windows) {
+                            "http://tauri.localhost"
+                        } else {
+                            "tauri://localhost"
+                        }
+                        .parse()
+                        .unwrap(),
+                        body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                            "request": {
+                                "sessionId": "synthetic",
+                                "runId": "synthetic",
+                                "operationId": "synthetic",
+                                "text": "hello"
+                            }
+                        })),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                    },
+                );
+                // No host is registered: dispatch must return an error rather
+                // than consuming the stack or reaching the network.
+                let error = response.expect_err("the mock has no assistant host");
+                assert!(error.to_string().contains("state not managed"), "{error}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn assistant_send_command_future_fits_windows_main_thread() {
+        fn size<'a, F: std::future::Future>(
+            _: fn(super::Host<'a>, super::SendRequest) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+
+        let bytes = size(super::assistant_send);
+        assert!(bytes <= 32 * 1024, "assistant send future is {bytes} bytes");
+    }
     use super::*;
     use crate::ofox_auth::OfoxUserInfo;
     use tauri::http::{HeaderName, HeaderValue};
