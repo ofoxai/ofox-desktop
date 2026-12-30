@@ -69,7 +69,7 @@ test("development and packaged runtimes resolve Pi 1.5 and patched undici", asyn
 // an older nested copy, so check the versions the SDK actually resolves.
 for (const [name, minimum] of [
   ["semver", "7.8.6"],
-  ["minimatch", "11.0.10"],
+  ["minimatch", "11.0.25"],
 ]) {
   test(`Pi resolves patched ${name} in development and production`, () => {
     for (const tree of ["../", "../resources/runtime/"]) {

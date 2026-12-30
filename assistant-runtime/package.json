@@ -26,7 +26,7 @@
   "overrides": {
     "cross-spawn": "$cross-spawn",
     "undici": "$undici",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.31",
     "@earendil-works/pi-coding-agent@1.5.0": {
       "semver": "7.8.6"
     }

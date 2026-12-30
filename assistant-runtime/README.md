@@ -649,7 +649,7 @@ only here and in `tool_end`, never in `usage` events or entries.
 
 ## Production SDK dependencies
 
-The runtime keeps Pi SDK 1.5.0 and overrides `minimatch` to 11.0.10 and the
+The runtime keeps Pi SDK 1.5.0 and overrides `minimatch` to 11.0.31 and the
 coding agent's `semver` to 7.8.6. Packaging tests check which versions the SDK
 resolves in both the development and production trees.
 
