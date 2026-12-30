@@ -10,6 +10,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -63,6 +64,32 @@ test("development and packaged runtimes resolve Pi 1.5 and patched undici", asyn
     }
   }
 });
+
+// Pi pins its own dependencies. A patched top-level copy can coexist with
+// an older nested copy, so check the versions the SDK actually resolves.
+for (const [name, minimum] of [
+  ["semver", "7.8.6"],
+  ["minimatch", "11.0.25"],
+]) {
+  test(`Pi resolves patched ${name} in development and production`, () => {
+    for (const tree of ["../", "../resources/runtime/"]) {
+      const modules = new URL(`${tree}node_modules/`, import.meta.url);
+      const sdk = createRequire(
+        new URL("@earendil-works/pi-coding-agent/package.json", modules),
+      );
+      const manifest = sdk.resolve(`${name}/package.json`);
+      assert.ok(
+        manifest.startsWith(fileURLToPath(modules)),
+        `${tree}${name} resolved outside the runtime`,
+      );
+      const { version } = sdk(manifest);
+      assert.ok(
+        sdk("semver").gte(version, minimum),
+        `${tree}${name} ${version} must be at least ${minimum}`,
+      );
+    }
+  });
+}
 
 test("the packaged sidecar and its manifest report the installed Pi 1.5 SDK", async () => {
   const resources = new URL("../resources/", import.meta.url);
