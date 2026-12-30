@@ -266,7 +266,7 @@ jobs:
           # 公证服务偶发超时/限流，重试而非直接失败
           for attempt in 1 2 3; do
             echo "=== 构建尝试 $attempt/3 ==="
-            if pnpm tauri build; then
+            if pnpm tauri build -- --locked; then
               echo "✅ 构建成功"
               exit 0
             fi
@@ -326,7 +326,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         timeout-minutes: 60
-        run: pnpm tauri build --bundles nsis
+        run: pnpm tauri build --bundles nsis -- --locked
 
       - name: Prepare artifact (Windows)
         if: runner.os == 'Windows'

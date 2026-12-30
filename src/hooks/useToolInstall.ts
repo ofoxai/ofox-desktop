@@ -36,6 +36,8 @@ interface InstallDone {
   code: number;
 }
 
+// init.py reserves this status because its last log line can arrive after done.
+const INSTALLER_INTEGRITY_FAILURE = 65;
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 /**
@@ -48,6 +50,8 @@ function failureReason(line: string): string | null {
   const labeled = /^(?:错误|提示)[:：]\s*(.+)$/.exec(text);
   if (labeled) {
     const reason = labeled[1].trim();
+    if (reason === "INSTALLER_INTEGRITY_CHECK_FAILED")
+      return i18n.t("toolInstall.integrityCheckFailed");
     if (reason === "CLI_VERSION_CHECK_FAILED")
       return i18n.t("toolInstall.versionCheckFailed");
     if (reason === "CLT_INSTALL_TIMEOUT")
@@ -166,7 +170,10 @@ export function useToolInstall(
       un2 = await subscribe<InstallDone>("install-tool-done", (payload) => {
         const { tool, code } = payload;
         busy.current.delete(tool);
-        const reason = reasonsRef.current[tool];
+        const reason =
+          code === INSTALLER_INTEGRITY_FAILURE
+            ? i18n.t("toolInstall.integrityCheckFailed")
+            : reasonsRef.current[tool];
         delete reasonsRef.current[tool];
         if (code !== 0) {
           setError({

@@ -132,20 +132,20 @@ jobs:
             document-engine-development-windows-cargo-debug0-v3-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'rust-toolchain.toml') }}
             windows-cargo-debug0-v2-
 
-      # tauri-build 会检查 frontend dist 是否存在（就算这里只 build lib+bins 不装 WebView2
+      # tauri-build 会检查 frontend dist 是否存在（就算这里只 build lib+examples 不装 WebView2
       # 也过一遍 build script）。给个空 dist 占位，与 ci.yml backend job 保持一致。
       - name: Create frontend dist placeholder
         run: mkdir dist -Force
         shell: pwsh
 
       - name: Build Windows probes
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin verify_chatgpt_install --bin verify_tool_lifecycle --bin verify_document_engine
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --release --example verify_chatgpt_install --example verify_tool_lifecycle --example verify_document_engine
 
       - name: Upload probe artifact
         uses: actions/upload-artifact@v7
         with:
           name: verify_chatgpt_install-${{ github.sha }}
-          path: src-tauri/target/release/verify_chatgpt_install.exe
+          path: src-tauri/target/release/examples/verify_chatgpt_install.exe
           # 90 天足够 review + 手工验收周期用；超过就重跑 workflow 即可。
           retention-days: 90
           if-no-files-found: error
@@ -154,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: verify_tool_lifecycle-${{ github.sha }}
-          path: src-tauri/target/release/verify_tool_lifecycle.exe
+          path: src-tauri/target/release/examples/verify_tool_lifecycle.exe
           retention-days: 90
           if-no-files-found: error
 
@@ -221,7 +221,7 @@ jobs:
             throw "Expected two separate probe artifact directories"
           }
           foreach ($probe in @("verify_chatgpt_install", "verify_tool_lifecycle")) {
-            $source = Join-Path "src-tauri/target/release" "$probe.exe"
+            $source = Join-Path "src-tauri/target/release/examples" "$probe.exe"
             $artifactDirectory = Join-Path $roundtripRoot "$probe-$env:GITHUB_SHA"
             $downloaded = Join-Path $artifactDirectory "$probe.exe"
             $expectedHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash

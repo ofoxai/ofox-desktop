@@ -31,7 +31,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; frame-src about: http://127.0.0.1:43763; img-src 'self' data: https: http: assistant-media:; media-src 'self' assistant-media: http://assistant-media.localhost https://assistant-media.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https: http:",
+      "csp": "default-src 'self'; frame-src about: http://127.0.0.1:43763; img-src 'self' data: https: http: assistant-media:; media-src 'self' assistant-media: http://assistant-media.localhost https://assistant-media.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": []
@@ -45,7 +45,9 @@
     "resources": {
       "../assistant-runtime/resources/": "assistant-runtime/",
       "../assistant-runtime/PI_LICENSE": "assistant-runtime/PI_LICENSE",
-      "../scripts/installer/": "_up_/scripts/installer/",
+      "../scripts/installer/init.sh": "_up_/scripts/installer/init.sh",
+      "../scripts/installer/init.py": "_up_/scripts/installer/init.py",
+      "../scripts/installer/app/*.py": "_up_/scripts/installer/app/",
       "../src/assets/agent-logos/LICENSE-*.txt": "_up_/src/assets/agent-logos/",
       "../src/assets/agent-logos/LICENSE-*.md": "_up_/src/assets/agent-logos/",
       "../src/assets/agent-logos/NOTICE.md": "_up_/src/assets/agent-logos/NOTICE.md",

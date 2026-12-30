@@ -5,7 +5,7 @@
 # 白板 Mac 上 /usr/bin/python3 是 Apple CLT shim，
 # 在未安装 Xcode CLT 时无法执行任何 Python 脚本。
 # 本脚本先用纯 bash 处理 CLT 安装，再交接给 init.py。
-# 公共环境层（nvm / Node / 镜像）和 6 个 AI 工具（claude / codex /
+# 公共环境层（nvm / Node）和 6 个 AI 工具（claude / codex /
 # gemini / opencode / openclaw / hermes）的具体安装由 init.py +
 # app/steps.py 负责。
 
@@ -49,4 +49,4 @@ if ! xcode-select -p &>/dev/null; then
 fi
 
 # 现在 python3 可用，交接给 Python 主程序
-exec /usr/bin/python3 "$SCRIPT_DIR/init.py" "$@"
+exec /usr/bin/python3 -I -B "$SCRIPT_DIR/init.py" "$@"

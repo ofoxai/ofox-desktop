@@ -176,6 +176,22 @@ Source contracts were checked against [OpenCode v1.19.0](https://github.com/anom
 
 [Installer](../src-tauri/src/commands/install_tool.rs) advertises host capabilities. macOS automatic CLI installation supports Apple Silicon via the bundled script; Windows uses [windows_install](../src-tauri/src/commands/windows_install.rs). Linux/Intel Mac support is not implied. Package mappings: Claude `@anthropic-ai/claude-code`, Codex `@openai/codex`, Gemini `@google/gemini-cli`, OpenCode `opencode-ai`, OpenClaw `openclaw`, Pi `@earendil-works/pi-coding-agent`, dsh `@deepseek-ai/dsh`; Hermes uses its installer. ChatGPT uses a native DMG path on macOS and Microsoft Store/winget fallback on Windows. WorkBuddy has no automatic installer here.
 
+The macOS installer takes its region from Desktop's selected apex. It makes no
+separate IP lookup. A mirror choice applies only to the current installation.
+Desktop leaves the user's npm and pip registry settings intact. Kimi Code
+and Copilot CLI continue to use the existing npm registry.
+
+The [macOS runner](../scripts/installer/app/verified_installer.py)
+and [Windows command generator](../src-tauri/src/commands/windows_install.rs)
+check the SHA-256 of each downloaded shell or PowerShell bootstrap before
+running those same bytes. This covers nvm on macOS, Claude and Codex on their
+Windows script routes, and Hermes, Grok, MiniMax Code and Oh My Pi on both.
+A digest mismatch stops that installation. To refresh a pin, review the
+vendor's script changes and source, compare the exact bytes served by the
+configured URL, and update the URL and digest together. Test the accepted
+and altered fixtures offline and verify the native installation path on the
+affected platforms before release.
+
 [tool_update](../src-tauri/src/commands/tool_update.rs) discovers the owning manager and executable instead of assuming npm: Homebrew, npm/pnpm/bun, native/vendor and desktop paths vary by tool. Hermes uses its updater where supported; unsupported sources provide reasons/manual actions. Node requirements are checked before install/update.
 
 [uninstall_tool](../src-tauri/src/commands/uninstall_tool.rs) previews first and executes the verified owning manager. Homebrew autoremove is disabled; an unrelated formula named `dsh` is never treated as the agent. Native uninstall uses verified installer files. On macOS recognized desktop bundles go to Trash. On Windows current-user MSIX installs use their exact registered package and back up package data first. Supported EXE installations require a matching registry entry and vendor signatures. The tools page also offers uninstall for detected, unbound installations. Hermes automatic keep-data uninstall requires advertised compatible flags. Unverified installation sources get manual removal instructions. Config, sessions and shared runtimes remain. Frontend passes latest `stillBound` both times, subscribes before execute and filters by `operationId`; backend results determine remaining binding/key/install state. Partial results keep failed steps and a fresh copyable remaining command visible.

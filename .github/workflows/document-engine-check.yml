@@ -133,9 +133,9 @@ jobs:
           $out = "$env:RUNNER_TEMP/document-engine-development-$env:GITHUB_RUN_ATTEMPT"
           # Measure the production optimization profile. Debug hashing can be
           # much slower and cannot establish installed-client latency.
-          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin verify_document_engine
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --example verify_document_engine
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item src-tauri/target/release/verify_document_engine.exe "$out/verify_document_engine.exe"
+          Copy-Item src-tauri/target/release/examples/verify_document_engine.exe "$out/verify_document_engine.exe"
           $raw = "$env:RUNNER_TEMP/document-engine-private-$env:GITHUB_RUN_ATTEMPT.json"
           & "$out/verify_document_engine.exe" --runtime "$pwd/assistant-runtime/resources" --out $raw
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

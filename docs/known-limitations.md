@@ -1,5 +1,15 @@
 # Known limitations and prior review dispositions
 
+## Desktop installer integrity
+
+The bundled digests cover the first shell or PowerShell script that Desktop
+downloads. A vendor change at the same URL can pause one-click installation
+until a reviewed pin ships. Packages, downstream downloads and commands that
+users manually copy from the catalog follow their own verification paths.
+The [Windows signing test](branch-packages.md#isolated-windows-authenticode-verification)
+uses a disposable certificate. Publicly trusted Authenticode signing still
+requires approved release credentials and a native check of the final installer.
+
 ## Windows tool detection on focus
 
 Returning to the window refreshes bindings using the last local installation

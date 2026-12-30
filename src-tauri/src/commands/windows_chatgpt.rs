@@ -5,7 +5,7 @@
 //! launch 都靠系统自带 PowerShell 触发——不要求用户自己装 winget/MSIX tooling。
 //!
 //! 与 macOS 侧的 `chatgpt_app` 对齐：所有对外入口都收 `Fn(&str) + Sync` 回调
-//! 而不是 `AppHandle`，方便 `verify_chatgpt_install` 探针 bin 在干净 Windows 上
+//! 而不是 `AppHandle`，方便 `verify_chatgpt_install` 探针在干净 Windows 上
 //! 走同一套代码。
 
 #[cfg(target_os = "windows")]

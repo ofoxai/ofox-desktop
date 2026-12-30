@@ -123,10 +123,10 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   backend-macos:
     name: Backend Checks (macOS)
@@ -148,6 +148,14 @@ jobs:
 
       - name: Install presentation maintenance test dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check installer pins with offline fixtures
+        run: |
+          set -eu
+          export HOME="$(mktemp -d)"
+          for suite in installer_integrity install_flow hermes_step extra_tool_installers env_steps; do
+            python3 -B -m unittest discover -s scripts/installer/tests -p "test_${suite}.py"
+          done
 
       - name: Install and test isolated assistant runtime
         run: |
@@ -178,7 +186,7 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

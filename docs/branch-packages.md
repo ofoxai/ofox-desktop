@@ -37,14 +37,24 @@ without Apple notarization; Windows packages are unsigned. Operating systems may
 require explicit approval when opening these test packages.
 The macOS build requests both `app,dmg`, retaining the app for signature
 verification. Tauri removes that intermediate app after a DMG-only build.
-Both platforms build all Cargo binary targets so bundled helper executables are
-rebuilt from the same source instead of reused from a restored target cache.
 
 This workflow has read-only repository permission, no release environment or
 release secrets, and no publishing step. It creates no tags or GitHub Releases
 and does not change the production download catalog. Official signed/notarized
 distribution remains in the separate Release workflow. Native Windows agent/UI
 acceptance is distinct from the automated Windows checks and installer build.
+
+## Desktop runtime
+
+The desktop app uses Tauri 2.12.5. Compare security advisories against the
+Rust package named `tauri` in `src-tauri/Cargo.lock`. The JavaScript CLI has
+its own version. When updating the runtime, review the dependency changes,
+update the exact requirement in `src-tauri/Cargo.toml`, regenerate the lockfile
+and update this section together. CI and packaging run with `--locked`.
+
+The `verify_*` tools are Cargo examples. Build a probe explicitly with
+`cargo build --locked --manifest-path src-tauri/Cargo.toml --example verify_document_engine`.
+Only the desktop executable belongs in the app's `Contents/MacOS` directory.
 
 ## Isolated Windows Authenticode verification
 

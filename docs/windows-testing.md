@@ -343,11 +343,11 @@ dev-dependency 的同一 pinned `windows` 提供，发布构建的特性集合�
 
 ```powershell
 # -BuildApp 的 release 产物，或 Windows workflow 的同名探针
-.\src-tauri\target\release\verify_tool_lifecycle.exe
-.\src-tauri\target\release\verify_tool_lifecycle.exe --tool codex --tool chatgpt --tool workbuddy
+.\src-tauri\target\release\examples\verify_tool_lifecycle.exe
+.\src-tauri\target\release\examples\verify_tool_lifecycle.exe --tool codex --tool chatgpt --tool workbuddy
 ```
 
-未使用 `-BuildApp` 时探针在 `target\debug\`，读取开发配置模式下的目录覆盖。
+未使用 `-BuildApp` 时探针在 `target\debug\examples\`，读取开发配置模式下的目录覆盖。
 release 探针与正式桌面应用一致；报告中的 `profile` 用于确认模式。
 
 探针退出码 0 仅表示检测完成，不表示每个工具都已安装或工作正常；逐项查看

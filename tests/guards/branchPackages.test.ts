@@ -79,8 +79,8 @@ describe("branch installer packages", () => {
     expect(workflow).toContain("platform: windows-x86_64");
     expect(workflow).toContain('APPLE_SIGNING_IDENTITY: "-"');
     expect(workflow).toContain("pnpm tauri build --bundles app,dmg --");
-    // Tauri can bundle auxiliary Cargo binaries found in the restored target.
-    // Build all binary targets so cached probes cannot enter a new installer.
+    // Tauri can also pick up cached binary targets. Keep probes as examples
+    // instead of relying on a Cargo --bin filter during the build.
     expect(workflow).not.toContain("--bin ofox-desktop");
     expect(workflow).toContain(
       "node scripts/release-artifacts.mjs record-build",

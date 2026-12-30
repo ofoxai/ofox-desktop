@@ -109,7 +109,7 @@ try {
     }
 
     Invoke-VerificationStep "rust-format" $cargo @("fmt", "--check", "--manifest-path", "src-tauri/Cargo.toml")
-    Invoke-VerificationStep "windows-clippy" $cargo @("clippy", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings")
+    Invoke-VerificationStep "windows-clippy" $cargo @("clippy", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings")
 
     # Bound lifecycle tests use temporary configuration and never need real
     # accounts, keys, installed agents, Store access, or a WSL distribution.
@@ -135,23 +135,23 @@ try {
         [Environment]::SetEnvironmentVariable("NO_PROXY", $bypass, "Process")
         # Check native persistence independently before the full suite so a
         # later unrelated regression cannot hide the OS credential result.
-        Invoke-VerificationStep "assistant-native-keychain" $cargo @("test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "os_keychain_restores_encrypted_snapshot_in_a_new_process", "--", "--ignored", "--nocapture")
-        Invoke-VerificationStep "windows-rust-tests" $cargo @("test", "--manifest-path", "src-tauri/Cargo.toml", "--", "--test-threads=1")
+        Invoke-VerificationStep "assistant-native-keychain" $cargo @("test", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "os_keychain_restores_encrypted_snapshot_in_a_new_process", "--", "--ignored", "--nocapture")
+        Invoke-VerificationStep "windows-rust-tests" $cargo @("test", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--", "--test-threads=1")
     } finally {
         foreach ($name in $savedEnvironment.Keys) {
             [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], "Process")
         }
     }
 
-    $probeArgs = @("build", "--manifest-path", "src-tauri/Cargo.toml", "--bin", "verify_tool_lifecycle")
+    $probeArgs = @("build", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--example", "verify_tool_lifecycle")
     if ($BuildApp) {
-        Invoke-VerificationStep "desktop-build" $pnpm @("tauri", "build", "--no-bundle")
+        Invoke-VerificationStep "desktop-build" $pnpm @("tauri", "build", "--no-bundle", "--", "--locked")
         $probeArgs += "--release"
     }
     Invoke-VerificationStep "installation-probe-build" $cargo $probeArgs
     # --help checks the entry point without probing this host's real tools.
     $profile = if ($BuildApp) { "release" } else { "debug" }
-    $probe = Join-Path $repoRoot "src-tauri/target/$profile/verify_tool_lifecycle.exe"
+    $probe = Join-Path $repoRoot "src-tauri/target/$profile/examples/verify_tool_lifecycle.exe"
     Invoke-VerificationStep "installation-probe-help" $probe @("--help")
     $verificationSucceeded = $true
 } catch {
